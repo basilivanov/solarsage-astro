@@ -167,6 +167,7 @@ describe("Today Convergence screen fixture matrix", () => {
     const root = screen.getByTestId("today-screen");
 
     expect(root.getAttribute("data-screen-state")).toBe("ready");
+    expect(screen.queryByTestId("cosmic-loader")).toBeNull();
     expect(root.getAttribute("data-content-state")).toBe(fixture.contentState);
     expect(root.getAttribute("data-access-state")).toBe(fixture.access.state);
     expect(root.getAttribute("data-birth-time-mode")).toBe(fixture.birthTime.mode);
@@ -269,24 +270,25 @@ describe("Today Convergence screen fixture matrix", () => {
 
 // START_BLOCK: ACCESSIBILITY
 describe("Today Convergence transport, access, and accessibility contract", () => {
-  it("renders loading as a live transport skeleton with nullable axes absent", () => {
+  it("renders loading with CosmicLoader and nullable axes absent", () => {
     renderToday(heroSupportive, { screenState: "loading" });
     const root = screen.getByTestId("today-screen");
     expect(root.getAttribute("data-screen-state")).toBe("loading");
     expect(root.hasAttribute("data-state")).toBe(false);
     expect(root.hasAttribute("data-content-state")).toBe(false);
     expect(root.getAttribute("aria-busy")).toBe("true");
-    const status = screen.getByRole("status");
-    expect(status.textContent).toContain("Считаем день…");
-    expect(status.getAttribute("aria-label")).toBe("Считаем день");
+    const loader = screen.getByTestId("cosmic-loader");
+    expect(loader.getAttribute("role")).toBe("status");
+    expect(loader.getAttribute("aria-label")).toBe("Загружаем разбор дня");
+    expect(screen.queryByTestId("today-loading-skeleton")).toBeNull();
   });
 
-  it("shows the pending explanation when a pending payload is available during loading", () => {
+  it("renders CosmicLoader during loading even when a pending payload is passed", () => {
     renderToday(contentPending, { screenState: "loading" });
-    const status = screen.getByRole("status");
-    expect(status.textContent).toContain("Считаем день…");
-    expect(status.textContent).toContain("Собираем разбор, ещё немного…");
-    expect(status.getAttribute("aria-label")).toBe("Считаем день, собираем разбор");
+    const loader = screen.getByTestId("cosmic-loader");
+    expect(loader.getAttribute("role")).toBe("status");
+    expect(loader.getAttribute("aria-label")).toBe("Загружаем разбор дня");
+    expect(screen.queryByTestId("today-loading-skeleton")).toBeNull();
   });
 
   it("renders retry and hard reload controls on error", () => {
@@ -564,6 +566,15 @@ describe("Today Convergence public time and access projections", () => {
     expect(screen.getByTestId("impulse-drilldown-sheet").getAttribute("data-state")).toBe("locked");
     fireEvent.click(screen.getByTestId("impulse-drilldown-close"));
     expect(screen.queryByTestId("impulse-drilldown-sheet")).toBeNull();
+  });
+
+  it("skips fetchSpherePage and renders locked context immediately when accessState is locked", () => {
+    renderToday(accessLocked);
+    fireEvent.click(screen.getByTestId("sphere-tile-work"));
+
+    expect(mockFetchSpherePage).not.toHaveBeenCalled();
+    expect(screen.getByTestId("impulse-drilldown-sheet").getAttribute("data-state")).toBe("locked");
+    expect(screen.getByTestId("impulse-drilldown-context-access").getAttribute("data-state")).toBe("locked");
   });
 
   it("keeps an impulse card interactive when summary and snapshot are absent", () => {

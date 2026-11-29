@@ -37,7 +37,7 @@
 "use client"
 
 import { Lock, Crown, UserPlus } from "lucide-react"
-import { useEffect } from "react"
+import { useCallback, useEffect, useRef } from "react"
 import { cn } from "@/lib/utils"
 import { useShareInvite } from "@/lib/hooks/use-share-invite"
 import { logEvent } from "@/lib/log"
@@ -63,9 +63,27 @@ export function Paywall({
   onUnlocked,
 }: Props) {
   const share = useShareInvite()
-  const flow = useSubscriptionPurchase(
-    onUnlocked ?? (() => window.location.reload())
-  )
+  const handleUnlocked = useCallback(() => {
+    if (typeof window !== "undefined") {
+      try {
+        for (let i = window.sessionStorage.length - 1; i >= 0; i -= 1) {
+          const key = window.sessionStorage.key(i)
+          if (key && key.startsWith("solarsage:today_swr:v1:")) {
+            window.sessionStorage.removeItem(key)
+          }
+        }
+      } catch {
+        // Storage unavailable or restricted — fail open.
+      }
+    }
+    if (onUnlocked) {
+      onUnlocked()
+    } else {
+      window.location.reload()
+    }
+  }, [onUnlocked])
+  const flow = useSubscriptionPurchase(handleUnlocked)
+  const buyingRef = useRef(false)
 
   useEffect(() => {
     logEvent("paywall.shown")
@@ -82,6 +100,14 @@ export function Paywall({
           ? `Подписка · ${formatPriceRubles(flow.month.priceKopecks)} ₽/мес`
           : "Подписка недоступна"
   const ctaDisabled = busy || flow.unavailable || !flow.ready || !flow.month
+
+  const handleSubscribeClick = useCallback(() => {
+    if (ctaDisabled || buyingRef.current) return
+    buyingRef.current = true
+    void flow.buy("subscription_month").finally(() => {
+      buyingRef.current = false
+    })
+  }, [ctaDisabled, flow])
 
   return (
     <section
@@ -111,7 +137,7 @@ export function Paywall({
       <div className="mt-5 flex flex-col gap-2">
         <button
           type="button"
-          onClick={ctaDisabled ? undefined : () => void flow.buy("subscription_month")}
+          onClick={ctaDisabled ? undefined : handleSubscribeClick}
           disabled={ctaDisabled}
           aria-disabled={ctaDisabled}
           data-testid="paywall-subscribe-cta"

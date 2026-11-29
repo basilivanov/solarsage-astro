@@ -78,6 +78,7 @@ describe("TodayScreen generated payload states", () => {
     expect(screen.getByTestId("unified-group-work").getAttribute("data-sphere")).toBe("work");
     expect(screen.getByTestId("unified-signal-cvg_v1_00000000000000000000000000000001").getAttribute("data-polarity")).toBe("supportive");
     expect(screen.queryByTestId("today-narrative")).toBeNull();
+    expect(screen.queryByTestId("cosmic-loader")).toBeNull();
   });
 
   it("renders quiet deterministic content and pending narrative separately", () => {
@@ -137,15 +138,16 @@ describe("TodayScreen access projections", () => {
 
 // START_BLOCK: TRANSPORT_STATES
 describe("TodayScreen transport states", () => {
-  it("renders loading as an accessible live component skeleton", () => {
+  it("renders loading with CosmicLoader inside an accessible root", () => {
     renderToday(heroSupportive, { screenState: "loading" });
     const root = screen.getByTestId("today-screen");
     expect(root.getAttribute("data-screen-state")).toBe("loading");
     expect(root.hasAttribute("data-state")).toBe(false);
     expect(root.getAttribute("aria-busy")).toBe("true");
-    const status = screen.getByRole("status");
-    expect(status.textContent).toContain("Считаем день…");
-    expect(status.getAttribute("aria-label")).toBe("Считаем день");
+    const loader = screen.getByTestId("cosmic-loader");
+    expect(loader.getAttribute("role")).toBe("status");
+    expect(loader.getAttribute("aria-label")).toBe("Загружаем разбор дня");
+    expect(screen.queryByTestId("today-loading-skeleton")).toBeNull();
   });
 
   it("renders retry and hard reload controls for transport errors", () => {

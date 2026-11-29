@@ -6,7 +6,7 @@
 //       and error states. Success only from the authenticated status poll.
 // ############################################################################
 
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, renderHook, waitFor } from "@testing-library/react"
 
 const mockGetPaymentProducts = vi.fn()
@@ -46,7 +46,12 @@ vi.mock("@/lib/billing/purchase-flow", () => ({
 }))
 
 import { SubscriptionTerminalError } from "@/lib/billing/purchase-flow"
-import { useSubscriptionPurchase } from "@/lib/hooks/use-subscription-purchase"
+import {
+  PAYMENT_PRODUCTS_CACHE_TTL_MS,
+  prefetchPaymentProducts,
+  resetPaymentProductsCache,
+  useSubscriptionPurchase,
+} from "@/lib/hooks/use-subscription-purchase"
 
 const PRODUCTS = {
   products: [
@@ -56,8 +61,14 @@ const PRODUCTS = {
 }
 
 describe("useSubscriptionPurchase", () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    resetPaymentProductsCache()
+  })
+
   beforeEach(() => {
     vi.clearAllMocks()
+    resetPaymentProductsCache()
     mockGetPaymentProducts.mockResolvedValue(PRODUCTS)
   })
 
@@ -143,5 +154,79 @@ describe("useSubscriptionPurchase", () => {
     })
     expect(mockCancelSubscription).toHaveBeenCalledTimes(1)
     expect(onActivated).toHaveBeenCalledTimes(1)
+  })
+
+  it("reuses cached products across mounts within the 5-minute TTL", async () => {
+    const first = renderHook(() => useSubscriptionPurchase())
+    await waitFor(() => expect(first.result.current.ready).toBe(true))
+    expect(mockGetPaymentProducts).toHaveBeenCalledTimes(1)
+    first.unmount()
+
+    const second = renderHook(() => useSubscriptionPurchase())
+    expect(second.result.current.ready).toBe(true)
+    expect(second.result.current.month?.priceKopecks).toBe(9900)
+    expect(second.result.current.unavailable).toBe(false)
+    expect(mockGetPaymentProducts).toHaveBeenCalledTimes(1)
+  })
+
+  it("deduplicates concurrent prefetchPaymentProducts and hook mounts", async () => {
+    let resolveCatalog!: (value: typeof PRODUCTS) => void
+    mockGetPaymentProducts.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveCatalog = resolve
+      }),
+    )
+
+    const prefetchPromise = prefetchPaymentProducts()
+    const { result } = renderHook(() => useSubscriptionPurchase())
+    expect(mockGetPaymentProducts).toHaveBeenCalledTimes(1)
+    expect(result.current.ready).toBe(false)
+
+    await act(async () => {
+      resolveCatalog(PRODUCTS)
+      await prefetchPromise
+    })
+    await waitFor(() => expect(result.current.ready).toBe(true))
+    expect(mockGetPaymentProducts).toHaveBeenCalledTimes(1)
+  })
+
+  it("re-fetches the catalog after the 5-minute TTL expires", async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date("2026-08-01T10:00:00Z"))
+
+    const first = renderHook(() => useSubscriptionPurchase())
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(first.result.current.ready).toBe(true)
+    expect(mockGetPaymentProducts).toHaveBeenCalledTimes(1)
+    first.unmount()
+
+    vi.advanceTimersByTime(PAYMENT_PRODUCTS_CACHE_TTL_MS + 1_000)
+
+    const second = renderHook(() => useSubscriptionPurchase())
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(second.result.current.ready).toBe(true)
+    expect(mockGetPaymentProducts).toHaveBeenCalledTimes(2)
+  })
+
+  it("never caches failed catalog fetches so subsequent retries recover", async () => {
+    mockGetPaymentProducts.mockRejectedValueOnce(new Error("503"))
+    expect(await prefetchPaymentProducts()).toBeNull()
+
+    mockGetPaymentProducts.mockRejectedValueOnce(new Error("503"))
+    const failed = renderHook(() => useSubscriptionPurchase())
+    await waitFor(() => expect(failed.result.current.unavailable).toBe(true))
+    failed.unmount()
+
+    mockGetPaymentProducts.mockResolvedValueOnce(PRODUCTS)
+    const recovered = renderHook(() => useSubscriptionPurchase())
+    await waitFor(() => expect(recovered.result.current.ready).toBe(true))
+    expect(recovered.result.current.unavailable).toBe(false)
+    expect(recovered.result.current.month?.priceKopecks).toBe(9900)
   })
 })

@@ -45,6 +45,7 @@ const mocks = vi.hoisted(() => ({
   fetchTodayConvergence: vi.fn(),
   retryTodayConvergence: vi.fn(),
   recordDayImpression: vi.fn(),
+  prefetchPaymentProducts: vi.fn(),
   logEvent: vi.fn(),
   sendBeaconEvent: vi.fn(),
   replace: vi.fn(),
@@ -73,6 +74,10 @@ vi.mock("@/hooks/use-telegram-auth", () => ({
   useTelegramAuth: () => ({ ...mocks.authState, retry: mocks.retryAuth }),
 }));
 
+vi.mock("@/lib/hooks/use-subscription-purchase", () => ({
+  prefetchPaymentProducts: mocks.prefetchPaymentProducts,
+}));
+
 vi.mock("@/lib/log", () => ({
   logEvent: mocks.logEvent,
 }));
@@ -89,15 +94,24 @@ import {
   DAY_LOAD_TIMEOUT_MS,
   DEFAULT_RETRY_AFTER_SECONDS,
   PENDING_POLL_INTERVAL_MS,
+  TODAY_SWR_CACHE_PREFIX,
+  TODAY_SWR_TTL_MS,
+  resetTodaySwrCacheForTests,
   useTodayConvergence,
 } from "@/lib/grace/hooks/useTodayConvergence";
 
 afterEach(() => {
   vi.useRealTimers();
+  resetTodaySwrCacheForTests();
+  window.sessionStorage.clear();
+  window.history.replaceState({}, "", "/");
 });
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetTodaySwrCacheForTests();
+  window.sessionStorage.clear();
+  window.history.replaceState({}, "", "/");
   mocks.authState = { isLoading: false, isAuthenticated: true, error: null };
 });
 
@@ -554,3 +568,206 @@ describe("useTodayConvergence shared auth gating and 401 re-auth", () => {
   });
 });
 // END_BLOCK: AUTH_GATING_AND_REAUTH
+
+// START_BLOCK: SWR_CACHE_AND_PREFETCH
+describe("useTodayConvergence SWR cache and paywall prefetch", () => {
+  it("prefetches payment products for locked and preview payloads only", async () => {
+    mocks.fetchTodayConvergence.mockResolvedValueOnce(accessLocked);
+    const locked = renderHook(() => useTodayConvergence("2026-08-01"));
+    await waitFor(() => expect(locked.result.current.screenState).toBe("ready"));
+    expect(mocks.prefetchPaymentProducts).toHaveBeenCalledTimes(1);
+    locked.unmount();
+
+    resetTodaySwrCacheForTests();
+    mocks.prefetchPaymentProducts.mockClear();
+    mocks.fetchTodayConvergence.mockResolvedValueOnce(accessPreview);
+    const preview = renderHook(() => useTodayConvergence("2026-08-01"));
+    await waitFor(() => expect(preview.result.current.screenState).toBe("ready"));
+    expect(mocks.prefetchPaymentProducts).toHaveBeenCalledTimes(1);
+    preview.unmount();
+
+    resetTodaySwrCacheForTests();
+    mocks.prefetchPaymentProducts.mockClear();
+    mocks.fetchTodayConvergence.mockResolvedValueOnce(heroSupportive);
+    const full = renderHook(() => useTodayConvergence("2026-08-01"));
+    await waitFor(() => expect(full.result.current.screenState).toBe("ready"));
+    expect(mocks.prefetchPaymentProducts).not.toHaveBeenCalled();
+    full.unmount();
+
+    resetTodaySwrCacheForTests();
+    mocks.prefetchPaymentProducts.mockClear();
+    mocks.fetchTodayConvergence.mockResolvedValueOnce(stateUnavailable);
+    const unavailable = renderHook(() => useTodayConvergence("2026-08-01"));
+    await waitFor(() => expect(unavailable.result.current.screenState).toBe("ready"));
+    expect(mocks.prefetchPaymentProducts).not.toHaveBeenCalled();
+  });
+
+  it("hydrates matching cached date immediately while silently revalidating in background", async () => {
+    mocks.fetchTodayConvergence.mockResolvedValueOnce(heroSupportive);
+    const first = renderHook(() => useTodayConvergence("2026-08-01"));
+    await waitFor(() => expect(first.result.current.screenState).toBe("ready"));
+    expect(window.sessionStorage.getItem(`${TODAY_SWR_CACHE_PREFIX}2026-08-01`)).toBeTruthy();
+    first.unmount();
+
+    let resolveRevalidate!: (value: typeof quietSteady) => void;
+    mocks.fetchTodayConvergence.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveRevalidate = resolve;
+      }),
+    );
+
+    const second = renderHook(() => useTodayConvergence("2026-08-01"));
+    expect(second.result.current.screenState).toBe("ready");
+    expect(second.result.current.payload).toEqual(heroSupportive);
+    expect(mocks.fetchTodayConvergence).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      resolveRevalidate(quietSteady);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(second.result.current.screenState).toBe("ready");
+    expect(second.result.current.payload).toBe(quietSteady);
+  });
+
+  it("validates 'today' cache against current local date and rejects after midnight rollover", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 7, 1, 23, 55, 0));
+
+    mocks.fetchTodayConvergence.mockResolvedValueOnce(heroSupportive);
+    const first = renderHook(() => useTodayConvergence("today"));
+    await flushPromises();
+    expect(first.result.current.screenState).toBe("ready");
+    first.unmount();
+
+    vi.setSystemTime(new Date(2026, 7, 2, 0, 5, 0));
+    mocks.fetchTodayConvergence.mockReturnValueOnce(new Promise(() => undefined));
+    const rolledOver = renderHook(() => useTodayConvergence("today"));
+    await flushPromises();
+    expect(rolledOver.result.current.screenState).toBe("loading");
+    expect(rolledOver.result.current.payload).toBeUndefined();
+  });
+
+  it("discards expired SWR cache entries past the 30-minute TTL", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 7, 1, 10, 0, 0));
+
+    mocks.fetchTodayConvergence.mockResolvedValueOnce(heroSupportive);
+    const first = renderHook(() => useTodayConvergence("2026-08-01"));
+    await flushPromises();
+    expect(first.result.current.screenState).toBe("ready");
+    first.unmount();
+
+    vi.advanceTimersByTime(TODAY_SWR_TTL_MS + 1_000);
+    mocks.fetchTodayConvergence.mockReturnValueOnce(new Promise(() => undefined));
+    const expired = renderHook(() => useTodayConvergence("2026-08-01"));
+    await flushPromises();
+    expect(expired.result.current.screenState).toBe("loading");
+    expect(expired.result.current.payload).toBeUndefined();
+  });
+
+  it("never hydrates SWR cache while authLoading is true or on terminal authError", async () => {
+    mocks.fetchTodayConvergence.mockResolvedValueOnce(heroSupportive);
+    const first = renderHook(() => useTodayConvergence("2026-08-01"));
+    await waitFor(() => expect(first.result.current.screenState).toBe("ready"));
+    first.unmount();
+
+    mocks.fetchTodayConvergence.mockClear();
+    mocks.authState = { isLoading: true, isAuthenticated: false, error: null };
+    const loadingAuth = renderHook(() => useTodayConvergence("2026-08-01"));
+    await flushPromises();
+    expect(loadingAuth.result.current.screenState).toBe("loading");
+    expect(loadingAuth.result.current.payload).toBeUndefined();
+    expect(mocks.fetchTodayConvergence).not.toHaveBeenCalled();
+    loadingAuth.unmount();
+
+    mocks.authState = { isLoading: false, isAuthenticated: false, error: "Auth timeout" };
+    const erroredAuth = renderHook(() => useTodayConvergence("2026-08-01"));
+    await flushPromises();
+    expect(erroredAuth.result.current.screenState).toBe("loading");
+    expect(erroredAuth.result.current.payload).toBeUndefined();
+    expect(mocks.fetchTodayConvergence).not.toHaveBeenCalled();
+  });
+
+  it("never caches state=unavailable payloads", async () => {
+    mocks.fetchTodayConvergence.mockResolvedValueOnce(stateUnavailable);
+    const first = renderHook(() => useTodayConvergence("2026-08-01"));
+    await waitFor(() => expect(first.result.current.screenState).toBe("ready"));
+    expect(window.sessionStorage.getItem(`${TODAY_SWR_CACHE_PREFIX}2026-08-01`)).toBeNull();
+    first.unmount();
+
+    mocks.fetchTodayConvergence.mockReturnValueOnce(new Promise(() => undefined));
+    const second = renderHook(() => useTodayConvergence("2026-08-01"));
+    await flushPromises();
+    expect(second.result.current.screenState).toBe("loading");
+  });
+
+  it("keeps cached ready content if background revalidation fails transiently", async () => {
+    mocks.fetchTodayConvergence.mockResolvedValueOnce(heroSupportive);
+    const first = renderHook(() => useTodayConvergence("2026-08-01"));
+    await waitFor(() => expect(first.result.current.screenState).toBe("ready"));
+    first.unmount();
+
+    mocks.fetchTodayConvergence.mockRejectedValueOnce(new Error("offline"));
+    const second = renderHook(() => useTodayConvergence("2026-08-01"));
+    await flushPromises();
+    expect(second.result.current.screenState).toBe("ready");
+    expect(second.result.current.payload).toEqual(heroSupportive);
+  });
+
+  it("clears SWR cache on explicit refetch, 401, hardReload query param, and logout", async () => {
+    mocks.fetchTodayConvergence.mockResolvedValueOnce(heroSupportive);
+    const first = renderHook(() => useTodayConvergence("2026-08-01"));
+    await waitFor(() => expect(first.result.current.screenState).toBe("ready"));
+    expect(window.sessionStorage.getItem(`${TODAY_SWR_CACHE_PREFIX}2026-08-01`)).toBeTruthy();
+
+    // Logout transition (authenticated -> unauthenticated) clears cache.
+    mocks.fetchTodayConvergence.mockReturnValueOnce(new Promise(() => undefined));
+    mocks.authState = { isLoading: false, isAuthenticated: false, error: null };
+    first.rerender();
+    expect(window.sessionStorage.getItem(`${TODAY_SWR_CACHE_PREFIX}2026-08-01`)).toBeNull();
+    first.unmount();
+
+    // Repopulate cache, then simulate hard reload (?r=12345).
+    mocks.authState = { isLoading: false, isAuthenticated: true, error: null };
+    mocks.fetchTodayConvergence.mockResolvedValueOnce(heroSupportive);
+    const seeded = renderHook(() => useTodayConvergence("2026-08-01"));
+    await waitFor(() => expect(seeded.result.current.screenState).toBe("ready"));
+    seeded.unmount();
+
+    window.history.replaceState({}, "", "/day/2026-08-01?r=12345");
+    mocks.fetchTodayConvergence.mockReturnValueOnce(new Promise(() => undefined));
+    const hardReloaded = renderHook(() => useTodayConvergence("2026-08-01"));
+    await flushPromises();
+    expect(hardReloaded.result.current.screenState).toBe("loading");
+    expect(window.sessionStorage.getItem(`${TODAY_SWR_CACHE_PREFIX}2026-08-01`)).toBeNull();
+    hardReloaded.unmount();
+    window.history.replaceState({}, "", "/");
+
+    // Repopulate cache, then verify explicit refetch() clears cache before follow-up.
+    mocks.fetchTodayConvergence.mockResolvedValueOnce(heroSupportive);
+    const withRefetch = renderHook(() => useTodayConvergence("2026-08-01"));
+    await waitFor(() => expect(withRefetch.result.current.screenState).toBe("ready"));
+    mocks.retryTodayConvergence.mockReturnValueOnce(new Promise(() => undefined));
+    act(() => {
+      void withRefetch.result.current.refetch();
+    });
+    expect(window.sessionStorage.getItem(`${TODAY_SWR_CACHE_PREFIX}2026-08-01`)).toBeNull();
+    withRefetch.unmount();
+
+    // Repopulate cache, then verify 401 revalidation clears stale cache.
+    const { TodayConvergenceApiError } = await import("@/lib/api/today-convergence");
+    mocks.fetchTodayConvergence.mockResolvedValueOnce(heroSupportive);
+    const before401 = renderHook(() => useTodayConvergence("2026-08-01"));
+    await waitFor(() => expect(before401.result.current.screenState).toBe("ready"));
+    before401.unmount();
+
+    mocks.fetchTodayConvergence.mockRejectedValueOnce(new TodayConvergenceApiError("Unauthorized", "http", 401));
+    const on401 = renderHook(() => useTodayConvergence("2026-08-01"));
+    await waitFor(() => expect(mocks.retryAuth).toHaveBeenCalledTimes(1));
+    expect(window.sessionStorage.getItem(`${TODAY_SWR_CACHE_PREFIX}2026-08-01`)).toBeNull();
+    on401.unmount();
+  });
+});
+// END_BLOCK: SWR_CACHE_AND_PREFETCH

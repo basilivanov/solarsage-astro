@@ -79,6 +79,10 @@ const mockFetch = vi.fn()
 
 import { Paywall } from '@/components/paywall'
 import { Paywall as MonetizationPaywall } from '@/components/monetization/paywall'
+import {
+  prefetchPaymentProducts,
+  resetPaymentProductsCache,
+} from '@/lib/hooks/use-subscription-purchase'
 
 const PRODUCTS = {
   products: [
@@ -90,6 +94,7 @@ const PRODUCTS = {
 describe('Paywall', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    resetPaymentProductsCache()
     globalThis.fetch = mockFetch
     mockFetch.mockResolvedValue({
       json: () => Promise.resolve({ inviteUrl: 'https://t.me/invite-link' }),
@@ -209,5 +214,30 @@ describe('Paywall', () => {
     const { container } = render(<Paywall className="custom-class" />)
     const section = container.querySelector('section')
     expect(section?.className).toContain('custom-class')
+  })
+
+  it('renders prefetched catalog price immediately without re-fetching or loading flash', async () => {
+    await prefetchPaymentProducts()
+    expect(mockGetPaymentProducts).toHaveBeenCalledTimes(1)
+    mockGetPaymentProducts.mockClear()
+
+    render(<Paywall />)
+    const cta = screen.getByTestId('paywall-subscribe-cta') as HTMLButtonElement
+    expect(cta.textContent).toContain('Подписка · 99 ₽/мес')
+    expect(cta.disabled).toBe(false)
+    expect(mockGetPaymentProducts).not.toHaveBeenCalled()
+  })
+
+  it('guards subscribe CTA against double-tap re-entry while startSubscription is pending', async () => {
+    mockStartSubscription.mockReturnValue(new Promise(() => undefined))
+
+    render(<Paywall />)
+    const cta = (await screen.findByTestId('paywall-subscribe-cta')) as HTMLButtonElement
+    await waitFor(() => expect(cta.disabled).toBe(false))
+
+    fireEvent.click(cta)
+    fireEvent.click(cta)
+
+    expect(mockStartSubscription).toHaveBeenCalledTimes(1)
   })
 })

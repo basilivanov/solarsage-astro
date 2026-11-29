@@ -7,12 +7,12 @@
 // purpose: Render one sphere's exact event facts first in an accessible safe-area-aware modal and load optional natal/period context lazily.
 // owns:
 //   - components/today-convergence/impulse-drilldown-sheet.tsx
-// inputs: grouped generated impulses, their Today event ledger entries, target date/timezone, and close callback.
+// inputs: grouped generated impulses, their Today event ledger entries, target date/timezone, optional accessState, and close callback.
 // outputs: role=dialog sheet with event-first deterministic facts, optional meaning/action, and collapsed context transport states.
 // dependencies: fetchSpherePage; generated Today and sphere contracts; Today formatters.
-// side_effects: credentialed GET /api/spheres/{sphere} on open; aborts the request on close/unmount.
+// side_effects: credentialed GET /api/spheres/{sphere} on open unless contextOverride is provided or accessState is locked; aborts the request on close/unmount.
 // emitted_logs: delegated ui.fetch_started, ui.fetch_succeeded, ui.fetch_failed.
-// invariants: Today facts render independently of sphere-context loading/error/403; natal and period facts come only from a successful sphere payload; technique explanations use the exhaustive local registry.
+// invariants: Today facts render independently of sphere-context loading/error/403; natal and period facts come only from a successful sphere payload; technique explanations use the exhaustive local registry; accessState=locked skips /api/spheres/{sphere} and renders locked immediately.
 // failure_policy: 403 and transport failures stay inside the context area and never hide the local facts or break the dialog.
 // END_MODULE_CONTRACT: M-TODAY-IMPULSE-DRILLDOWN
 
@@ -30,6 +30,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import type { TodayConvergencePayload } from "@/packages/contracts";
 import type {
   TodayConvergenceEvent,
   TodayConvergenceImpulse,
@@ -64,6 +65,7 @@ type Props = {
   group: ImpulseDrilldownGroup;
   targetDate?: string | null;
   timezone?: string | null;
+  accessState?: TodayConvergencePayload["access"]["state"];
   /** Sandbox seam: fixture-provided context payload replaces the /api/spheres fetch. */
   contextOverride?: TodaySpherePagePayload;
   onClose: () => void;
@@ -303,21 +305,23 @@ export function ImpulseDrilldownSheet({
   group,
   targetDate,
   timezone,
+  accessState = undefined,
   contextOverride,
   onClose,
 }: Props) {
   // START_FUNCTION_CONTRACT: F-M-TODAY-IMPULSE-DRILLDOWN.ImpulseDrilldownSheet
   // purpose: Render deterministic grouped impulse facts and lazy sphere context in a responsive accessible dialog.
-  // inputs: group — one sphere, its Today impulses, and matched event ledger entries; targetDate/timezone — product context; onClose — parent close action.
+  // inputs: group — one sphere, its Today impulses, and matched event ledger entries; targetDate/timezone — product context; accessState — optional access axis to short-circuit locked 403s; onClose — parent close action.
   // returns: dialog DOM with local facts immediately and context transport/content states.
-  // side_effects: GET /api/spheres/{sphere} on mount; aborts that request on unmount; listens for Escape.
+  // side_effects: GET /api/spheres/{sphere} on mount unless contextOverride is provided or accessState is locked; aborts that request on unmount; listens for Escape.
   // emitted_logs: delegated ui.fetch_started, ui.fetch_succeeded, ui.fetch_failed.
   // error_behavior: context failures render inside the dialog while deterministic Today facts remain visible.
   // END_FUNCTION_CONTRACT: F-M-TODAY-IMPULSE-DRILLDOWN.ImpulseDrilldownSheet
-  const [contextState, setContextState] = useState<ContextState>("loading");
+  const isAccessLocked = !contextOverride && accessState === "locked";
+  const [contextState, setContextState] = useState<ContextState>(isAccessLocked ? "error" : "loading");
   const [contextOpen, setContextOpen] = useState(false);
   const [contextPayload, setContextPayload] = useState<TodaySpherePagePayload>();
-  const [contextStatus, setContextStatus] = useState<number>();
+  const [contextStatus, setContextStatus] = useState<number | undefined>(isAccessLocked ? 403 : undefined);
   const titleId = `impulse-drilldown-title-${group.sphere}`;
   const dateLabel = targetDateLabel(targetDate);
 
@@ -326,6 +330,12 @@ export function ImpulseDrilldownSheet({
       setContextPayload(contextOverride);
       setContextStatus(undefined);
       setContextState("ready");
+      return;
+    }
+    if (accessState === "locked") {
+      setContextStatus(403);
+      setContextState("error");
+      setContextPayload(undefined);
       return;
     }
     const controller = new AbortController();
@@ -350,7 +360,7 @@ export function ImpulseDrilldownSheet({
       active = false;
       controller.abort();
     };
-  }, [group.sphere, contextOverride]);
+  }, [group.sphere, contextOverride, accessState]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {

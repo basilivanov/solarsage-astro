@@ -26,7 +26,8 @@
 // semantic_blocks:
 //   - COSMIC_LOADER: Animated cosmic loading indicator component
 // owned_tests:
-//   - __tests__/components/TodayScreen.v2-downstream.test.tsx
+//   - __tests__/lib/loader-progress.test.ts
+//   - __tests__/components/today-convergence/today-screen.test.tsx
 // END_MODULE_MAP
 
 "use client"
