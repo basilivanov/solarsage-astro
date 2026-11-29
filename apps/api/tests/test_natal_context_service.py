@@ -566,3 +566,67 @@ class TestHousesAnglesAndFiguresFix:
         assert [f.type for f in context.aspect_figures] == ["grand_cross"]
         assert context.aspect_figures[0].special_points_included == ["Lilith"]
         assert context.aspect_figures[0].real_planet_count == 3
+
+    def test_live_sidecar_natal_wire_compatibility(self):
+        """Validate full realistic sidecar /v1/natal payload with speed/retrograde/house on special points."""
+        raw_sidecar_payload = {
+            "house_system": "PLACIDUS",
+            "planets": [
+                {"name": "Sun", "longitude": 10.0, "latitude": 0.0, "speed": 0.98, "sign": "Aries", "retrograde": False, "house": 1},
+                {"name": "Moon", "longitude": 100.0, "latitude": 1.2, "speed": 13.1, "sign": "Cancer", "retrograde": False, "house": 4},
+                {"name": "Mercury", "longitude": 25.0, "latitude": -0.5, "speed": 1.4, "sign": "Aries", "retrograde": False, "house": 1},
+                {"name": "Venus", "longitude": 48.0, "latitude": 0.8, "speed": 1.1, "sign": "Taurus", "retrograde": False, "house": 2},
+                {"name": "Mars", "longitude": 190.0, "latitude": 0.3, "speed": 0.6, "sign": "Libra", "retrograde": False, "house": 7},
+                {"name": "Jupiter", "longitude": 130.0, "latitude": 0.4, "speed": 0.12, "sign": "Leo", "retrograde": False, "house": 5},
+                {"name": "Saturn", "longitude": 315.0, "latitude": -1.1, "speed": -0.04, "sign": "Aquarius", "retrograde": True, "house": 11},
+                {"name": "Uranus", "longitude": 55.0, "latitude": -0.2, "speed": 0.03, "sign": "Taurus", "retrograde": False, "house": 2},
+                {"name": "Neptune", "longitude": 355.0, "latitude": -1.0, "speed": 0.02, "sign": "Pisces", "retrograde": False, "house": 12},
+                {"name": "Pluto", "longitude": 299.0, "latitude": 1.5, "speed": -0.01, "sign": "Capricorn", "retrograde": True, "house": 10},
+            ],
+            "houses": [
+                {"number": i, "cusp": float((i - 1) * 30), "sign": [
+                    "Aries", "Taurus", "Gemini", "Cancer", "Leo", "Virgo",
+                    "Libra", "Scorpio", "Sagittarius", "Capricorn", "Aquarius", "Pisces",
+                ][i - 1]}
+                for i in range(1, 13)
+            ],
+            "special_points": [
+                {"name": "ASC", "longitude": 0.0, "sign": "Aries", "house": None, "speed": None, "retrograde": None},
+                {"name": "MC", "longitude": 270.0, "sign": "Capricorn", "house": None, "speed": None, "retrograde": None},
+                {"name": "DSC", "longitude": 180.0, "sign": "Libra", "house": None, "speed": None, "retrograde": None},
+                {"name": "IC", "longitude": 90.0, "sign": "Cancer", "house": None, "speed": None, "retrograde": None},
+                {"name": "ARMC", "longitude": 272.0, "sign": "Capricorn", "house": None, "speed": None, "retrograde": None},
+                {"name": "Vertex", "longitude": 205.0, "sign": "Libra", "house": 7, "speed": None, "retrograde": None},
+                {"name": "Lilith", "longitude": 280.5, "sign": "Capricorn", "house": 10, "speed": 0.112, "retrograde": False},
+                {"name": "Selena", "longitude": 155.0, "sign": "Virgo", "house": 6, "speed": 0.141, "retrograde": False},
+                {"name": "NorthNode", "longitude": 325.0, "sign": "Aquarius", "house": 11, "speed": -0.053, "retrograde": True},
+                {"name": "SouthNode", "longitude": 145.0, "sign": "Leo", "house": 5, "speed": -0.053, "retrograde": True},
+            ],
+        }
+
+        validated = SolarSageNatalResponse.model_validate(raw_sidecar_payload)
+        assert len(validated.planets) == 10
+        assert len(validated.special_points) == 10
+        lilith_raw = next(sp for sp in validated.special_points if sp.name == "Lilith")
+        assert lilith_raw.speed == pytest.approx(0.112)
+        assert lilith_raw.retrograde is False
+        assert lilith_raw.house == 10
+
+        context = NatalContextService._build_context_data(
+            validated,
+            {"natal_signals": [], "sphere_scores": {}, "top_signals": [], "planet_scores": {}},
+        )
+        assert len(context.planets) == 10
+        assert all(isinstance(p.house, int) and 1 <= p.house <= 12 for p in context.planets)
+        assert {a.name for a in context.angles} == {"ASC", "MC", "DSC", "IC"}
+        assert len(context.special_points) == 6
+        assert {sp.name for sp in context.special_points} == {
+            "ARMC", "Vertex", "Lilith", "Selena", "NorthNode", "SouthNode",
+        }
+        sp_houses = {sp.name: sp.house for sp in context.special_points}
+        assert sp_houses["Lilith"] == 10
+        assert sp_houses["Selena"] == 6
+        assert sp_houses["NorthNode"] == 11
+        assert sp_houses["SouthNode"] == 5
+        assert sp_houses["Vertex"] == 7
+        assert any(f.type == "grand_cross" and "Lilith" in f.special_points_included for f in context.aspect_figures)

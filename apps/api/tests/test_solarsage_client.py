@@ -166,6 +166,95 @@ async def test_validation_errors():
         })
 
 
+@pytest.mark.asyncio
+async def test_get_natal_and_transits_wire_compat_with_live_sidecar_fields():
+    """SolarSageClient.get_natal and get_transits accept full live sidecar payloads."""
+    client = SolarSageClient()
+
+    natal_payload = {
+        "planets": [
+            {
+                "name": "Sun",
+                "longitude": 54.23,
+                "latitude": -0.0001,
+                "speed": 0.964,
+                "sign": "Taurus",
+                "retrograde": False,
+                "house": 10,
+            }
+        ],
+        "houses": [{"number": i, "cusp": float((i - 1) * 30), "sign": "Aries"} for i in range(1, 13)],
+        "special_points": [
+            {"name": "ASC", "longitude": 140.5, "sign": "Leo", "house": None, "speed": None, "retrograde": None},
+            {"name": "MC", "longitude": 32.6, "sign": "Taurus", "house": None, "speed": None, "retrograde": None},
+            {"name": "DSC", "longitude": 320.5, "sign": "Aquarius", "house": None, "speed": None, "retrograde": None},
+            {"name": "IC", "longitude": 212.6, "sign": "Scorpio", "house": None, "speed": None, "retrograde": None},
+            {"name": "ARMC", "longitude": 30.4, "sign": "Taurus", "house": None, "speed": None, "retrograde": None},
+            {"name": "Vertex", "longitude": 282.6, "sign": "Capricorn", "house": 5, "speed": None, "retrograde": None},
+            {"name": "Lilith", "longitude": 231.4, "sign": "Scorpio", "house": 4, "speed": 0.112, "retrograde": False},
+            {"name": "Selena", "longitude": 106.7, "sign": "Cancer", "house": 11, "speed": 0.141, "retrograde": False},
+            {"name": "NorthNode", "longitude": 310.2, "sign": "Aquarius", "house": 6, "speed": -0.028, "retrograde": True},
+            {"name": "SouthNode", "longitude": 130.2, "sign": "Leo", "house": 12, "speed": -0.028, "retrograde": True},
+        ],
+        "house_system": "PLACIDUS",
+    }
+
+    transits_payload = {
+        "planets": [
+            {
+                "name": "Sun",
+                "longitude": 106.23,
+                "latitude": 0.0001,
+                "speed": 0.954,
+                "sign": "Cancer",
+                "retrograde": False,
+                "house": None,
+            }
+        ],
+        "special_points": [
+            {"name": "Lilith", "longitude": 262.3, "sign": "Sagittarius", "house": None, "speed": 0.112, "retrograde": False},
+            {"name": "Selena", "longitude": 166.0, "sign": "Virgo", "house": None, "speed": 0.141, "retrograde": False},
+            {"name": "NorthNode", "longitude": 330.7, "sign": "Pisces", "house": None, "speed": -0.014, "retrograde": True},
+            {"name": "SouthNode", "longitude": 150.7, "sign": "Virgo", "house": None, "speed": -0.014, "retrograde": True},
+        ],
+        "target_jd": 2461229.875,
+    }
+
+    natal_resp = MagicMock()
+    natal_resp.raise_for_status = MagicMock()
+    natal_resp.json.return_value = natal_payload
+
+    transits_resp = MagicMock()
+    transits_resp.raise_for_status = MagicMock()
+    transits_resp.json.return_value = transits_payload
+
+    mock_post = AsyncMock(side_effect=[natal_resp, transits_resp])
+    with patch.object(client.client, "post", mock_post):
+        natal_result = await client.get_natal(
+            birth_date="1990-05-15",
+            birth_time="12:00",
+            birth_lat=55.7558,
+            birth_lon=37.6173,
+            birth_tz="Europe/Moscow",
+        )
+        transits_result = await client.get_transits(
+            target_date="2026-07-08",
+            target_time="12:00",
+            target_tz="Europe/Moscow",
+        )
+
+    assert len(natal_result["specialPoints"]) == 10
+    lilith = next(sp for sp in natal_result["specialPoints"] if sp["name"] == "Lilith")
+    assert lilith["house"] == 4
+    assert lilith["speed"] == pytest.approx(0.112)
+    assert lilith["retrograde"] is False
+
+    assert len(transits_result["specialPoints"]) == 4
+    assert transits_result["planets"][0]["house"] is None
+    assert transits_result["specialPoints"][2]["name"] == "NorthNode"
+    assert transits_result["specialPoints"][2]["retrograde"] is True
+
+
 def _valid_grid_layer() -> dict:
     return ActivationLayer(
         calculation_version=CALCULATION_VERSION,

@@ -478,11 +478,14 @@ class SolarSageHouseCusp(CamelModel):
 
 
 class SolarSageSpecialPoint(CamelModel):
-    """Pydantic schema for a special point in SolarSage natal response."""
+    """Pydantic schema for a special point in SolarSage natal/transits response."""
     name: str
     longitude: float
     sign: str
     house: int | None = None
+    speed: float | None = None
+    retrograde: bool | None = None
+    latitude: float | None = None
 
 
 class SolarSageNatalResponse(CamelModel):
@@ -513,6 +516,7 @@ class SolarSageTransitPlanet(CamelModel):
     name: str
     longitude: float
     sign: str
+    house: int | None = None
     retrograde: bool | None = None
     speed: float | None = None
     latitude: float | None = None
@@ -534,6 +538,7 @@ class SolarSageTransitsResponse(CamelModel):
     """
     target_jd: float | None = None
     planets: list[SolarSageTransitPlanet]
+    special_points: list[SolarSageSpecialPoint] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _validate_non_empty(self) -> "SolarSageTransitsResponse":
