@@ -24,11 +24,10 @@
 # purpose: Unit tests for NatalContextService — profile_hash, cache hit/miss,
 #          invalidation, sidecar validation, no-transit contamination.
 
-import json
 import uuid
 from datetime import date, time
 from decimal import Decimal
-from unittest.mock import AsyncMock, patch, MagicMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 import pytest_asyncio
@@ -357,7 +356,7 @@ class TestNoTransitContamination:
             mock_client.get_natal.return_value = MOCK_SIDECAR_NATAL
             mock_factory.return_value = mock_client
 
-            context = await service.get_or_build_natal_context(user.id)
+            await service.get_or_build_natal_context(user.id)
 
         # get_transits should never be called
         mock_client.get_transits.assert_not_called()
@@ -463,3 +462,107 @@ class TestContextDataStructure:
             context = await service.get_or_build_natal_context(user.id)
 
         assert len(context.dominants) > 0, "Context must have dominant planets"
+
+
+# ══════════════════════════════════════════════════════════════════════
+# 7. House fallback (Bug #2 fix), DSC/IC angles, and aspect_figures
+# ══════════════════════════════════════════════════════════════════════
+
+
+class TestHousesAnglesAndFiguresFix:
+    """Verify planet/special_point house fallback, DSC/IC preservation, and aspect_figures."""
+
+    def test_fills_missing_planet_and_special_point_houses(self):
+        payload = SolarSageNatalResponse.model_validate({
+            "house_system": "Placidus",
+            "planets": [
+                {"name": "Sun", "longitude": 15.0, "sign": "Aries", "house": None, "retrograde": False},
+                {"name": "Moon", "longitude": 105.0, "sign": "Cancer", "house": None, "retrograde": False},
+                {"name": "Mars", "longitude": 195.0, "sign": "Libra", "house": None, "retrograde": False},
+            ],
+            "houses": [
+                {"number": i, "longitude": float((i - 1) * 30), "sign": "Aries"}
+                for i in range(1, 13)
+            ],
+            "special_points": [
+                {"name": "ASC", "longitude": 15.0, "sign": "Aries", "house": None},
+                {"name": "MC", "longitude": 280.0, "sign": "Capricorn", "house": None},
+                {"name": "Lilith", "longitude": 285.0, "sign": "Capricorn", "house": None},
+            ],
+        })
+        context = NatalContextService._build_context_data(
+            payload,
+            {"natal_signals": [], "sphere_scores": {}, "top_signals": [], "planet_scores": {}},
+        )
+        houses_by_planet = {p.name: p.house for p in context.planets}
+        assert houses_by_planet == {"Sun": 1, "Moon": 4, "Mars": 7}
+
+        lilith = next(sp for sp in context.special_points if sp.name == "Lilith")
+        assert lilith.house == 10
+
+    def test_derives_missing_dsc_and_ic_without_duplicating_existing(self):
+        houses = [{"number": i, "longitude": float((i - 1) * 30), "sign": "Aries"} for i in range(1, 13)]
+        planets = [{"name": "Sun", "longitude": 15.0, "sign": "Aries", "house": 1, "retrograde": False}]
+
+        missing_dsc_ic = SolarSageNatalResponse.model_validate({
+            "house_system": "Placidus",
+            "planets": planets,
+            "houses": houses,
+            "special_points": [
+                {"name": "ASC", "longitude": 15.0, "sign": "Aries", "house": None},
+                {"name": "MC", "longitude": 280.0, "sign": "Capricorn", "house": None},
+            ],
+        })
+        ctx = NatalContextService._build_context_data(
+            missing_dsc_ic,
+            {"natal_signals": [], "sphere_scores": {}, "top_signals": [], "planet_scores": {}},
+        )
+        angles_by_name = {a.name: a for a in ctx.angles}
+        assert set(angles_by_name.keys()) == {"ASC", "MC", "DSC", "IC"}
+        assert angles_by_name["DSC"].sign == "Libra"
+        assert angles_by_name["DSC"].longitude == 195.0
+        assert angles_by_name["IC"].sign == "Cancer"
+        assert angles_by_name["IC"].longitude == 100.0
+
+        already_present = SolarSageNatalResponse.model_validate({
+            "house_system": "Placidus",
+            "planets": planets,
+            "houses": houses,
+            "special_points": [
+                {"name": "ASC", "longitude": 15.0, "sign": "Aries", "house": None},
+                {"name": "MC", "longitude": 280.0, "sign": "Capricorn", "house": None},
+                {"name": "DSC", "longitude": 195.0, "sign": "Libra", "house": None},
+                {"name": "IC", "longitude": 100.0, "sign": "Cancer", "house": None},
+            ],
+        })
+        ctx2 = NatalContextService._build_context_data(
+            already_present,
+            {"natal_signals": [], "sphere_scores": {}, "top_signals": [], "planet_scores": {}},
+        )
+        assert len(ctx2.angles) == 4
+
+    def test_populates_aspect_figures_including_lilith_grand_cross(self):
+        payload = SolarSageNatalResponse.model_validate({
+            "house_system": "Placidus",
+            "planets": [
+                {"name": "Sun", "longitude": 10.0, "sign": "Aries", "house": 1, "retrograde": False},
+                {"name": "Moon", "longitude": 100.0, "sign": "Cancer", "house": 4, "retrograde": False},
+                {"name": "Mars", "longitude": 190.0, "sign": "Libra", "house": 7, "retrograde": False},
+            ],
+            "houses": [
+                {"number": i, "longitude": float((i - 1) * 30), "sign": "Aries"}
+                for i in range(1, 13)
+            ],
+            "special_points": [
+                {"name": "ASC", "longitude": 15.0, "sign": "Aries", "house": None},
+                {"name": "MC", "longitude": 280.0, "sign": "Capricorn", "house": None},
+                {"name": "Lilith", "longitude": 281.0, "sign": "Capricorn", "house": None},
+            ],
+        })
+        context = NatalContextService._build_context_data(
+            payload,
+            {"natal_signals": [], "sphere_scores": {}, "top_signals": [], "planet_scores": {}},
+        )
+        assert [f.type for f in context.aspect_figures] == ["grand_cross"]
+        assert context.aspect_figures[0].special_points_included == ["Lilith"]
+        assert context.aspect_figures[0].real_planet_count == 3

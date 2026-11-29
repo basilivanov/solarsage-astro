@@ -33,13 +33,16 @@
 # START_MODULE_MAP: M-CONTRACTS.natal
 # public_entrypoints:
 #   - NatalPreviewRead, NatalReportRead, NatalReportSectionRead
-#   - NatalContextData, NatalGenerateResponse
+#   - NatalContextData, NatalAspectFigure, NatalAspectFigureEdge, NatalGenerateResponse
 #   - All block types: ParagraphBlock, LeadBlock, HeadingBlock, etc.
 # semantic_blocks:
 #   - NATAL_BLOCKS: block type definitions
 #   - NATAL_PREVIEW: preview schemas
 #   - NATAL_REPORT: full report schemas
 #   - NATAL_CONTEXT: context data schemas
+# owned_tests:
+#   - apps/api/tests/test_natal_context_service.py
+#   - apps/api/tests/test_aspect_figures_service.py
 # END_MODULE_MAP: M-CONTRACTS.natal
 
 # START_BLOCK: NATAL_BLOCKS
@@ -378,6 +381,41 @@ class NatalChartSpecialPoint(CamelModel):
     house: int | None = None
 
 
+class NatalAspectFigureEdge(CamelModel):
+    """A single aspect edge belonging to a detected aspect figure."""
+    planet_a: str
+    planet_b: str
+    aspect_type: str
+    orb: float
+
+
+class NatalAspectFigure(CamelModel):
+    """Detected classical astrological aspect configuration or stellium."""
+    id: str
+    type: Literal[
+        "grand_cross",
+        "kite",
+        "t_square",
+        "grand_trine",
+        "yod",
+        "mystic_rectangle",
+        "bisextile",
+        "stellium",
+    ]
+    title_ru: str
+    bodies: list[str]
+    edges: list[NatalAspectFigureEdge] = Field(default_factory=list)
+    apex: str | None = None
+    avg_orb: float = 0.0
+    real_planet_count: int = 0
+    special_points_included: list[str] = Field(default_factory=list)
+    element_or_modality: str | None = None
+    sign: str | None = None
+    span_deg: float | None = None
+    is_transit_completion: bool = False
+    trigger_body: str | None = None
+
+
 class ElementsBalance(CamelModel):
     """Element/modalities balance in the chart."""
     fire: float = 0.0
@@ -401,6 +439,7 @@ class NatalContextData(CamelModel):
     houses: list[NatalChartHouse] = []
     aspects: list[NatalChartAspect] = []
     special_points: list[NatalChartSpecialPoint] = []
+    aspect_figures: list[NatalAspectFigure] = Field(default_factory=list)
     elements_balance: ElementsBalance = ElementsBalance()
     modalities_balance: ModalitiesBalance = ModalitiesBalance()
     house_system: str = "Placidus"

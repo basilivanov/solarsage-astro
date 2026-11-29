@@ -22,7 +22,9 @@
 #   - M-SOLARSAGE-CLIENT (get_solarsage_client)
 #   - M-NORMALIZATION-SERVICE
 #   - M-SCORING-SERVICE
-#   - M-CONTRACTS.natal (NatalContextData, SolarSageNatalResponse)
+#   - M-ASTRO-UTILS (find_house)
+#   - M-ASPECT-FIGURES-SERVICE (detect_natal_figures)
+#   - M-CONTRACTS.natal (NatalContextData, NatalAspectFigure, SolarSageNatalResponse)
 # invariants:
 #   - Only one active NatalChartCache per (user_id, profile_hash, engine_version,
 #     calculation_version, house_system, invalidated_at IS NULL).
@@ -82,6 +84,8 @@ from app.schemas.natal import (
     NatalContextData,
     SolarSageNatalResponse,
 )
+from app.services.aspect_figures_service import ZODIAC_SIGNS, detect_natal_figures
+from app.services.astro_utils import find_house
 from app.services.normalization_service import NormalizationService
 from app.services.scoring_service import ScoringService
 from app.core.logging import log_event, log_block
@@ -438,26 +442,46 @@ class NatalContextService:
         natal_scores: dict,
     ) -> NatalContextData:
         """Build NatalContextData from validated sidecar output + natal scores."""
-        # Angles from special_points
+        raw_houses = [
+            {"number": h.number, "longitude": h.longitude % 360.0}
+            for h in validated.houses
+        ]
+
+        # Angles from special_points, deriving missing DSC / IC from ASC / MC
         angle_names = {"ASC", "MC", "DSC", "IC"}
         angles = []
+        seen_angle_lons: dict[str, float] = {}
         for sp in validated.special_points:
             if sp.name in angle_names:
+                norm_lon = sp.longitude % 360.0
+                seen_angle_lons[sp.name] = norm_lon
                 angles.append(NatalChartAngle(
                     name=sp.name,
                     sign=sp.sign,
-                    degree=round(sp.longitude % 30, 2),
-                    longitude=round(sp.longitude, 4),
+                    degree=round(norm_lon % 30.0, 2),
+                    longitude=round(norm_lon, 4),
                 ))
 
-        # Planets
+        for base_name, derived_name in (("ASC", "DSC"), ("MC", "IC")):
+            if base_name in seen_angle_lons and derived_name not in seen_angle_lons:
+                derived_lon = (seen_angle_lons[base_name] + 180.0) % 360.0
+                derived_sign = ZODIAC_SIGNS[int(derived_lon // 30.0) % 12]
+                angles.append(NatalChartAngle(
+                    name=derived_name,
+                    sign=derived_sign,
+                    degree=round(derived_lon % 30.0, 2),
+                    longitude=round(derived_lon, 4),
+                ))
+
+        # Planets (fallback to find_house when sidecar leaves planet.house None)
         planets = []
         for p in validated.planets:
+            house = p.house if p.house is not None else find_house(p.longitude % 360.0, raw_houses)
             planets.append(NatalChartPlanet(
                 name=p.name,
                 sign=p.sign,
                 degree=round(p.longitude % 30, 2),
-                house=p.house,
+                house=house,
                 retrograde=bool(p.retrograde),
                 longitude=round(p.longitude, 4),
             ))
@@ -484,17 +508,25 @@ class NatalContextService:
                 applying=None,
             ))
 
-        # Special points (non-angle)
+        # Special points (non-angle, with house fallback via find_house)
         special_points = []
         for sp in validated.special_points:
             if sp.name not in angle_names:
+                sp_house = (
+                    sp.house
+                    if sp.house is not None
+                    else find_house(sp.longitude % 360.0, raw_houses)
+                )
                 special_points.append(NatalChartSpecialPoint(
                     name=sp.name,
                     sign=sp.sign,
                     degree=round(sp.longitude % 30, 2),
                     longitude=round(sp.longitude, 4),
-                    house=sp.house,
+                    house=sp_house,
                 ))
+
+        # Classical aspect figures (with Lilith, Selena, Nodes)
+        aspect_figures = detect_natal_figures(planets, special_points)
 
         # Element/modality balance
         elements = ElementsBalance()
@@ -526,6 +558,7 @@ class NatalContextService:
             houses=houses,
             aspects=aspects,
             special_points=special_points,
+            aspect_figures=aspect_figures,
             elements_balance=elements,
             modalities_balance=modalities,
             house_system=validated.house_system,

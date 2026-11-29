@@ -46,12 +46,16 @@
 #   - REPORT_GENERATION: generate full natal report via LLM
 #   - REPORT_RETRIEVAL: get report by id or latest
 #   - REPORT_SECTION: get single section
+# owned_tests:
+#   - apps/api/tests/test_natal_report_service.py
+#   - apps/api/tests/test_natal_section_retry.py
 # END_MODULE_MAP: M-NATAL-REPORT-SERVICE
 
 from __future__ import annotations
 
 import hashlib
 import json
+import re
 import uuid
 from datetime import UTC, datetime
 
@@ -215,13 +219,52 @@ _FORBIDDEN_PLANET_PATTERNS_ALWAYS = [
 ]
 
 # Special-point names that are allowed ONLY when present in the
-# deterministic context's special_points list.
-# Maps Russian search terms to the English sidecar names for matching.
+# deterministic context's special_points (or nodes in planets) list.
+# Maps Russian search terms to normalized canonical names for matching.
 _SPECIAL_POINT_PATTERNS = [
     ("хирон", "chiron"),
     ("селена", "selena"),
+    ("белая луна", "selena"),
     ("лилит", "lilith"),
+    ("чёрная луна", "lilith"),
+    ("черная луна", "lilith"),
+    ("северный узел", "northnode"),
+    ("южный узел", "southnode"),
 ]
+
+_SPECIAL_POINT_REGEX_PATTERNS = [
+    (re.compile(r"\bхирон(?:а|у|ом|е)?\b", re.IGNORECASE), "хирон", "chiron"),
+    (re.compile(r"\bселен(?:а|ы|е|у|ой|ою)\b", re.IGNORECASE), "селена", "selena"),
+    (re.compile(r"\bбел(?:ая|ой|ую|ою)\s+лун(?:а|ы|е|у|ой|ою)\b", re.IGNORECASE), "белая луна", "selena"),
+    (re.compile(r"\bлилит\b", re.IGNORECASE), "лилит", "lilith"),
+    (re.compile(r"\bч[её]рн(?:ая|ой|ую|ою)\s+лун(?:а|ы|е|у|ой|ою)\b", re.IGNORECASE), "чёрная луна", "lilith"),
+    (re.compile(r"\bсеверн(?:ый|ого|ому|ым|ом)\s+уз(?:ел|ла|лу|лом|ле)\b", re.IGNORECASE), "северный узел", "northnode"),
+    (re.compile(r"\bюжн(?:ый|ого|ому|ым|ом)\s+уз(?:ел|ла|лу|лом|ле)\b", re.IGNORECASE), "южный узел", "southnode"),
+]
+
+_SPECIAL_POINT_ALIASES = {
+    "northnodetrue": "northnode",
+    "northnodemean": "northnode",
+    "truenode": "northnode",
+    "meannode": "northnode",
+    "rahu": "northnode",
+    "southnodetrue": "southnode",
+    "southnodemean": "southnode",
+    "ketu": "southnode",
+    "meanlilith": "lilith",
+    "lilithmean": "lilith",
+    "blackmoon": "lilith",
+    "blackmoonlilith": "lilith",
+    "whitemoon": "selena",
+    "whitemoonselena": "selena",
+    "selenawhitemoon": "selena",
+}
+
+
+def _normalize_special_point_name(name: str) -> str:
+    """Normalize special point / node names across spaces, underscores, and aliases."""
+    compact = name.strip().lower().replace(" ", "").replace("_", "").replace("-", "")
+    return _SPECIAL_POINT_ALIASES.get(compact, compact)
 
 
 def _check_hallucinated_planets(
@@ -234,16 +277,18 @@ def _check_hallucinated_planets(
 
     This is a context-aware guard:
     - Always rejects fabricated planets (Зевс, Гера, Прозерпина, etc.).
-    - Rejects special-point names (Хирон, Селена, Лилит) only if they
-      are NOT in the deterministic context's special_points list.
-      If the LLM input explicitly included them as special points,
-      the LLM is allowed to reference them.
+    - Rejects special-point names (Хирон, Селена/Белая Луна, Лилит/Чёрная Луна,
+      Северный/Южный узел) only if they are NOT in the deterministic chart context.
+      If the LLM input explicitly included them, the LLM is allowed to reference them.
 
     known_planet_names: set of allowed planet names (from context) for future use.
-    allowed_special_point_names: lowercased names from context.special_points
-      that are permitted in LLM output.
+    allowed_special_point_names: normalized names from context.special_points
+      (and any nodes in context.planets) that are permitted in LLM output.
     """
     text_lower = text.lower()
+    normalized_allowed = {
+        _normalize_special_point_name(name) for name in allowed_special_point_names
+    }
 
     # Always-forbidden fabricated planet names
     for forbidden in _FORBIDDEN_PLANET_PATTERNS_ALWAYS:
@@ -254,13 +299,20 @@ def _check_hallucinated_planets(
             )
 
     # Conditionally-allowed special-point names
-    # The sidecar returns English names (Chiron, Selena, Lilith), but LLM
-    # writes in Russian (Хирон, Селена, Лилит). We check the Russian text
-    # against the English names from context.special_points.
+    # The sidecar returns English names (Chiron, Selena, Lilith, NorthNode/North Node,
+    # SouthNode/South Node), while LLM writes in Russian. Check both direct nominative
+    # patterns and declined Russian forms cleanly with word boundaries.
     for ru_pattern, en_name in _SPECIAL_POINT_PATTERNS:
-        if ru_pattern in text_lower and en_name not in allowed_special_point_names:
+        if ru_pattern in text_lower and en_name not in normalized_allowed:
             raise ValueError(
                 f"Hallucinated special point '{ru_pattern}' found in section {section_id}. "
+                f"This point is not in the chart's deterministic special_points."
+            )
+
+    for regex, ru_label, en_name in _SPECIAL_POINT_REGEX_PATTERNS:
+        if regex.search(text) and en_name not in normalized_allowed:
+            raise ValueError(
+                f"Hallucinated special point '{ru_label}' found in section {section_id}. "
                 f"This point is not in the chart's deterministic special_points."
             )
 
@@ -837,6 +889,9 @@ JSON:"""
             ),
             "aspects": (
                 "Проанализируй ключевые натальные аспекты: напряжённые и гармоничные. "
+                "Если в фактах присутствуют aspect_figures (конфигурации: Большой крест, "
+                "Парус, Тау-квадрат, Большой трин, Перст судьбы, Мистический прямоугольник, "
+                "Бисекстиль, Стеллиум), обязательно раскрой их системную динамику. "
                 "Объясни внутренние диалоги планет и как они проявляются в жизни. "
                 "Используй блоки: lead, paragraph, pros_cons."
             ),
@@ -852,8 +907,9 @@ JSON:"""
             ),
             "shadow": (
                 "Опиши теневую сторону карты: напряжённые аспекты, зоны уязвимости, "
-                "паттерны, которые могут мешать. Не будь фаталистичным — "
-                "подчеркни, что осознанность превращает тень в ресурс. "
+                "паттерны, которые могут мешать. Если в фактах есть Лилит, Селена, Узлы, Хирон "
+                "или связанные с ними конфигурации, интерпретируй только те, что даны в контексте. "
+                "Не будь фаталистичным — подчеркни, что осознанность превращает тень в ресурс. "
                 "Используй блоки: lead, paragraph, pros_cons, callout."
             ),
             "synthesis": (
@@ -875,6 +931,67 @@ JSON:"""
         gender = profile.gender or "female"
         user_name = profile.first_name or "Пользователь"
 
+        chart_data: dict[str, object] = {
+            "angles": [
+                {"name": a.name, "sign": a.sign, "degree": a.degree, "house": None}
+                for a in context.angles
+            ],
+            "planets": [
+                {
+                    "name": p.name,
+                    "sign": p.sign,
+                    "degree": p.degree,
+                    "house": p.house,
+                    "retrograde": p.retrograde,
+                }
+                for p in context.planets
+            ],
+            "houses": [
+                {"number": h.number, "sign": h.sign, "degree": h.degree}
+                for h in context.houses
+            ],
+            "aspects": [
+                {
+                    "planet_a": a.planet_a,
+                    "planet_b": a.planet_b,
+                    "aspect_type": a.aspect_type,
+                    "orb": a.orb,
+                }
+                for a in context.aspects
+            ],
+            "special_points": [
+                {"name": sp.name, "sign": sp.sign, "degree": sp.degree, "house": sp.house}
+                for sp in context.special_points
+            ],
+            "balances": {
+                "elements": context.elements_balance.model_dump(),
+                "modalities": context.modalities_balance.model_dump(),
+            },
+            "scores": {
+                "sphere_scores": context.sphere_scores,
+                "dominants": context.dominants,
+            },
+        }
+
+        if context.aspect_figures:
+            figure_entries = []
+            for fig in context.aspect_figures:
+                entry: dict[str, object] = {
+                    "type": fig.type,
+                    "title_ru": fig.title_ru,
+                    "bodies": fig.bodies,
+                    "apex": fig.apex,
+                    "avg_orb": fig.avg_orb,
+                    "special_points_included": fig.special_points_included,
+                    "element_or_modality": fig.element_or_modality,
+                }
+                if fig.sign is not None:
+                    entry["sign"] = fig.sign
+                if fig.span_deg is not None:
+                    entry["span_deg"] = fig.span_deg
+                figure_entries.append(entry)
+            chart_data["aspect_figures"] = figure_entries
+
         llm_input = {
             "user": {
                 "name": user_name,
@@ -887,47 +1004,7 @@ JSON:"""
                 "place": birth_city,
                 "timezone": profile.birth_tz or "UTC",
             },
-            "chart": {
-                "angles": [
-                    {"name": a.name, "sign": a.sign, "degree": a.degree, "house": None}
-                    for a in context.angles
-                ],
-                "planets": [
-                    {
-                        "name": p.name,
-                        "sign": p.sign,
-                        "degree": p.degree,
-                        "house": p.house,
-                        "retrograde": p.retrograde,
-                    }
-                    for p in context.planets
-                ],
-                "houses": [
-                    {"number": h.number, "sign": h.sign, "degree": h.degree}
-                    for h in context.houses
-                ],
-                "aspects": [
-                    {
-                        "planet_a": a.planet_a,
-                        "planet_b": a.planet_b,
-                        "aspect_type": a.aspect_type,
-                        "orb": a.orb,
-                    }
-                    for a in context.aspects
-                ],
-                "special_points": [
-                    {"name": sp.name, "sign": sp.sign, "degree": sp.degree, "house": sp.house}
-                    for sp in context.special_points
-                ],
-                "balances": {
-                    "elements": context.elements_balance.model_dump(),
-                    "modalities": context.modalities_balance.model_dump(),
-                },
-                "scores": {
-                    "sphere_scores": context.sphere_scores,
-                    "dominants": context.dominants,
-                },
-            },
+            "chart": chart_data,
             "report_plan": {
                 "sections": REQUIRED_SECTIONS,
                 "tone": "friendly, concrete, practical, non-fatalistic",
@@ -967,9 +1044,11 @@ JSON:"""
 
         # Build allowed special-point names from deterministic context.
         # LLM is allowed to reference special points that were explicitly
-        # provided in the chart context.
+        # provided in context.special_points or nodes in context.planets.
         allowed_special_point_names = {
-            sp.name.lower() for sp in context.special_points
+            _normalize_special_point_name(sp.name) for sp in context.special_points
+        } | {
+            _normalize_special_point_name(p.name) for p in context.planets
         }
 
         # Fabricated sign names — signs that don't exist in standard astrology.

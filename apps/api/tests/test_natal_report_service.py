@@ -36,6 +36,8 @@ from app.schemas.natal import (
     HeadingBlock,
     LeadBlock,
     ListBlock,
+    NatalAspectFigure,
+    NatalAspectFigureEdge,
     NatalContextData,
     NatalChartPlanet,
     NatalChartAngle,
@@ -55,8 +57,6 @@ from app.services.natal_report_service import (
     REQUIRED_SECTIONS,
     _check_hallucinated_planets,
     _iter_block_texts,
-    _FORBIDDEN_PLANET_PATTERNS_ALWAYS,
-    _SPECIAL_POINT_PATTERNS,
 )
 
 
@@ -373,6 +373,53 @@ class TestLLMInputBuilding:
         assert "Chiron" in sp_names
         assert "Selena" in sp_names
         assert "Lilith" in sp_names
+        assert "aspect_figures" not in data["chart"]
+
+    def test_llm_input_includes_aspect_figures_when_non_empty(self, sample_context):
+        from unittest.mock import MagicMock
+
+        sample_context.aspect_figures = [
+            NatalAspectFigure(
+                id="grand_cross:Lilith-Mars-Moon-Sun",
+                type="grand_cross",
+                title_ru="Большой крест",
+                bodies=["Lilith", "Mars", "Moon", "Sun"],
+                edges=[
+                    NatalAspectFigureEdge(
+                        planet_a="Mars",
+                        planet_b="Sun",
+                        aspect_type="opposition",
+                        orb=0.5,
+                    )
+                ],
+                apex=None,
+                avg_orb=0.75,
+                real_planet_count=3,
+                special_points_included=["Lilith"],
+                element_or_modality="cardinal",
+            )
+        ]
+
+        profile = MagicMock()
+        profile.birthday.isoformat.return_value = "1993-01-07"
+        profile.birth_time.strftime.return_value = "10:33"
+        profile.birth_city = "Chirchiq"
+        profile.birth_tz = "Asia/Tashkent"
+        profile.gender = "female"
+        profile.first_name = "Zhanna"
+
+        result = NatalReportService._build_llm_input(sample_context, profile)
+        data = json.loads(result)
+
+        assert "aspect_figures" in data["chart"]
+        assert len(data["chart"]["aspect_figures"]) == 1
+        fig = data["chart"]["aspect_figures"][0]
+        assert fig["title_ru"] == "Большой крест"
+        assert fig["bodies"] == ["Lilith", "Mars", "Moon", "Sun"]
+        assert fig["apex"] is None
+        assert fig["avg_orb"] == 0.75
+        assert fig["special_points_included"] == ["Lilith"]
+        assert fig["element_or_modality"] == "cardinal"
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -392,8 +439,7 @@ class TestContextHash:
         # Mutate context
         sample_context.planets[0].sign = "Aquarius"
         h2 = NatalReportService._compute_context_hash(sample_context)
-        # Note: This may or may not change depending on serialization
-        # The important thing is the hash function exists and is deterministic
+        assert h1 != h2
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -1021,6 +1067,63 @@ class TestCheckHallucinatedPlanets:
             set(),
             "test",
         )
+
+    def test_russian_special_point_synonyms_and_nodes_fail_when_absent(self, sample_context):
+        for phrase in (
+            "Чёрная Луна усиливает внутренний конфликт.",
+            "Черная луна в твоей карте требует осознанности.",
+            "Белая Луна в Овне даёт поддержку.",
+            "Северный узел ведёт тебя вперёд.",
+            "Южный узел показывает прошлый опыт.",
+            "Влияние Северного узла особенно заметно в карьере.",
+        ):
+            sections = _make_all_valid_sections()
+            sections[0] = NatalReportSectionRead(
+                id="portrait",
+                title="Портрет",
+                blocks=[ParagraphBlock(type="paragraph", text=phrase)],
+            )
+            with pytest.raises(ValueError, match="Hallucinated special point"):
+                NatalReportService._validate_sections(sections, sample_context)
+
+    def test_russian_special_point_synonyms_and_nodes_pass_when_present_or_non_astro_words(
+        self, context_with_special_points
+    ):
+        context_with_special_points.special_points.extend([
+            NatalChartSpecialPoint(name="North Node", sign="Sagittarius", degree=21.4, longitude=261.4, house=10),
+            NatalChartSpecialPoint(name="SOUTH_NODE", sign="Gemini", degree=21.4, longitude=81.4, house=4),
+        ])
+        sections = _make_all_valid_sections()
+        sections[0] = NatalReportSectionRead(
+            id="portrait",
+            title="Портрет",
+            blocks=[ParagraphBlock(
+                type="paragraph",
+                text=(
+                    "Чёрная Луна и Белая Луна работают в балансе. "
+                    "Вектор Северного узла и опыт Южного узла задают направление."
+                ),
+            )],
+        )
+        NatalReportService._validate_sections(sections, context_with_special_points)
+
+        # Ensure normal Russian words containing 'селен' ("Вселенная", "население") never false-positive
+        sample_without_selena = NatalContextData(
+            planets=[
+                NatalChartPlanet(name="Sun", sign="Capricorn", degree=16.9, house=11, longitude=286.9, retrograde=False)
+            ],
+            special_points=[],
+        )
+        sections_normal = _make_all_valid_sections()
+        sections_normal[0] = NatalReportSectionRead(
+            id="portrait",
+            title="Портрет",
+            blocks=[ParagraphBlock(
+                type="paragraph",
+                text="Вселенная откликается на твои шаги, а население города заряжает энергией.",
+            )],
+        )
+        NatalReportService._validate_sections(sections_normal, sample_without_selena)
 
 
 # ══════════════════════════════════════════════════════════════════════
