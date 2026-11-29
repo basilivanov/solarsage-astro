@@ -322,6 +322,61 @@ describe("useTelegramAuth error and routing behavior", () => {
         body: JSON.stringify({ referrer_code: "123456" }),
       })
     )
+    await waitFor(() => expect((window as any).__astro_referral_claimed).toBe(true))
+  })
+
+  it("commits isAuthenticated=true immediately without blocking on referral claim", async () => {
+    ;(process.env as any).NODE_ENV = "production"
+    setupTelegram({
+      initDataUnsafe: { start_param: "123456", user: { id: 1 } },
+    })
+    mockTelegramAuthResponse(true)
+    const pendingReferral = deferredResponse()
+    ;(global.fetch as any).mockReturnValueOnce(pendingReferral.promise)
+
+    const { result } = renderHook(() => useTelegramAuth())
+
+    await waitFor(
+      () => {
+        expect(result.current.isAuthenticated).toBe(true)
+      },
+      { timeout: LONG_TIMEOUT }
+    )
+
+    expect(result.current.isLoading).toBe(false)
+    expect(result.current.error).toBeNull()
+    expect(global.fetch).toHaveBeenCalledWith(
+      "/api/referral/claim",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ referrer_code: "123456" }),
+      })
+    )
+
+    pendingReferral.resolve({ ok: true, status: 200, json: async () => ({}) })
+    await waitFor(() => expect((window as any).__astro_referral_claimed).toBe(true))
+  })
+
+  it("keeps isAuthenticated=true when background referral claim rejects", async () => {
+    ;(process.env as any).NODE_ENV = "production"
+    setupTelegram({
+      initDataUnsafe: { start_param: "123456", user: { id: 1 } },
+    })
+    mockTelegramAuthResponse(true)
+    ;(global.fetch as any).mockRejectedValueOnce(new Error("referral network down"))
+
+    const { result } = renderHook(() => useTelegramAuth())
+
+    await waitFor(
+      () => {
+        expect(result.current.isAuthenticated).toBe(true)
+      },
+      { timeout: LONG_TIMEOUT }
+    )
+
+    await waitFor(() => expect(mockLogger.error).toHaveBeenCalledWith("[TGAuth] Referral claim error"))
+    expect(result.current.isAuthenticated).toBe(true)
+    expect(result.current.error).toBeNull()
   })
 
   it("routes promo intent start_param to localStorage AFTER successful auth and skips referral claim", async () => {
@@ -429,6 +484,7 @@ describe("useTelegramAuth error and routing behavior", () => {
         body: JSON.stringify({ referrer_code: "246810" }),
       })
     )
+    await waitFor(() => expect((window as any).__astro_referral_claimed).toBe(true))
   })
 
   it("never claims referral when promo start_param is present even if preloaded numeric code is in localStorage", async () => {

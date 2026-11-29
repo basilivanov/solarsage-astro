@@ -19,6 +19,7 @@
 //   - Fixture shell never mounts useTelegramAuth, AppShell, or ProfileReset.
 //   - The outer layout is prerender-safe; search parameters resolve only beneath Suspense.
 //   - Auth error screen renders for any terminal auth error (with auth-retry), independent of inTelegram.
+//   - Loading wrappers delegate role="status" solely to CosmicLoader (no nested status landmarks).
 // failure_policy: Normal branch retains existing auth loading/error states; auth-retry restarts the shared auth flow.
 // END_MODULE_CONTRACT: M-GRACE-LAYOUT
 
@@ -31,6 +32,7 @@
 //   - FIXTURE_SHELL: local non-auth browser preview shell.
 // owned_tests:
 //   - e2e/dev-timing-fixture.spec.ts
+//   - __tests__/app/grace-layout.test.tsx
 // END_MODULE_MAP: M-GRACE-LAYOUT
 
 "use client"
@@ -43,6 +45,7 @@ import { AppShell } from "@/components/app-shell"
 import { TabBar } from "@/components/today/tab-bar"
 import { ProfileReset } from "@/components/profile-reset"
 import { PromoCampaignGate } from "@/components/promo/promo-campaign-gate"
+import { CosmicLoader } from "@/components/shared/cosmic-loader"
 import { logger } from "@/lib/log"
 
 const TIMING_FIXTURE_PATH = "/day/2026-07-08"
@@ -76,7 +79,15 @@ function GraceShellRouter({ children }: { children: React.ReactNode }) {
 }
 
 function ShellSelectionFallback() {
-  return <div role="status" aria-busy="true" data-testid="grace-shell-loading" />
+  return (
+    <div
+      aria-busy="true"
+      data-testid="grace-shell-loading"
+      className="flex min-h-screen items-center justify-center bg-background"
+    >
+      <CosmicLoader durationHint={4000} />
+    </div>
+  )
 }
 
 function AuthenticatedShell({ children, pathname }: { children: React.ReactNode; pathname: string | null }) {
@@ -88,11 +99,12 @@ function AuthenticatedShell({ children, pathname }: { children: React.ReactNode;
   if (isLoading) {
     logger.info("[GraceLayout] Showing loading spinner")
     return (
-      <div className="flex min-h-screen items-center justify-center bg-background" data-testid="auth-loading">
-        <div className="flex flex-col items-center gap-4">
-          <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
-          <p className="text-sm text-muted-foreground">Авторизация...</p>
-        </div>
+      <div
+        className="flex min-h-screen items-center justify-center bg-background"
+        aria-busy="true"
+        data-testid="auth-loading"
+      >
+        <CosmicLoader durationHint={4000} />
       </div>
     )
   }

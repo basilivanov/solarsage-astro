@@ -24,14 +24,15 @@
 //   - @/components/telemetry/frontend-error-capture (FrontendErrorCapture)
 //   - @/components/release-version-check (ReleaseVersionCheck)
 //   - @/lib/analytics/vercel (shouldRenderVercelAnalyticsFromEnv)
-// side_effects: Injects Telegram global, correlation tracking, error listeners,
-//   a client release freshness probe, and Vercel Analytics <script> tag
-//   exclusively in Vercel deployments.
+// side_effects: Preloads self-hosted Telegram WebApp SDK in <head>, injects Telegram
+//   global, correlation tracking, error listeners, a client release freshness probe,
+//   and Vercel Analytics <script> tag exclusively in Vercel deployments.
 // emitted_logs: frontend.runtime_failed, frontend.promise_rejected
 // invariants:
 //   - Analytics renders only when shouldRenderVercelAnalyticsFromEnv() returns true.
 //   - No direct business API fetch owned by RootLayout.
 //   - ReleaseVersionCheck is mounted inside TelegramProvider and never blocks content.
+//   - Pre-injected window.Telegram.WebApp (e.g. E2E stubs) is preserved when /telegram-web-app.js runs.
 // failure_policy: fail closed — analytics never renders outside actual Vercel.
 // END_MODULE_CONTRACT: M-APP-LAYOUT
 import type { Metadata, Viewport } from "next"
@@ -93,6 +94,14 @@ export default function RootLayout({
         <meta httpEquiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
         <meta httpEquiv="Pragma" content="no-cache" />
         <meta httpEquiv="Expires" content="0" />
+        <script
+          id="telegram-web-app-sdk-guard"
+          dangerouslySetInnerHTML={{
+            __html:
+              "if(window.Telegram&&window.Telegram.WebApp){var _w=window.Telegram.WebApp;Object.defineProperty(window.Telegram,'WebApp',{get:function(){return _w;},set:function(){},configurable:true});}var _tgMark=function(e){if(e&&e.target&&e.target.id==='telegram-web-app-sdk')window.__tgSdkSettled=true;};document.addEventListener('load',_tgMark,true);document.addEventListener('error',_tgMark,true);",
+          }}
+        />
+        <script id="telegram-web-app-sdk" src="/telegram-web-app.js" defer />
       </head>
       <body
         className={`${inter.variable} ${instrumentSerif.variable} ${loraSerif.variable} font-sans antialiased`}

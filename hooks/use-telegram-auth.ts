@@ -321,6 +321,7 @@ async function claimReferralIfNeeded(
   webApp: TelegramWebAppLike | null,
   intent: StartParamIntent,
   rawStartParam: string | undefined,
+  expectedRunId: number,
 ): Promise<void> {
   const persistKey = '__astro_referral_code';
   const claimKey = '__astro_referral_claimed';
@@ -352,6 +353,7 @@ async function claimReferralIfNeeded(
         credentials: 'include',
         body: JSON.stringify({ referrer_code: effectiveCode }),
       });
+      if (expectedRunId !== runId) return;
       (window as any)[claimKey] = true;
       try {
         localStorage.removeItem(persistKey);
@@ -397,7 +399,7 @@ function completeAuthRun(
 // purpose: Perform the Telegram backend auth for a non-empty initData and commit exactly one terminal state.
 // inputs: initData — resolved Telegram initData string
 // returns: Promise<void>
-// side_effects: POST /api/auth/telegram with a fresh auth_attempt_id, auth.ok beacon, optional POST /api/referral/claim, localStorage writes, URL cleanup
+// side_effects: POST /api/auth/telegram with a fresh auth_attempt_id, auth.ok beacon, non-blocking background POST /api/referral/claim, localStorage writes, URL cleanup
 // emitted_logs: auth.ok on success; frontend.flow_failed (promo intent storage failure)
 // error_behavior: network/backend failures commit isLoading=false with an error message
 // END_FUNCTION_CONTRACT: F-M-HOOK-TELEGRAM-AUTH.authenticate
@@ -447,8 +449,8 @@ async function authenticate(initData: string): Promise<void> {
     return;
   }
 
-  // Deadline is canceled immediately on the response — before sleep(500),
-  // before the referral claim and before the state commit.
+  // Deadline is canceled immediately on the response — before intent routing,
+  // background referral claim, and state commit.
   if (myRun === runId) clearDeadline();
 
   logger.debug('[TGAuth] Auth response', { extra: { status: response.status } });
@@ -486,17 +488,6 @@ async function authenticate(initData: string): Promise<void> {
     block: 'AUTHENTICATE_FLOW',
   });
 
-  await new Promise((resolve) => setTimeout(resolve, 500));
-
-  if (!isCurrent()) {
-    finish({
-      isLoading: false,
-      isAuthenticated: false,
-      error: AUTH_TIMEOUT_ERROR,
-    });
-    return;
-  }
-
   // Promo/referral storage and routing executed ONLY AFTER successful Telegram auth
   const persistKey = '__astro_referral_code';
   try {
@@ -522,10 +513,10 @@ async function authenticate(initData: string): Promise<void> {
     }
   }
 
-  // Auto-claim referral (only numeric referral code, and NEVER if promo or invalid raw start_param present)
-  await claimReferralIfNeeded(webApp, intent, rawStartParam);
-
   finish({ isLoading: false, isAuthenticated: true, error: null });
+
+  // Auto-claim referral in the background (only numeric referral code, and NEVER if promo or invalid raw start_param present)
+  void claimReferralIfNeeded(webApp, intent, rawStartParam, myRun).catch(() => {});
 }
 
 // START_FUNCTION_CONTRACT: F-M-HOOK-TELEGRAM-AUTH.settleWithoutInitData
@@ -582,6 +573,8 @@ async function settleWithoutInitData(): Promise<void> {
       throw new Error('Dev auth failed');
     }
 
+    const devData = await devResponse.json();
+
     if (myRun !== runId || deadlineFired) {
       finish({
         isLoading: false,
@@ -591,20 +584,9 @@ async function settleWithoutInitData(): Promise<void> {
       return;
     }
 
-    const devData = await devResponse.json();
     logger.info('[TGAuth] Dev auth OK', {
       extra: { userId: devData.userId, auth_attempt_id: authAttemptId },
     });
-    await new Promise((resolve) => setTimeout(resolve, 500));
-
-    if (myRun !== runId || deadlineFired) {
-      finish({
-        isLoading: false,
-        isAuthenticated: false,
-        error: AUTH_TIMEOUT_ERROR,
-      });
-      return;
-    }
 
     // Promo intent must also be stored on the dev-auth path — otherwise the gate
     // never sees the pending token outside Telegram. Consumed tokens (terminal

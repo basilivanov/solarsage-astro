@@ -1,7 +1,7 @@
 
 // ############################################################################
 // AI_HEADER: MODULE_COMPONENTS_TELEGRAM_PROVIDER
-// ROLE: Client-only React context provider that loads Telegram SDK after hydration
+// ROLE: Client-only React context provider that cooperates with the preloaded Telegram SDK or injects it on demand
 // DEPENDENCIES: react, M-TELEGRAM-INIT-DATA
 // GRACE_ANCHORS: []
 // ############################################################################
@@ -19,13 +19,14 @@
 //   - M-TELEGRAM-INIT-DATA (resolveTelegramInitData)
 // side_effects:
 //   - window.Telegram access
-//   - injects /telegram-web-app.js script into document.head
+//   - attaches to preloaded #telegram-web-app-sdk or injects /telegram-web-app.js script into document.head
 //   - schedules initData re-check timers (250/500/1000/2000 ms) and a 10 s safety timeout
 // emitted_logs: none
 // failure_policy: fallback context value (loaded=true, inTelegram=false)
 // invariants:
 //   - SSR and first client render expose webApp=null, loaded=false, inTelegram=false
-//   - a preset window.Telegram.WebApp is detected without loading the script
+//   - a preset window.Telegram.WebApp is detected immediately without appending another script
+//   - an existing #telegram-web-app-sdk script is reused with load/error listeners (or settled immediately if already errored/settled)
 //   - inTelegram is recomputed on every resolution, never latched
 //   - raw initData is never logged
 // END_MODULE_CONTRACT: M-TELEGRAM-PROVIDER
@@ -107,10 +108,14 @@ export function useTelegram(): TelegramContextValue {
 /**
  * Client-only Telegram runtime provider.
  *
- * - Loads `/telegram-web-app.js` **after** hydration (inside `useEffect`),
- *   never during SSR or before React hydrates.
- * - If `window.Telegram` is already set (e.g. E2E test injects it via
- *   `addInitScript`), we detect it during the effect — no duplicate load.
+ * - Cooperates with the eager `<script id="telegram-web-app-sdk">` tag in
+ *   `app/layout.tsx` `<head>` (or dynamically injects `/telegram-web-app.js`
+ *   after hydration if no script tag is present).
+ * - If `window.Telegram` is already set (e.g. preloaded SDK or E2E `addInitScript`
+ *   stub), resolves immediately without injecting a duplicate script.
+ * - If `existingScript` is already in `<head>`, attaches `load`/`error` listeners
+ *   safely (and resolves immediately if the preloaded tag already settled before
+ *   mount).
  * - initData is resolved through `resolveTelegramInitData`, so the
  *   `#tgWebAppData=<urlencoded>` URL hash works even when the SDK never
  *   populates `webApp.initData`.
@@ -123,8 +128,8 @@ export function useTelegram(): TelegramContextValue {
  * The goal is to **eliminate hydration mismatches**: on the server
  * `loaded` is always `false` and `webApp` is always `null`.  During the
  * **first client render** (hydration) the same values are returned, so
- * React sees identical markup.  Only **after** hydration does the SDK
- * load and the context update, triggering a client-only re-render.
+ * React sees identical markup.  Only **after** hydration does the context
+ * publish the loaded SDK state, triggering a client-only re-render.
  *
  * Safety timeout: if the SDK script fails to load or takes >10 s, we
  * mark as `loaded` anyway so consumers don't stay in a perpetual loading
@@ -182,14 +187,19 @@ export function TelegramProvider({ children }: { children: ReactNode }) {
     };
 
     const existingScript = document.getElementById(TELEGRAM_SCRIPT_ID);
-    const script = existingScript ?? document.createElement('script');
+    const sdkSettledBeforeMount = Boolean(
+      existingScript && (window as Window & { __tgSdkSettled?: boolean }).__tgSdkSettled,
+    );
+    let listenedScript: HTMLElement | null = null;
     let safetyTimeoutId: ReturnType<typeof setTimeout> | undefined;
 
-    if (window.Telegram?.WebApp) {
-      // ---- Already available (E2E fixture or Telegram WebView preload) ----
+    if (window.Telegram?.WebApp || sdkSettledBeforeMount) {
+      // ---- Already available (preloaded SDK / E2E fixture) or preloaded script settled before mount ----
       resolveSdk();
     } else {
-      // ---- Dynamically load the self-hosted Telegram SDK ----
+      // ---- Cooperate with preloaded head script or dynamically inject the self-hosted SDK ----
+      const script = existingScript ?? document.createElement('script');
+      listenedScript = script;
       script.addEventListener('load', resolveSdk);
       script.addEventListener('error', resolveSdk);
 
@@ -210,8 +220,8 @@ export function TelegramProvider({ children }: { children: ReactNode }) {
       cancelled = true;
       clearRechecks();
       if (safetyTimeoutId !== undefined) clearTimeout(safetyTimeoutId);
-      script.removeEventListener('load', resolveSdk);
-      script.removeEventListener('error', resolveSdk);
+      listenedScript?.removeEventListener('load', resolveSdk);
+      listenedScript?.removeEventListener('error', resolveSdk);
     };
   }, []);
 

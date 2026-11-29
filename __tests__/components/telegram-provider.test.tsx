@@ -71,6 +71,7 @@ function injectedScript(): HTMLScriptElement {
 
 function resetWindow() {
   delete (window as { Telegram?: unknown }).Telegram
+  delete (window as { __tgSdkSettled?: unknown }).__tgSdkSettled
   window.history.replaceState({}, "", "/")
   document.getElementById(SCRIPT_ID)?.remove()
 }
@@ -189,5 +190,59 @@ describe("TelegramProvider — initData without a single load moment", () => {
     expect(script.getAttribute("src")).toBe("/telegram-web-app.js")
     expect(script.getAttribute("src")).not.toContain("telegram.org")
     expect(script.getAttribute("async")).toBe("true")
+  })
+
+  it("cooperates with a preloaded head script without duplicating it", () => {
+    const preloaded = document.createElement("script")
+    preloaded.id = SCRIPT_ID
+    preloaded.setAttribute("src", "/telegram-web-app.js")
+    preloaded.setAttribute("async", "")
+    document.head.appendChild(preloaded)
+
+    const initData = "auth_date=1700000000&user=%7B%22id%22%3A7%7D&hash=preloaded123"
+    window.history.replaceState({}, "", `/#tgWebAppData=${encodeURIComponent(initData)}`)
+
+    renderProvider()
+
+    expect(document.querySelectorAll(`#${SCRIPT_ID}`)).toHaveLength(1)
+    expect(probe().getAttribute("data-loaded")).toBe("false")
+
+    ;(window as { Telegram?: unknown }).Telegram = { WebApp: { initData } }
+    fireEvent.load(preloaded)
+
+    expect(probe().getAttribute("data-loaded")).toBe("true")
+    expect(probe().getAttribute("data-in-telegram")).toBe("true")
+    expect(probe().getAttribute("data-has-web-app")).toBe("true")
+  })
+
+  it("resolves immediately when a preloaded head script already set window.Telegram.WebApp before mount", () => {
+    const preloaded = document.createElement("script")
+    preloaded.id = SCRIPT_ID
+    preloaded.setAttribute("src", "/telegram-web-app.js")
+    document.head.appendChild(preloaded)
+
+    const initData = "auth_date=1700000000&hash=already-ready"
+    ;(window as { Telegram?: unknown }).Telegram = { WebApp: { initData } }
+
+    renderProvider()
+
+    expect(document.querySelectorAll(`#${SCRIPT_ID}`)).toHaveLength(1)
+    expect(probe().getAttribute("data-loaded")).toBe("true")
+    expect(probe().getAttribute("data-in-telegram")).toBe("true")
+    expect(probe().getAttribute("data-has-web-app")).toBe("true")
+  })
+
+  it("resolves immediately when a preloaded head script already settled with an error before mount", () => {
+    const preloaded = document.createElement("script")
+    preloaded.id = SCRIPT_ID
+    preloaded.setAttribute("src", "/telegram-web-app.js")
+    document.head.appendChild(preloaded)
+    ;(window as { __tgSdkSettled?: boolean }).__tgSdkSettled = true
+
+    renderProvider()
+
+    expect(document.querySelectorAll(`#${SCRIPT_ID}`)).toHaveLength(1)
+    expect(probe().getAttribute("data-loaded")).toBe("true")
+    expect(probe().getAttribute("data-in-telegram")).toBe("false")
   })
 })
