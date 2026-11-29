@@ -33,6 +33,7 @@
 #   - CONVERGENCE: family-based bonus
 #   - ANTI_DOMINANCE: cap logic
 #   - DAY_STATUS: transparent breakdown with V1 aspect thresholds
+#   - TOP_ACTIVATIONS: signal-to-noise tiered ranking for top_activations
 # owned_tests:
 #   - tests/test_scoring_v2_contracts.py
 #   - tests/test_scoring_v2_convergence.py
@@ -185,7 +186,15 @@ def _map_activation_to_spheres(
                 weight = float(pw)
 
         elif target_type == "house":
-            h = activation.house or int(activation.target_key) if activation.target_key else None
+            h = (
+                activation.house
+                if activation.house is not None
+                else (
+                    int(activation.target_key)
+                    if activation.target_key and str(activation.target_key).isdigit()
+                    else None
+                )
+            )
             if h and h in sphere.get("houses", []):
                 weight = _required_float(twd, "house")
 
@@ -363,6 +372,64 @@ def _compute_day_status_v2(
 
 # END_BLOCK: DAY_STATUS
 
+# START_BLOCK: TOP_ACTIVATIONS
+
+_PRIMARY_TRIGGER_TECHNIQUES = frozenset({
+    "transit_to_natal",
+    "transit_to_angle",
+    "transit_to_lot",
+    "eclipse_window",
+    "solar_return",
+    "lunar_return",
+    "secondary_progression",
+    "solar_arc",
+    "figure_completion",
+})
+_PERIOD_TIMELORD_TECHNIQUES = frozenset({
+    "annual_profection",
+    "monthly_profection",
+    "firdar_major",
+    "firdar_minor",
+})
+_BACKGROUND_TECHNIQUE = "transit_planet_in_house"
+_PHASE_MULTIPLIERS = {
+    "exact": 1.20,
+    "applying": 1.12,
+    "separating": 0.90,
+}
+
+
+def _top_activation_rank_key(activation: ActivationEvidence) -> tuple[int, float, str]:
+    # START_FUNCTION_CONTRACT: F-M-API-SCORING-V2-SERVICE.top_activation_rank_key
+    # purpose: Rank active activations with signal-to-noise tiers and bounded phase/orb tie-sharpening.
+    # inputs: activation — ActivationEvidence instance.
+    # returns: Tuple (tier, -effective_strength, id) for deterministic sorting.
+    # side_effects: none (does not mutate activation.strength).
+    # emitted_logs: none.
+    # error_behavior: Unknown techniques default to tier 1; unknown phases use multiplier 1.0.
+    # END_FUNCTION_CONTRACT: F-M-API-SCORING-V2-SERVICE.top_activation_rank_key
+    tech = (activation.technique or "").lower()
+    if tech in _PRIMARY_TRIGGER_TECHNIQUES:
+        tier = 0
+    elif tech in _PERIOD_TIMELORD_TECHNIQUES:
+        tier = 1
+    elif tech == _BACKGROUND_TECHNIQUE:
+        tier = 2
+    else:
+        tier = 1
+
+    phase_mult = _PHASE_MULTIPLIERS.get((activation.phase or "").lower(), 1.0)
+    orb = activation.orb
+    orb_bonus = 0.0
+    if orb is not None and 0.0 <= orb <= 1.0:
+        orb_bonus = 0.10 * (1.0 - orb)
+
+    effective_strength = min(1.35, float(activation.strength) * phase_mult + orb_bonus)
+    return (tier, -effective_strength, activation.id)
+
+
+# END_BLOCK: TOP_ACTIVATIONS
+
 
 class ScoringV2Service:
     """V2 scoring service. Pure computation, no side effects."""
@@ -531,10 +598,10 @@ class ScoringV2Service:
             day_signals, active_acts, scoring_v2,
         )
 
-        # ── 7. Top activations (only active) ────────────────────────────
+        # ── 7. Top activations (only active, signal-to-noise tiered) ────
         sorted_acts = sorted(
             active_acts,
-            key=lambda a: (-a.strength, a.id),
+            key=_top_activation_rank_key,
         )[:10]
 
         # ── 8. Top signals (V1) ─────────────────────────────────────────

@@ -86,7 +86,7 @@ export function ConvergenceUnifiedList({
   const sphereGroups = Array.from(bySphere, ([sphere, sphereSignals]) => ({
     sphere,
     signals: sphereSignals,
-  })).sort((a, b) => b.signals.length - a.signals.length);
+  })).sort((a, b) => b.signals.length - a.signals.length || (a.sphere < b.sphere ? -1 : a.sphere > b.sphere ? 1 : 0));
   const targetDateLabel = formatTargetDateRu(targetDate);
   const strongestEvidence = groups.some((group) => group.evidenceLevel === "high") ? "high" : groups[0].evidenceLevel;
 

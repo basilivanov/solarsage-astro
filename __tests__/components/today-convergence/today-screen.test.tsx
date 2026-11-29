@@ -57,6 +57,7 @@ import {
   todayConvergenceFixtures,
 } from "../../fixtures/today_convergence_v2";
 import { TodayScreen } from "@/components/today-convergence/today-screen";
+import { ConvergenceUnifiedList } from "@/components/today-convergence/convergence-unified-list";
 import {
   formatEventTime,
   formatTargetDateRu,
@@ -815,6 +816,49 @@ describe("Today Convergence public time and access projections", () => {
     renderToday(quietGeneralBackground);
     expect(screen.getByTestId("day-general-sky").textContent).toContain("Не персональный прогноз");
     expect(screen.queryByTestId("today-narrative")).toBeNull();
+  });
+
+  it("sorts equal-count unified sphere groups deterministically regardless of input order", () => {
+    const baseGroup = heroSupportive.convergences[0];
+    const groupsReverse: typeof heroSupportive.convergences = [
+      { ...baseGroup, id: "cvg_work", sphere: "work" },
+      { ...baseGroup, id: "cvg_finance", sphere: "finance" },
+      { ...baseGroup, id: "cvg_comm", sphere: "communication" },
+    ];
+    const groupsForward: typeof heroSupportive.convergences = [...groupsReverse].reverse();
+
+    render(
+      <ConvergenceUnifiedList
+        groups={groupsReverse}
+        events={heroSupportive.events}
+        targetDate={heroSupportive.targetDate}
+        timezone={heroSupportive.timezone}
+        contentState="ready"
+        onOpenDrilldown={vi.fn()}
+      />,
+    );
+    const reverseOrder = Array.from(
+      document.querySelectorAll("[data-testid='convergence-unified-list'] article[data-sphere]"),
+    ).map((el) => el.getAttribute("data-sphere"));
+
+    cleanup();
+
+    render(
+      <ConvergenceUnifiedList
+        groups={groupsForward}
+        events={heroSupportive.events}
+        targetDate={heroSupportive.targetDate}
+        timezone={heroSupportive.timezone}
+        contentState="ready"
+        onOpenDrilldown={vi.fn()}
+      />,
+    );
+    const forwardOrder = Array.from(
+      document.querySelectorAll("[data-testid='convergence-unified-list'] article[data-sphere]"),
+    ).map((el) => el.getAttribute("data-sphere"));
+
+    expect(reverseOrder).toEqual(["communication", "finance", "work"]);
+    expect(forwardOrder).toEqual(reverseOrder);
   });
 });
 // END_BLOCK: TIME_FORMAT

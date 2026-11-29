@@ -16,6 +16,10 @@ orb_profile_default:
   MC: 8.0
   DSC: 8.0
   IC: 8.0
+  LILITH: 3.0
+  SELENA: 3.0
+  NORTH_NODE: 3.0
+  SOUTH_NODE: 3.0
 
 aspect_weights:
   CONJUNCTION: 1.00

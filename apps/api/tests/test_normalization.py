@@ -132,3 +132,45 @@ def test_normalize_full(sample_natal, sample_transits):
     assert "planet_in_house" in types
     assert "planet_in_sign" in types
     assert "aspect" in types
+
+
+def test_calculate_aspect_wraparound_across_zero_and_out_of_range():
+    """_calculate_aspect handles 0°/360° wrap-around, negative, and >360° longitudes."""
+    # Conjunction across 0°/360°
+    conj = NormalizationService._calculate_aspect(359.0, 1.0)
+    assert conj is not None
+    assert conj[0] == "conjunction"
+    assert conj[1] == pytest.approx(2.0)
+
+    conj_rev = NormalizationService._calculate_aspect(0.5, 359.5)
+    assert conj_rev is not None
+    assert conj_rev[0] == "conjunction"
+    assert conj_rev[1] == pytest.approx(1.0)
+
+    # Negative and >360° longitudes normalize cleanly via modulo 360
+    neg_conj = NormalizationService._calculate_aspect(-1.0, 359.0)
+    assert neg_conj is not None
+    assert neg_conj[0] == "conjunction"
+    assert neg_conj[1] == pytest.approx(0.0)
+
+    over_conj = NormalizationService._calculate_aspect(719.0, 1.0)
+    assert over_conj is not None
+    assert over_conj[0] == "conjunction"
+    assert over_conj[1] == pytest.approx(2.0)
+
+    neg_over_conj = NormalizationService._calculate_aspect(-10.0, 710.0)
+    assert neg_over_conj is not None
+    assert neg_over_conj[0] == "conjunction"
+    assert neg_over_conj[1] == pytest.approx(0.0)
+
+    # Square across 0°/360°: 350° vs 80° = 90° exact
+    sq = NormalizationService._calculate_aspect(350.0, 80.0)
+    assert sq is not None
+    assert sq[0] == "square"
+    assert sq[1] == pytest.approx(0.0)
+
+    # Opposition across 0°/360°: 359° vs 179° = 180° exact
+    opp = NormalizationService._calculate_aspect(359.0, 179.0)
+    assert opp is not None
+    assert opp[0] == "opposition"
+    assert opp[1] == pytest.approx(0.0)

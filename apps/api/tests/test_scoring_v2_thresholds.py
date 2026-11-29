@@ -1,5 +1,4 @@
 """Tests: Scoring V2 threshold/status breakdown + V1 base score parity."""
-import pytest
 from app.schemas.normalization import AstroSignal
 from app.schemas.activation import ActivationLayer, ActivationEvidence
 from app.services.scoring_v2_service import ScoringV2Service
@@ -81,7 +80,7 @@ def test_weak_aspects_below_threshold_ignored():
     assert r.status_breakdown["positive_aspect_score"] == 0.0, \
         f"Expected 0 positive_aspect_score, got {r.status_breakdown['positive_aspect_score']}"
     assert r.status_breakdown["negative_aspect_score"] == 0.0, \
-        f"Expected 0 negative_aspect_score"
+        "Expected 0 negative_aspect_score"
     assert r.day_status == "steady"
     assert v1_status == "steady", f"V1 status should also be steady, got {v1_status}"
 
@@ -102,3 +101,162 @@ def test_v2_base_score_matches_v1():
             expected = v2_val.base_score
             assert abs(v1_val - expected) < 0.001, \
                 f"{skey}: V1={v1_val} V2_base={expected}"
+
+
+def test_top_activations_not_flooded_by_transit_planet_in_house():
+    """10 passive transit_planet_in_house (strength=1.0) must not crowd out dynamic triggers or time-lords."""
+    house_acts = [
+        ActivationEvidence(
+            id=f"tpih_h{i}",
+            technique="transit_planet_in_house",
+            technique_family="transit",
+            target_type="house",
+            target_key=str((i % 12) + 1),
+            kind="residence",
+            house=(i % 12) + 1,
+            phase="background",
+            polarity="neutral",
+            strength=1.0,
+            evidence=f"Background transit in house {(i % 12) + 1}",
+        )
+        for i in range(10)
+    ]
+    dynamic_acts = [
+        ActivationEvidence(
+            id="t2n_saturn_sq",
+            technique="transit_to_natal",
+            technique_family="transit",
+            target_type="planet",
+            target_key="SATURN",
+            kind="square",
+            aspect="square",
+            orb=0.4,
+            phase="applying",
+            polarity="tense",
+            strength=0.72,
+            evidence="Transit Mars square Saturn",
+        ),
+        ActivationEvidence(
+            id="eclipse_mc",
+            technique="eclipse_window",
+            technique_family="eclipse",
+            target_type="angle",
+            target_key="MC",
+            angle="MC",
+            kind="solar_eclipse",
+            orb=1.2,
+            phase="applying",
+            polarity="mixed",
+            strength=0.55,
+            evidence="Eclipse near MC",
+        ),
+        ActivationEvidence(
+            id="profection_y",
+            technique="annual_profection",
+            technique_family="profection",
+            target_type="planet",
+            target_key="VENUS",
+            kind="lord_of_year",
+            phase="period",
+            polarity="neutral",
+            strength=0.75,
+            evidence="Annual profection lord Venus",
+        ),
+    ]
+    layer = ActivationLayer(
+        calculation_version="1",
+        target_date="2026-07-08",
+        target_time="12:00",
+        target_tz="Europe/Moscow",
+        house_system="WHOLE_SIGN",
+        activations=[*house_acts, *dynamic_acts],
+        by_planet={},
+        by_house={},
+        by_lot={},
+        by_angle={},
+    )
+    result = ScoringV2Service().score_day([], layer)
+    top_ids = [a.id for a in result.top_activations]
+    assert len(top_ids) == 10
+    assert top_ids[:3] == ["t2n_saturn_sq", "eclipse_mc", "profection_y"]
+
+
+def test_top_activations_applying_exact_outranks_wide_separating():
+    """Applying exact (0.3°) transit aspect outranks wide separating (3.5°) aspect."""
+    layer = ActivationLayer(
+        calculation_version="1",
+        target_date="2026-07-08",
+        target_time="12:00",
+        target_tz="Europe/Moscow",
+        house_system="WHOLE_SIGN",
+        activations=[
+            ActivationEvidence(
+                id="wide_sep",
+                technique="transit_to_natal",
+                technique_family="transit",
+                target_type="planet",
+                target_key="SATURN",
+                kind="trine",
+                aspect="trine",
+                orb=3.5,
+                phase="separating",
+                polarity="supportive",
+                strength=0.90,
+                evidence="Wide separating aspect",
+            ),
+            ActivationEvidence(
+                id="exact_app",
+                technique="transit_to_natal",
+                technique_family="transit",
+                target_type="planet",
+                target_key="VENUS",
+                kind="trine",
+                aspect="trine",
+                orb=0.3,
+                phase="applying",
+                polarity="supportive",
+                strength=0.80,
+                evidence="Applying near-exact aspect",
+            ),
+        ],
+        by_planet={},
+        by_house={},
+        by_lot={},
+        by_angle={},
+    )
+    result = ScoringV2Service().score_day([], layer)
+    assert [a.id for a in result.top_activations] == ["exact_app", "wide_sep"]
+    # Non-mutating check: original strength preserved
+    assert next(a.strength for a in result.top_activations if a.id == "exact_app") == 0.80
+
+
+def test_house_activation_precedence_with_empty_target_key():
+    """activation.house=7 with target_key='' maps to house 7 (relationships_partnership), not unmapped."""
+    act = ActivationEvidence(
+        id="house_7_empty_key",
+        technique="annual_profection",
+        technique_family="profection",
+        target_type="house",
+        target_key="",
+        house=7,
+        kind="profected_house",
+        phase="period",
+        polarity="neutral",
+        strength=0.75,
+        evidence="7th house profection",
+    )
+    layer = ActivationLayer(
+        calculation_version="1",
+        target_date="2026-07-08",
+        target_time="12:00",
+        target_tz="Europe/Moscow",
+        house_system="WHOLE_SIGN",
+        activations=[act],
+        by_planet={},
+        by_house={"7": ["house_7_empty_key"]},
+        by_lot={},
+        by_angle={},
+    )
+    result = ScoringV2Service().score_day([], layer)
+    assert "house_7_empty_key" not in result.debug["unmapped_activations"]
+    assert result.sphere_scores["relationships_partnership"].activation_score > 0

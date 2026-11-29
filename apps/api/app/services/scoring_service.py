@@ -37,6 +37,10 @@
 #   - SCORE_NATAL: score natal-only signals
 #   - SCORE_DAY: score natal + transit signals with day_status
 #   - SCORE_LEGACY: backward-compat scoring
+# owned_tests:
+#   - apps/api/tests/test_scoring.py
+#   - apps/api/tests/test_normalization_scoring_split.py
+#   - apps/api/tests/test_pipeline_invariants.py
 # END_MODULE_MAP: M-SCORING-SERVICE
 
 from pathlib import Path
@@ -106,12 +110,14 @@ def _convergence_curve(n: int) -> float:
 # ── Main scoring class ─────────────────────────────────────────
 
 def _base_planet_name(name: str | None) -> str:
-    """Normalize planet name: strip Transit_ prefix for velocity lookup."""
+    """Normalize planet name: strip Transit_ / Natal_ prefix for canonical lookup."""
     if not name:
         return ""
     n = name.upper()
     if n.startswith("TRANSIT_"):
-        n = n.replace("TRANSIT_", "", 1)
+        return n.removeprefix("TRANSIT_")
+    if n.startswith("NATAL_"):
+        return n.removeprefix("NATAL_")
     return n
 
 
@@ -263,27 +269,81 @@ class ScoringService:
         sphere_list = _SPHERES.get("spheres", {})
         scores: dict[str, float] = {}
 
-        # Only process aspect signals
+        # Build sign and retrograde context from planet_in_sign signals so _condition_factor is live.
+        sign_by_planet: dict[str, str] = {}
+        retrograde_by_planet: dict[str, bool] = {}
+        for s in signals:
+            if s.type == "planet_in_sign" and s.planet and s.sign:
+                exact_key = s.planet.upper()
+                sign_by_planet[exact_key] = s.sign
+                retro_val = bool(getattr(s, "retrograde", False))
+                if retro_val:
+                    retrograde_by_planet[exact_key] = True
+                if not exact_key.startswith("TRANSIT_"):
+                    base_key = _base_planet_name(s.planet)
+                    if base_key:
+                        sign_by_planet[base_key] = s.sign
+                        if retro_val:
+                            retrograde_by_planet[base_key] = True
+
+        def _planet_condition(
+            raw_planet: str | None,
+            signal_sign: str | None = None,
+            signal_retro: bool = False,
+        ) -> float:
+            if not raw_planet:
+                return 1.0
+            exact_key = raw_planet.upper()
+            base_name = _base_planet_name(raw_planet)
+            if not base_name:
+                return 1.0
+            if exact_key.startswith("TRANSIT_"):
+                sign = signal_sign or sign_by_planet.get(exact_key)
+                retro = signal_retro or retrograde_by_planet.get(exact_key, False)
+            else:
+                sign = signal_sign or sign_by_planet.get(exact_key) or sign_by_planet.get(base_name)
+                retro = signal_retro or retrograde_by_planet.get(
+                    exact_key, retrograde_by_planet.get(base_name, False)
+                )
+            if not sign and not retro:
+                return 1.0
+            return _condition_factor(base_name, sign, retrograde=retro)
+
         aspects = [s for s in signals if s.type == "aspect"]
         houses = [s for s in signals if s.type == "planet_in_house"]
+        softening = _ASPECTS.get("benefic_softening", {})
 
         for key, sphere in sphere_list.items():
             total = 0.0
+            sphere_planets = sphere.get("planets", {})
 
-            # 1. Aspect signals → score per sphere based on planet weights
+            # 1. Aspect signals → score per sphere checking both source and target planet weights
             for s in aspects:
-                planet_weight = sphere.get("planets", {}).get(_base_planet_name(s.planet).upper(), 0)
+                source_name = _base_planet_name(s.planet)
+                target_name = _base_planet_name(s.target_planet)
+                source_weight = float(sphere_planets.get(source_name, 0)) if source_name else 0.0
+                target_weight = float(sphere_planets.get(target_name, 0)) if target_name else 0.0
+                if source_weight > 0:
+                    source_weight *= _planet_condition(s.planet)
+                if target_weight > 0:
+                    target_weight *= _planet_condition(s.target_planet)
+                planet_weight = max(source_weight, target_weight)
                 if planet_weight > 0:
-                    aw = _aspect_weight(s.aspect_type or "")
-                    # benefic softening
-                    softening = _ASPECTS.get("benefic_softening", {})
+                    aspect_name = (s.aspect_type or "").lower()
+                    aw = _aspect_weight(aspect_name)
+                    # benefic softening applies regardless of whether benefic/malefic is source or target
                     tension_mod = 0.0
-                    if s.aspect_type in _NEGATIVE and s.target_planet and s.target_planet.upper() in {"JUPITER", "VENUS"}:
-                        tension_mod = float(softening.get("square_or_opposition_with_benefic", {}).get("tension_delta", 0))
-                    elif s.aspect_type in _POSITIVE and s.target_planet and s.target_planet.upper() in {"SATURN", "MARS"}:
-                        tension_mod = float(softening.get("trine_or_sextile_with_malefic", {}).get("ease_delta", 0))
+                    participants = {p for p in (source_name, target_name) if p}
+                    if aspect_name in _NEGATIVE and participants & {"JUPITER", "VENUS"}:
+                        tension_mod = float(
+                            softening.get("square_or_opposition_with_benefic", {}).get("tension_delta", 0)
+                        )
+                    elif aspect_name in _POSITIVE and participants & {"SATURN", "MARS"}:
+                        tension_mod = float(
+                            softening.get("trine_or_sextile_with_malefic", {}).get("ease_delta", 0)
+                        )
 
-                    threshold = _aspect_threshold(_is_major(s.aspect_type or ""))
+                    threshold = _aspect_threshold(_is_major(aspect_name))
                     base = aw * planet_weight * s.strength
                     if base < threshold:
                         continue
@@ -293,8 +353,13 @@ class ScoringService:
             for s in houses:
                 house_key = s.house
                 if house_key and house_key in sphere.get("houses", []):
-                    planet_weight = sphere.get("planets", {}).get(_base_planet_name(s.planet).upper(), 0.1)
-                    angular_bonus = sphere.get("weight_multipliers", {}).get("angular_house_bonus", 1.0)
+                    planet_weight = float(sphere_planets.get(_base_planet_name(s.planet), 0.1))
+                    planet_weight *= _planet_condition(
+                        s.planet,
+                        signal_sign=s.sign,
+                        signal_retro=bool(getattr(s, "retrograde", False)),
+                    )
+                    angular_bonus = float(sphere.get("weight_multipliers", {}).get("angular_house_bonus", 1.0))
                     if house_key in {1, 4, 7, 10}:
                         planet_weight *= angular_bonus
                     total += planet_weight * s.strength
@@ -361,10 +426,10 @@ class ScoringService:
 
         ranked = sorted(signals, key=_daily_salience, reverse=True)[:limit]
 
-        # Guaranteed Moon slot
-        has_moon = any(s.planet and "Moon" in s.planet for s in ranked)
-        if not has_moon:
-            moon_signals = [s for s in signals if s.planet and "Moon" in s.planet]
+        # Guaranteed Moon slot (case-insensitive)
+        has_moon = any(s.planet and "MOON" in s.planet.upper() for s in ranked)
+        if ranked and not has_moon:
+            moon_signals = [s for s in signals if s.planet and "MOON" in s.planet.upper()]
             if moon_signals:
                 ranked[-1] = max(moon_signals, key=lambda s: s.strength)
 
@@ -379,15 +444,15 @@ class ScoringService:
         planet_scores: dict[str, float] = {}
         for s in signals:
             if s.planet:
-                name = _base_planet_name(s.planet)
-                # Skip transit prefixes — natal-only
-                if name.startswith("TRANSIT_"):
+                # Check raw prefix before stripping TRANSIT_ so transit signals are genuinely excluded
+                if s.planet.upper().startswith("TRANSIT_"):
                     continue
+                name = _base_planet_name(s.planet)
                 planet_scores[name] = planet_scores.get(name, 0.0) + float(s.strength)
             if s.target_planet:
-                name = _base_planet_name(s.target_planet)
-                if name.startswith("TRANSIT_"):
+                if s.target_planet.upper().startswith("TRANSIT_"):
                     continue
+                name = _base_planet_name(s.target_planet)
                 planet_scores[name] = planet_scores.get(name, 0.0) + float(s.strength) * 0.5
 
         return {k: round(v, 4) for k, v in sorted(planet_scores.items(), key=lambda x: -x[1])}

@@ -197,7 +197,91 @@ def test_transit_prefix_is_stripped_for_velocity_lookup():
     from app.services.scoring_service import _base_planet_name
     assert _base_planet_name("Transit_Moon") == "MOON"
     assert _base_planet_name("Transit_Neptune") == "NEPTUNE"
+    assert _base_planet_name("Natal_Saturn") == "SATURN"
     assert _base_planet_name("Moon") == "MOON"
     assert _base_planet_name("Sun") == "SUN"
     assert _base_planet_name(None) == ""
     assert _base_planet_name("") == ""
+
+
+def test_planet_scores_excludes_transit_signals():
+    """_calculate_planet_scores must ignore Transit_* prefixes on both planet and target_planet."""
+    service = ScoringService()
+    signals = [
+        AstroSignal(type="planet_in_house", planet="Sun", house=10, strength=1.0),
+        AstroSignal(type="aspect", planet="Transit_Moon", target_planet="Sun", aspect_type="conjunction", orb=0.5, strength=0.9),
+        AstroSignal(type="aspect", planet="Moon", target_planet="Transit_Saturn", aspect_type="square", orb=1.0, strength=0.8),
+        AstroSignal(type="planet_in_house", planet="Transit_Mars", house=1, strength=1.0),
+    ]
+    planet_scores = service._calculate_planet_scores(signals)
+    assert planet_scores == {"SUN": 1.0, "MOON": 0.8}
+
+
+def test_guaranteed_moon_slot_case_insensitive_and_empty_limit_safe():
+    """Guaranteed Moon slot matches MOON/Transit_MOON case-insensitively and guards limit=0."""
+    service = ScoringService()
+    signals = [
+        AstroSignal(type="aspect", planet="Jupiter", target_planet="Sun", aspect_type="trine", orb=1.0, strength=0.95),
+        AstroSignal(type="aspect", planet="Saturn", target_planet="Venus", aspect_type="sextile", orb=2.0, strength=0.90),
+        AstroSignal(type="aspect", planet="Mars", target_planet="Mercury", aspect_type="square", orb=1.5, strength=0.85),
+        AstroSignal(type="aspect", planet="TRANSIT_MOON", target_planet="Mars", aspect_type="square", orb=3.0, strength=0.40),
+    ]
+    top = service._get_top_signals(signals, limit=3)
+    assert len(top) == 3
+    assert any(s.planet == "TRANSIT_MOON" for s in top)
+    assert service._get_top_signals(signals, limit=0) == []
+
+
+def test_sphere_scores_uses_target_planet_without_double_inflation():
+    """Transit to natal Saturn activates work sphere without doubling when both planets belong to it."""
+    service = ScoringService()
+    # Transit_Moon (not in work sphere) trining natal Saturn (weight 1.0 in work sphere)
+    target_only = [
+        AstroSignal(type="aspect", planet="Transit_Moon", target_planet="Saturn", aspect_type="trine", orb=0.5, strength=1.0),
+    ]
+    scores_target = service._calculate_sphere_scores(target_only)
+    # base = 0.85 * 1.0 * 1.0 = 0.85, plus malefic ease_delta (+0.20) = 1.05
+    assert scores_target["work_status_achievement"] == pytest.approx(1.05)
+
+    # Transit_Moon (0.6 in relationships) trining natal Venus (1.0 in relationships): uses max(0.6, 1.0) = 1.0
+    both_in_sphere = [
+        AstroSignal(type="aspect", planet="Transit_Moon", target_planet="Venus", aspect_type="trine", orb=0.5, strength=1.0),
+    ]
+    scores_both = service._calculate_sphere_scores(both_in_sphere)
+    assert scores_both["relationships_partnership"] == pytest.approx(0.85)
+
+
+def test_sphere_scores_wires_condition_factor_from_planet_in_sign():
+    """Dignity condition factor from planet_in_sign changes sphere score when planet is in domicile vs fall."""
+    service = ScoringService()
+    domicile_signals = [
+        AstroSignal(type="planet_in_sign", planet="Saturn", sign="Capricorn", strength=1.0),
+        AstroSignal(type="aspect", planet="Transit_Moon", target_planet="Saturn", aspect_type="conjunction", orb=0.5, strength=1.0),
+    ]
+    fall_signals = [
+        AstroSignal(type="planet_in_sign", planet="Saturn", sign="Aries", strength=1.0),
+        AstroSignal(type="aspect", planet="Transit_Moon", target_planet="Saturn", aspect_type="conjunction", orb=0.5, strength=1.0),
+    ]
+    domicile_score = service._calculate_sphere_scores(domicile_signals)["work_status_achievement"]
+    fall_score = service._calculate_sphere_scores(fall_signals)["work_status_achievement"]
+    assert domicile_score == pytest.approx(1.25)
+    assert fall_score == pytest.approx(0.80)
+    assert domicile_score > fall_score
+
+
+def test_sphere_scores_benefic_softening_checks_source_and_target():
+    """benefic_softening fires whether benefic/malefic is source (Transit_*) or target planet."""
+    service = ScoringService()
+    # Square with Transit_Jupiter (benefic on source side) -> Jupiter in meaning_expansion_vector (weight 1.0)
+    sq_benefic = [
+        AstroSignal(type="aspect", planet="Transit_Jupiter", target_planet="Neptune", aspect_type="square", orb=0.5, strength=1.0),
+    ]
+    # 0.85 * 1.0 * 1.0 + 0.20 (tension_delta) = 1.05
+    assert service._calculate_sphere_scores(sq_benefic)["meaning_expansion_vector"] == pytest.approx(1.05)
+
+    # Trine with Transit_Saturn (malefic on source side) -> Saturn in work_status_achievement (weight 1.0)
+    tr_malefic = [
+        AstroSignal(type="aspect", planet="Transit_Saturn", target_planet="Mercury", aspect_type="trine", orb=0.5, strength=1.0),
+    ]
+    # 0.85 * 1.0 * 1.0 + 0.20 (ease_delta) = 1.05
+    assert service._calculate_sphere_scores(tr_malefic)["work_status_achievement"] == pytest.approx(1.05)

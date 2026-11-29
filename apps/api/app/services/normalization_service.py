@@ -320,10 +320,10 @@ class NormalizationService:
         Returns:
             (aspect_type, orb) or None if no aspect within orb
         """
-        # Calculate angular distance
-        diff = abs(lon1 - lon2)
-        if diff > 180:
-            diff = 360 - diff
+        # Calculate shortest angular distance across 0°/360° wrap-around
+        diff = abs(lon1 - lon2) % 360.0
+        if diff > 180.0:
+            diff = 360.0 - diff
 
         # Check each aspect type
         for aspect_name, angle in ASPECT_ANGLES.items():

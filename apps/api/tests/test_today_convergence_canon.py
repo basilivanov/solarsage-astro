@@ -407,3 +407,11 @@ def test_s15_planet_modifier_never_overrides_house_selected_sphere() -> None:
     # candidates (romance is the empty-context default there), never sport.
     resolved = resolve_product_sphere(canon, house=5, source_key="SUN", target_key="MERCURY")
     assert resolved == ("relationships", "romance")
+
+
+def test_fictional_points_canonical_orbs_loaded() -> None:
+    canon = load_today_convergence_canon()
+    for point in ("LILITH", "SELENA", "NORTH_NODE", "SOUTH_NODE"):
+        assert source_max_orb(canon, point) == 3.0
+        assert source_max_orb(canon, f"Transit_{point}") == 3.0
+    assert source_max_orb(canon, "CERES") is None
