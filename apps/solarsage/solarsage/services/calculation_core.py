@@ -64,7 +64,11 @@ from solarsage.services.activation_builder import (
 )
 from solarsage.services.natal import NatalService
 from solarsage.services.transit_timing import TransitTimingSolver
-from solarsage.utils.ephemeris import calculate_julian_day, calculate_positions
+from solarsage.utils.ephemeris import (
+    calculate_fictional_points,
+    calculate_julian_day,
+    calculate_positions,
+)
 
 
 # START_BLOCK: NATAL
@@ -120,6 +124,7 @@ def calculate_transits_response(
     target_jd = calculate_julian_day(target_date, target_time, target_tz)
     return TransitsResponse(
         planets=[Planet(**item) for item in calculate_positions(target_jd)],
+        special_points=[SpecialPoint(**item) for item in calculate_fictional_points(target_jd)],
         target_jd=target_jd,
     )
 # END_BLOCK: TRANSITS

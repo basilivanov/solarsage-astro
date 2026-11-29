@@ -9,15 +9,17 @@
 # purpose: Ephemeris calculation utilities.
 # owns:
 #   - apps/solarsage/solarsage/utils/ephemeris.py
-# inputs: date, time, timezone, JD.
-# outputs: Julian Day, planetary positions, geometric solar altitude, house
-#   cusps, UTC ISO formatted timestamps.
+# inputs: date, time, timezone, JD, natal houses, longitude.
+# outputs: Julian Day, planetary positions, fictional points, geometric solar
+#   altitude, house cusps (with DSC/IC), planet house lookup, UTC ISO formatted timestamps.
 # dependencies: swisseph, zoneinfo, datetime.
 # side_effects: none (pure ephemeris computation).
 # emitted_logs: none.
 # invariants:
-#   - julian_day_to_utc_iso converts JD to UTC ISO string with 'Z' suffix up to seconds precision.
+#   - julian_day_to_utc_iso rounds to nearest second in UTC ISO-Z format.
 #   - calculate_solar_altitude is geometric and independent of house system.
+#   - PLANETS remains strictly the 10 classical/modern physical planets (Sun..Pluto).
+#   - Selena uses the 7-year uniform tropical cycle (Astrodienst seorbel.txt #17).
 # failure_policy: propagates ValueError or swisseph errors.
 # END_MODULE_CONTRACT: M-SOLARSAGE-EPHEMERIS-UTILS
 
@@ -26,14 +28,18 @@
 #   - get_sign
 #   - calculate_julian_day
 #   - calculate_positions
+#   - calculate_fictional_points
 #   - calculate_solar_altitude
 #   - calculate_houses_cusps
+#   - find_house_for_longitude
 #   - julian_day_to_utc_iso
 # semantic_blocks:
-#   - EPHEMERIS_HELPERS: sign, JD and positions calculators.
+#   - EPHEMERIS_HELPERS: sign, JD, positions, fictional points, and houses calculators.
 #   - FORMATTERS: UTC ISO formatters.
 # owned_tests:
 #   - apps/solarsage/tests/test_geometric_sect.py
+#   - apps/solarsage/tests/test_fictional_points.py
+#   - apps/solarsage/tests/test_solar_return.py
 # END_MODULE_MAP: M-SOLARSAGE-EPHEMERIS-UTILS
 
 import swisseph as swe
@@ -43,11 +49,21 @@ from typing import Dict, List, Any
 
 from ..core.ephemeris_runtime import calc_ut_checked, get_ephe_path
 
+_SELENA_J2000_LON_DEG = 242.2205555
+_SELENA_CENTURIAL_DEG = 5143.5418158
+_J2000_TT_JD = 2451545.0
+_DAYS_PER_JULIAN_CENTURY = 36525.0
+
 
 def _ensure_configured() -> None:
     # Lazy single-owner configuration: verification runs at first actual
     # calculation (or at the FastAPI startup gate), never at module import.
     get_ephe_path()
+
+
+def _normalize_longitude(longitude: float) -> float:
+    val = float(longitude) % 360.0
+    return 0.0 if val >= 360.0 else val
 
 
 PLANETS = {
@@ -76,7 +92,7 @@ def get_sign(longitude: float) -> str:
 
     W-SOLARSAGE-SVC: Centralized sign calculation.
     """
-    return SIGNS[int(longitude / 30) % 12]
+    return SIGNS[int(_normalize_longitude(longitude) / 30.0) % 12]
 
 
 def calculate_julian_day(date_str: str, time_str: str, tz_str: str) -> float:
@@ -131,6 +147,70 @@ def calculate_positions(jd: float) -> List[Dict[str, Any]]:
     return planets
 
 
+# START_FUNCTION_CONTRACT: F-M-SOLARSAGE-EPHEMERIS-UTILS.calculate_fictional_points
+# purpose: Calculate Mean Lilith, 7-year White Moon Selena, and True Lunar Nodes for a JD.
+# inputs: jd - Julian Day UT float.
+# returns: list of 4 special-point dicts (Lilith, Selena, NorthNode, SouthNode).
+# side_effects: reads the configured Swiss Ephemeris artifact via calc_ut_checked.
+# emitted_logs: none.
+# error_behavior: propagates Swiss Ephemeris or runtime verification errors fail-closed.
+# END_FUNCTION_CONTRACT: F-M-SOLARSAGE-EPHEMERIS-UTILS.calculate_fictional_points
+def calculate_fictional_points(jd: float) -> List[Dict[str, Any]]:
+    """Calculate Mean Lilith, 7-year White Moon Selena, North Node, and South Node."""
+    _ensure_configured()
+    flags = swe.FLG_SWIEPH | swe.FLG_SPEED
+
+    lilith_res = calc_ut_checked(jd, swe.MEAN_APOG, flags)
+    lilith_lon_raw, lilith_lat, _, lilith_speed, _, _ = lilith_res[0]
+    lilith_lon = _normalize_longitude(lilith_lon_raw)
+
+    jd_tt = jd + swe.deltat(jd)
+    t_centuries = (jd_tt - _J2000_TT_JD) / _DAYS_PER_JULIAN_CENTURY
+    selena_lon = _normalize_longitude(_SELENA_J2000_LON_DEG + _SELENA_CENTURIAL_DEG * t_centuries)
+    selena_speed = _SELENA_CENTURIAL_DEG / _DAYS_PER_JULIAN_CENTURY
+
+    node_res = calc_ut_checked(jd, swe.TRUE_NODE, flags)
+    north_lon_raw, north_lat, _, north_speed, _, _ = node_res[0]
+    north_lon = _normalize_longitude(north_lon_raw)
+    south_lon = _normalize_longitude(north_lon + 180.0)
+    node_retrograde = bool(north_speed < 0)
+
+    return [
+        {
+            "name": "Lilith",
+            "longitude": lilith_lon,
+            "latitude": float(lilith_lat),
+            "speed": float(lilith_speed),
+            "sign": get_sign(lilith_lon),
+            "retrograde": bool(lilith_speed < 0),
+        },
+        {
+            "name": "Selena",
+            "longitude": selena_lon,
+            "latitude": 0.0,
+            "speed": selena_speed,
+            "sign": get_sign(selena_lon),
+            "retrograde": False,
+        },
+        {
+            "name": "NorthNode",
+            "longitude": north_lon,
+            "latitude": float(north_lat),
+            "speed": float(north_speed),
+            "sign": get_sign(north_lon),
+            "retrograde": node_retrograde,
+        },
+        {
+            "name": "SouthNode",
+            "longitude": south_lon,
+            "latitude": float(-north_lat),
+            "speed": float(north_speed),
+            "sign": get_sign(south_lon),
+            "retrograde": node_retrograde,
+        },
+    ]
+
+
 # START_FUNCTION_CONTRACT: F-M-SOLARSAGE-EPHEMERIS-UTILS.calculate_solar_altitude
 # purpose: Calculate the geometric altitude of the Sun centre above the local
 #   astronomical horizon for a Julian day and terrestrial coordinates.
@@ -162,6 +242,47 @@ def calculate_solar_altitude(jd: float, lat: float, lon: float) -> float:
         solar_position[:3],
     )
     return float(true_altitude)
+
+
+# START_FUNCTION_CONTRACT: F-M-SOLARSAGE-EPHEMERIS-UTILS.find_house_for_longitude
+# purpose: Determine the natal house (1..12) containing an ecliptic longitude,
+#   handling 0/360 degree cusp wrap-around cleanly.
+# inputs: longitude - ecliptic longitude in degrees; houses - list of house dicts.
+# returns: int house number (1..12) or None when houses is empty.
+# side_effects: none.
+# emitted_logs: none.
+# error_behavior: returns None if houses is empty; raises KeyError/ValueError on malformed entries.
+# END_FUNCTION_CONTRACT: F-M-SOLARSAGE-EPHEMERIS-UTILS.find_house_for_longitude
+def find_house_for_longitude(longitude: float, houses: List[Dict[str, Any]]) -> int | None:
+    """Return house number containing longitude, handling 0°/360° wrap-around."""
+    if not houses:
+        return None
+
+    lon_norm = _normalize_longitude(longitude)
+    ordered = sorted(
+        (
+            (
+                int(house["number"]),
+                _normalize_longitude(
+                    house["cusp"] if "cusp" in house else house["longitude"]
+                ),
+            )
+            for house in houses
+        ),
+        key=lambda item: item[0],
+    )
+
+    count = len(ordered)
+    for idx, (house_num, start) in enumerate(ordered):
+        _, end = ordered[(idx + 1) % count]
+        span = (end - start) % 360.0
+        if span == 0.0:
+            continue
+        offset = (lon_norm - start) % 360.0
+        if offset < span:
+            return house_num
+
+    return ordered[-1][0]
 
 
 def calculate_houses_cusps(
@@ -223,12 +344,21 @@ def calculate_houses_cusps(
             "sign": get_sign(cusp),
         })
 
-    # Special points (ASC, MC, ARMC, Vertex, etc)
+    # Special points (ASC, MC, DSC, IC, ARMC, Vertex)
+    asc_lon = _normalize_longitude(ascmc[0])
+    mc_lon = _normalize_longitude(ascmc[1])
+    dsc_lon = _normalize_longitude(asc_lon + 180.0)
+    ic_lon = _normalize_longitude(mc_lon + 180.0)
+    armc_lon = _normalize_longitude(ascmc[2])
+    vertex_lon = _normalize_longitude(ascmc[3])
+
     special_points = [
-        {"name": "ASC", "longitude": ascmc[0], "sign": get_sign(ascmc[0])},
-        {"name": "MC", "longitude": ascmc[1], "sign": get_sign(ascmc[1])},
-        {"name": "ARMC", "longitude": ascmc[2], "sign": get_sign(ascmc[2])},
-        {"name": "Vertex", "longitude": ascmc[3], "sign": get_sign(ascmc[3])},
+        {"name": "ASC", "longitude": asc_lon, "sign": get_sign(asc_lon)},
+        {"name": "MC", "longitude": mc_lon, "sign": get_sign(mc_lon)},
+        {"name": "DSC", "longitude": dsc_lon, "sign": get_sign(dsc_lon)},
+        {"name": "IC", "longitude": ic_lon, "sign": get_sign(ic_lon)},
+        {"name": "ARMC", "longitude": armc_lon, "sign": get_sign(armc_lon)},
+        {"name": "Vertex", "longitude": vertex_lon, "sign": get_sign(vertex_lon)},
     ]
 
     return houses, special_points, resolved_name
@@ -244,7 +374,7 @@ def calculate_houses_cusps(
 # error_behavior: propagates ValueError.
 # END_FUNCTION_CONTRACT: F-M-SOLARSAGE-EPHEMERIS-UTILS.julian_day_to_utc_iso
 def julian_day_to_utc_iso(jd: float) -> str:
-    unix_seconds = (jd - 2440587.5) * 86400.0
+    unix_seconds = round((jd - 2440587.5) * 86400.0)
     dt = datetime.fromtimestamp(unix_seconds, tz=timezone.utc)
     return dt.isoformat(timespec="seconds").replace("+00:00", "Z")
 # END_BLOCK: FORMATTERS

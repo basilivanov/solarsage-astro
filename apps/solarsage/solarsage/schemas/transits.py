@@ -2,32 +2,41 @@
 # ############################################################################
 # AI_HEADER: MODULE_SCHEMAS_TRANSITS
 # ROLE: Sidecar calculation
-# DEPENDENCIES: local modules
-# GRACE_ANCHORS: []
-# SLICE: SLICE-SIDECAR-CALCULATION
-# ######################################### START_MODULE_CONTRACT
-# purpose: Module: transits.py
+# DEPENDENCIES: pydantic, solarsage.schemas.natal
+# ############################################################################
+
+# START_MODULE_CONTRACT: M-SIDECAR-SCHEMA-TRANSITS
+# purpose: Transits request/response schemas for sidecar HTTP endpoints.
 # owns:
 #   - apps/solarsage/solarsage/schemas/transits.py
-# inputs: Function args
-# outputs: Return values
-# dependencies: local modules
-# side_effects: n/a (pure)
-# emitted_logs: n/a (pure)
+# inputs: Target transit request date, time, and timezone.
+# outputs: Validated TransitsRequest and TransitsResponse Pydantic models.
+# dependencies: pydantic, solarsage.schemas.natal.
+# side_effects: none (pure schemas).
+# emitted_logs: none.
 # invariants:
-#   - n/a
-# failure_policy: log and raise
-# END_MODULE_CONTRACT
-# AI_HEADER
-# module: M-SIDECAR-SCHEMA-TRANSITS
-# wave: W-3.3
-# purpose: Transits request/response schemas
+#   - planets remains strictly the 10 physical planets.
+#   - special_points carries transit Lilith, Selena, NorthNode, SouthNode.
+# failure_policy: pydantic.ValidationError on invalid inputs.
+# END_MODULE_CONTRACT: M-SIDECAR-SCHEMA-TRANSITS
+
+# START_MODULE_MAP: M-SIDECAR-SCHEMA-TRANSITS
+# public_entrypoints:
+#   - TransitsRequest
+#   - TransitsResponse
+# semantic_blocks:
+#   - TRANSITS_SCHEMAS: Pydantic request/response models.
+# owned_tests:
+#   - apps/solarsage/tests/test_transits.py
+#   - apps/solarsage/tests/test_fictional_points.py
+# END_MODULE_MAP: M-SIDECAR-SCHEMA-TRANSITS
 
 from pydantic import BaseModel, Field
 
-from .natal import Planet  # Reuse Planet schema
+from .natal import Planet, SpecialPoint
 
 
+# START_BLOCK: TRANSITS_SCHEMAS
 class TransitsRequest(BaseModel):
     """Transits calculation request."""
     target_date: str = Field(..., description="Target date in YYYY-MM-DD format")
@@ -38,4 +47,6 @@ class TransitsRequest(BaseModel):
 class TransitsResponse(BaseModel):
     """Transits calculation response."""
     planets: list[Planet]
+    special_points: list[SpecialPoint] = Field(default_factory=list)
     target_jd: float  # Julian Day for reference
+# END_BLOCK: TRANSITS_SCHEMAS

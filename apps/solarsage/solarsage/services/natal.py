@@ -2,33 +2,55 @@
 # ############################################################################
 # AI_HEADER: MODULE_SERVICES_NATAL
 # ROLE: Sidecar calculation
-# DEPENDENCIES: local modules
-# GRACE_ANCHORS: []
-# SLICE: SLICE-SIDECAR-CALCULATION
-# ######################################### START_MODULE_CONTRACT
-# purpose: DB access for natal
+# DEPENDENCIES: solarsage.models.chart, solarsage.utils.ephemeris
+# ############################################################################
+
+# START_MODULE_CONTRACT: M-SOLARSAGE-NATAL-SERVICE
+# purpose: Natal chart calculation service with houses and special points.
 # owns:
 #   - apps/solarsage/solarsage/services/natal.py
-# inputs: Query params, models
-# outputs: Records / query results
-# dependencies: local modules
-# side_effects: Database reads/writes
-# emitted_logs: n/a (pure)
+# inputs: birth date, time, timezone, coordinates, house system.
+# outputs: NatalChart model containing 10 planets (with houses), 12 house cusps,
+#   and special points (angles + Vertex + Lilith + Selena + NorthNode + SouthNode).
+# dependencies: solarsage.models.chart, solarsage.utils.ephemeris.
+# side_effects: none (pure ephemeris computation).
+# emitted_logs: none.
 # invariants:
-#   - n/a
-# failure_policy: log and raise
-# END_MODULE_CONTRACT
-# AI_HEADER
-# module: M-SOLARSAGE-NATAL-SERVICE
-# wave: W-SOLARSAGE-SVC
-# purpose: Natal chart service
+#   - positions holds strictly the 10 physical planets, each with integer house 1..12.
+#   - angle special points (ASC, MC, DSC, IC, ARMC) keep house=None;
+#     non-angle special points (Vertex, Lilith, Selena, NorthNode, SouthNode)
+#     receive integer house 1..12.
+# failure_policy: propagates validation or Swiss Ephemeris errors fail-closed.
+# END_MODULE_CONTRACT: M-SOLARSAGE-NATAL-SERVICE
+
+# START_MODULE_MAP: M-SOLARSAGE-NATAL-SERVICE
+# public_entrypoints:
+#   - NatalService
+#   - NatalService.calculate_natal_chart
+# semantic_blocks:
+#   - NATAL_SERVICE: natal chart assembly and house assignment.
+# owned_tests:
+#   - apps/solarsage/tests/test_services.py
+#   - apps/solarsage/tests/test_natal.py
+#   - apps/solarsage/tests/test_fictional_points.py
+# END_MODULE_MAP: M-SOLARSAGE-NATAL-SERVICE
 
 from datetime import datetime
+from typing import Any
 
 from ..models.chart import NatalChart
-from ..utils.ephemeris import calculate_julian_day, calculate_positions, calculate_houses_cusps
+from ..utils.ephemeris import (
+    calculate_fictional_points,
+    calculate_houses_cusps,
+    calculate_julian_day,
+    calculate_positions,
+    find_house_for_longitude,
+)
+
+_ANGLE_SPECIAL_POINTS = frozenset({"ASC", "MC", "DSC", "IC", "ARMC"})
 
 
+# START_BLOCK: NATAL_SERVICE
 class NatalService:
     """Natal chart calculation service."""
 
@@ -60,13 +82,31 @@ class NatalService:
         # Calculate Julian Day
         jd = calculate_julian_day(date_str, time_str, tz_str)
 
-        # Calculate planetary positions
+        # Calculate planetary positions (strictly 10 physical planets)
         positions = calculate_positions(jd)
 
-        # Calculate houses and special points
-        houses, special_points, resolved_house_system = calculate_houses_cusps(
+        # Calculate houses and special points (ASC, MC, DSC, IC, ARMC, Vertex)
+        houses, base_special_points, resolved_house_system = calculate_houses_cusps(
             jd, latitude, longitude, house_system=house_system
         )
+
+        # Populate natal house (1..12) on all 10 physical planets
+        enriched_positions: list[dict[str, Any]] = []
+        for pos in positions:
+            item = dict(pos)
+            item["house"] = find_house_for_longitude(item["longitude"], houses)
+            enriched_positions.append(item)
+
+        # Append fictional points and populate house on non-angle special points
+        fictional_points = calculate_fictional_points(jd)
+        special_points: list[dict[str, Any]] = []
+        for sp in (*base_special_points, *fictional_points):
+            item = dict(sp)
+            if item["name"] in _ANGLE_SPECIAL_POINTS:
+                item["house"] = None
+            else:
+                item["house"] = find_house_for_longitude(item["longitude"], houses)
+            special_points.append(item)
 
         # Parse birth datetime for model
         birth_datetime = datetime.strptime(f"{date_str} {time_str}", "%Y-%m-%d %H:%M")
@@ -75,8 +115,9 @@ class NatalService:
             birth_datetime=birth_datetime,
             latitude=latitude,
             longitude=longitude,
-            positions=positions,
+            positions=enriched_positions,
             houses=houses,
             special_points=special_points,
             house_system=resolved_house_system,
         )
+# END_BLOCK: NATAL_SERVICE

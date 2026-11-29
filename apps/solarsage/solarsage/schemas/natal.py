@@ -2,30 +2,42 @@
 # ############################################################################
 # AI_HEADER: MODULE_SCHEMAS_NATAL
 # ROLE: Sidecar calculation
-# DEPENDENCIES: local modules
-# GRACE_ANCHORS: []
-# SLICE: SLICE-SIDECAR-CALCULATION
-# ######################################### START_MODULE_CONTRACT
-# purpose: Module: natal.py
+# DEPENDENCIES: pydantic
+# ############################################################################
+
+# START_MODULE_CONTRACT: M-SIDECAR-SCHEMA-NATAL
+# purpose: Natal request/response schemas for sidecar HTTP endpoints.
 # owns:
 #   - apps/solarsage/solarsage/schemas/natal.py
-# inputs: Function args
-# outputs: Return values
-# dependencies: local modules
-# side_effects: n/a (pure)
-# emitted_logs: n/a (pure)
+# inputs: Natal calculation request parameters and computed chart dicts.
+# outputs: Validated Pydantic request and response models.
+# dependencies: pydantic.
+# side_effects: none (pure schemas).
+# emitted_logs: none.
 # invariants:
-#   - n/a
-# failure_policy: log and raise
-# END_MODULE_CONTRACT
-# AI_HEADER
-# module: M-SIDECAR-SCHEMA-NATAL
-# wave: W-3.2
-# purpose: Natal request/response schemas
+#   - Planet.house, SpecialPoint.house, SpecialPoint.speed, and
+#     SpecialPoint.retrograde remain optional for backwards compatibility.
+# failure_policy: pydantic.ValidationError on invalid inputs.
+# END_MODULE_CONTRACT: M-SIDECAR-SCHEMA-NATAL
+
+# START_MODULE_MAP: M-SIDECAR-SCHEMA-NATAL
+# public_entrypoints:
+#   - NatalRequest
+#   - Planet
+#   - House
+#   - SpecialPoint
+#   - NatalResponse
+# semantic_blocks:
+#   - NATAL_SCHEMAS: Pydantic request/response models.
+# owned_tests:
+#   - apps/solarsage/tests/test_natal.py
+#   - apps/solarsage/tests/test_fictional_points.py
+# END_MODULE_MAP: M-SIDECAR-SCHEMA-NATAL
 
 from pydantic import BaseModel, Field
 
 
+# START_BLOCK: NATAL_SCHEMAS
 class NatalRequest(BaseModel):
     """Natal chart calculation request."""
     birth_date: str = Field(..., description="Birth date in YYYY-MM-DD format")
@@ -43,6 +55,7 @@ class Planet(BaseModel):
     speed: float      # degrees per day
     sign: str         # zodiac sign
     retrograde: bool
+    house: int | None = None
 
 
 class House(BaseModel):
@@ -53,10 +66,13 @@ class House(BaseModel):
 
 
 class SpecialPoint(BaseModel):
-    """Special point (ASC, MC, etc)."""
+    """Special point (ASC, MC, DSC, IC, ARMC, Vertex, Lilith, Selena, Nodes)."""
     name: str
     longitude: float
     sign: str
+    house: int | None = None
+    speed: float | None = None
+    retrograde: bool | None = None
 
 
 class NatalResponse(BaseModel):
@@ -65,3 +81,4 @@ class NatalResponse(BaseModel):
     houses: list[House]
     special_points: list[SpecialPoint]
     house_system: str  # e.g., "PLACIDUS", "WHOLE_SIGN"
+# END_BLOCK: NATAL_SCHEMAS
