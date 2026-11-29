@@ -13,7 +13,7 @@
 #   runtime boundaries for deterministic calculation and narrative generation.
 # outputs: PregenRunSummary with typed per-user outcomes and flat counters.
 # dependencies: Session/UserProfile activity source, AccessService,
-#   user_local_date, Today convergence runtime/document/snapshot services,
+#   user_local_date, Today convergence canon, runtime/document/snapshot services,
 #   narrative lease service, narrative generator, and structured logging.
 # side_effects: Reads cohort/access rows; calls SolarSage/LLM through existing
 #   boundaries; publishes snapshots and narrative lease state; emits lifecycle
@@ -67,6 +67,10 @@ from app.services.access_service import AccessService
 from app.services.today_birth_time import (
     BirthTimeResolution,
     resolve_profile_birth_time,
+)
+from app.services.today_convergence_canon import (
+    compute_today_convergence_canon_hash,
+    load_today_convergence_canon,
 )
 from app.services.today_convergence_runtime import (
     TodayConvergenceCalculationBuilt,
@@ -376,6 +380,14 @@ def _safe_error_code(value: object) -> str:
 # END_BLOCK: COHORT
 
 
+def _default_canon_hash() -> str:
+    return compute_today_convergence_canon_hash()
+
+
+def _default_formula_version() -> str:
+    return load_today_convergence_canon().formula_version
+
+
 class TodayPregenService:
     """Orchestrate one bounded, idempotent P5 pre-generation run."""
 
@@ -393,6 +405,8 @@ class TodayPregenService:
         local_date_resolver: Callable[[object, datetime], date] | None = None,
         birth_time_resolver: Callable[[object], BirthTimeResolution] | None = None,
         profile_hash_fn: Callable[[object, BirthTimeResolution], str] | None = None,
+        canon_hash_fn: Callable[[], str] | None = None,
+        formula_version_fn: Callable[[], str] | None = None,
         calculate_fn: Callable[..., Awaitable[object]] | None = None,
         document_builder: Callable[..., TodayConvergenceSnapshotDocument] | None = None,
         snapshot_service_factory: Callable[[object], object] | None = None,
@@ -413,6 +427,8 @@ class TodayPregenService:
         self.local_date_resolver = local_date_resolver or resolve_user_local_date
         self.birth_time_resolver = birth_time_resolver or resolve_profile_birth_time
         self.profile_hash_fn = profile_hash_fn or compute_today_profile_hash
+        self.canon_hash_fn = canon_hash_fn or _default_canon_hash
+        self.formula_version_fn = formula_version_fn or _default_formula_version
         self.calculate_fn = calculate_fn or calculate_today_convergence
         self.document_builder = document_builder or build_today_convergence_snapshot_document
         self.snapshot_service_factory = snapshot_service_factory or TodaySnapshotService
@@ -594,20 +610,43 @@ class TodayPregenService:
         self,
         member: _CohortMember,
         db: object,
+        *,
+        expected_canon_hash: str | None = None,
+        expected_formula_version: str | None = None,
     ) -> _DeterministicResult:
         # START_FUNCTION_CONTRACT: F-M-TODAY-PREGEN-SERVICE._deterministic_stage
-        # purpose: Reuse a matching snapshot or calculate and publish one
-        # deterministic target-day document.
-        # inputs: validated cohort member and user-scoped DB session.
+        # purpose: Reuse a matching snapshot (profile_hash, canon_hash, and
+        #   formula_version) or calculate and publish/supersede one deterministic
+        #   target-day document.
+        # inputs: validated cohort member, user-scoped DB session, and optional
+        #   expected canon_hash/formula_version resolved once per run.
         # returns: hit, published, or typed unavailable deterministic result.
         # side_effects: optional sidecar call and snapshot publication; no impression.
         # emitted_logs: delegated snapshot boundary events.
         # error_behavior: unavailable runtime becomes typed unavailable; unexpected
         # errors are handled by the per-user boundary.
         # END_FUNCTION_CONTRACT: F-M-TODAY-PREGEN-SERVICE._deterministic_stage
+        canon_hash = (
+            self.canon_hash_fn()
+            if expected_canon_hash is None
+            else expected_canon_hash
+        )
+        formula_version = (
+            self.formula_version_fn()
+            if expected_formula_version is None
+            else expected_formula_version
+        )
         snapshot_service = self.snapshot_service_factory(db)
         current = await snapshot_service.load_current(member.user.id, member.target_date)
-        if current is not None and current.profile_hash == member.profile_hash:
+        # Keep the hit identity symmetric with GET /api/day/:date: profile,
+        # canon bytes, and formula version must all match or pregen must
+        # recalculate and supersede the stale snapshot.
+        if (
+            current is not None
+            and current.profile_hash == member.profile_hash
+            and getattr(current, "canon_hash", None) == canon_hash
+            and getattr(current, "formula_version", None) == formula_version
+        ):
             return _DeterministicResult(snapshot=current, outcome="hit")
 
         calculation = await self.calculate_fn(member.profile, member.target_date)
@@ -810,10 +849,14 @@ class TodayPregenService:
         member: _CohortMember,
         now: datetime,
         semaphore: asyncio.Semaphore,
+        *,
+        expected_canon_hash: str | None = None,
+        expected_formula_version: str | None = None,
     ) -> PregenUserResult:
         # START_FUNCTION_CONTRACT: F-M-TODAY-PREGEN-SERVICE._process_user
         # purpose: Run one user's deterministic and selective narrative stages.
-        # inputs: cohort member, fixed run time, and bounded concurrency semaphore.
+        # inputs: cohort member, fixed run time, bounded concurrency semaphore,
+        #   and optional expected canon_hash/formula_version for deterministic hit checks.
         # returns: one sanitized typed result; never aborts sibling users.
         # side_effects: per-user session, snapshot/lease/provider operations, log.
         # emitted_logs: day.pregen_user_finished.
@@ -830,7 +873,12 @@ class TodayPregenService:
                 async with self._user_session() as db:
                     try:
                         deterministic = await asyncio.wait_for(
-                            self._deterministic_stage(member, db),
+                            self._deterministic_stage(
+                                member,
+                                db,
+                                expected_canon_hash=expected_canon_hash,
+                                expected_formula_version=expected_formula_version,
+                            ),
                             timeout=self.settings.day_pregen_deterministic_deadline_seconds,
                         )
                     except asyncio.TimeoutError:
@@ -960,10 +1008,18 @@ class TodayPregenService:
             },
         )
 
+        expected_canon_hash = self.canon_hash_fn() if selection.members else None
+        expected_formula_version = self.formula_version_fn() if selection.members else None
         semaphore = asyncio.Semaphore(self.settings.day_pregen_concurrency)
         results = await asyncio.gather(
             *(
-                self._process_user(member, run_now, semaphore)
+                self._process_user(
+                    member,
+                    run_now,
+                    semaphore,
+                    expected_canon_hash=expected_canon_hash,
+                    expected_formula_version=expected_formula_version,
+                )
                 for member in selection.members
             )
         )

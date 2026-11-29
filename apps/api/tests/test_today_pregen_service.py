@@ -123,6 +123,8 @@ class FakeSnapshotService:
             id=uuid4(),
             target_date=document.target_date,
             profile_hash=document.profile_hash,
+            canon_hash=document.canon_hash,
+            formula_version=document.formula_version,
             first_day_seen_at=None,
             first_lookahead_seen_at=None,
             deterministic_result_json={"selected": {"convergences": [{"group_id": "cvg-test"}], "main_event": None, "impulses": []}},
@@ -137,6 +139,8 @@ class FakeSnapshotService:
             id=uuid4(),
             target_date=document.target_date,
             profile_hash=document.profile_hash,
+            canon_hash=document.canon_hash,
+            formula_version=document.formula_version,
             supersedes_snapshot_id=old_snapshot_id,
             first_day_seen_at=None,
             first_lookahead_seen_at=None,
@@ -202,6 +206,10 @@ def _service(
     generate_fn=None,
     retry_delays=None,
     sleep=None,
+    canon_hash: str = "c" * 64,
+    formula_version: str = "today-convergence-2",
+    canon_hash_fn=None,
+    formula_version_fn=None,
 ):
     store = SnapshotStore() if store is None else store
     settings_obj = _settings() if settings_obj is None else settings_obj
@@ -211,6 +219,9 @@ def _service(
     monkeypatch.setattr(pregen, "bind_log_context", lambda **_kwargs: None)
     monkeypatch.setattr(pregen, "hash_user_id", lambda _value: "h1_" + "a" * 24)
     monkeypatch.setattr(pregen, "TodayConvergenceCalculationBuilt", FakeBuilt)
+
+    resolved_canon_hash_fn = canon_hash_fn or (lambda: canon_hash)
+    resolved_formula_version_fn = formula_version_fn or (lambda: formula_version)
 
     async def selector(_db, _active_days, _now):
         return rows
@@ -229,6 +240,8 @@ def _service(
         return SimpleNamespace(
             target_date=date(2026, 8, 1),
             profile_hash=profile.profile_hash,
+            canon_hash=resolved_canon_hash_fn(),
+            formula_version=resolved_formula_version_fn(),
         )
 
     def snapshots(_db):
@@ -245,6 +258,8 @@ def _service(
         local_date_resolver=lambda _owner, _now: date(2026, 8, 1),
         birth_time_resolver=lambda profile: object() if not profile.invalid else (_ for _ in ()).throw(ValueError("invalid")),
         profile_hash_fn=lambda profile, _resolution: profile.profile_hash,
+        canon_hash_fn=resolved_canon_hash_fn,
+        formula_version_fn=resolved_formula_version_fn,
         calculate_fn=calculate_fn or default_calculate,
         document_builder=build_document,
         snapshot_service_factory=snapshots,
@@ -418,6 +433,202 @@ async def test_unavailable_deterministic_stage_does_not_start_narrative(
     assert summary.llm_ready == 0
     assert generate_calls == []
     assert store.snapshots == {}
+
+
+@pytest.mark.asyncio
+async def test_canon_hash_mismatch_recalculates_and_supersedes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user, profile = _user(12)
+    rows = [(user, profile, NOW - timedelta(days=1))]
+    store = SnapshotStore()
+    calculate_calls = []
+
+    async def calculate(_profile, _target_date):
+        calculate_calls.append(True)
+        return FakeBuilt()
+
+    first, _store, _events = _service(
+        monkeypatch,
+        rows,
+        store=store,
+        calculate_fn=calculate,
+        canon_hash="c" * 64,
+        formula_version="today-convergence-2",
+    )
+    first_summary = await first.run(now=NOW)
+    old_snapshot = next(iter(store.snapshots.values()))
+
+    second, _store, _events = _service(
+        monkeypatch,
+        rows,
+        store=store,
+        calculate_fn=calculate,
+        canon_hash="d" * 64,
+        formula_version="today-convergence-2",
+    )
+    second_summary = await second.run(now=NOW)
+    new_snapshot = next(iter(store.snapshots.values()))
+
+    assert first_summary.deterministic_published == 1
+    assert second_summary.deterministic_published == 1
+    assert second_summary.deterministic_hit == 0
+    assert len(calculate_calls) == 2
+    assert store.publications == 1
+    assert store.supersessions == 1
+    assert new_snapshot.supersedes_snapshot_id == old_snapshot.id
+    assert new_snapshot.canon_hash == "d" * 64
+
+
+@pytest.mark.asyncio
+async def test_formula_version_mismatch_recalculates_and_supersedes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user, profile = _user(13)
+    rows = [(user, profile, NOW - timedelta(days=1))]
+    store = SnapshotStore()
+    calculate_calls = []
+
+    async def calculate(_profile, _target_date):
+        calculate_calls.append(True)
+        return FakeBuilt()
+
+    first, _store, _events = _service(
+        monkeypatch,
+        rows,
+        store=store,
+        calculate_fn=calculate,
+        canon_hash="c" * 64,
+        formula_version="today-convergence-2",
+    )
+    await first.run(now=NOW)
+    old_snapshot = next(iter(store.snapshots.values()))
+
+    second, _store, _events = _service(
+        monkeypatch,
+        rows,
+        store=store,
+        calculate_fn=calculate,
+        canon_hash="c" * 64,
+        formula_version="today-convergence-3",
+    )
+    second_summary = await second.run(now=NOW)
+    new_snapshot = next(iter(store.snapshots.values()))
+
+    assert second_summary.deterministic_published == 1
+    assert second_summary.deterministic_hit == 0
+    assert len(calculate_calls) == 2
+    assert store.publications == 1
+    assert store.supersessions == 1
+    assert new_snapshot.supersedes_snapshot_id == old_snapshot.id
+    assert new_snapshot.formula_version == "today-convergence-3"
+
+
+@pytest.mark.asyncio
+async def test_matching_profile_canon_and_formula_is_hit_without_recalculation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user, profile = _user(14)
+    target_date = date(2026, 8, 1)
+    store = SnapshotStore()
+    existing = SimpleNamespace(
+        id=uuid4(),
+        target_date=target_date,
+        profile_hash=profile.profile_hash,
+        canon_hash="e" * 64,
+        formula_version="today-convergence-2",
+        first_day_seen_at=None,
+        first_lookahead_seen_at=None,
+        deterministic_result_json={"selected": {"convergences": [{"group_id": "cvg-test"}], "main_event": None, "impulses": []}},
+    )
+    store.snapshots[(user.id, target_date)] = existing
+    calculate_calls = []
+
+    async def calculate(_profile, _target_date):
+        calculate_calls.append(True)
+        return FakeBuilt()
+
+    service, _store, _events = _service(
+        monkeypatch,
+        [(user, profile, NOW - timedelta(days=1))],
+        store=store,
+        calculate_fn=calculate,
+        canon_hash="e" * 64,
+        formula_version="today-convergence-2",
+    )
+    summary = await service.run(now=NOW)
+
+    assert summary.deterministic_hit == 1
+    assert summary.deterministic_published == 0
+    assert calculate_calls == []
+    assert store.publications == 0
+    assert store.supersessions == 0
+    assert store.snapshots[(user.id, target_date)] is existing
+
+
+@pytest.mark.asyncio
+async def test_default_canon_and_formula_identity_matches_convergence_canon(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user, profile = _user(15)
+    target_date = date(2026, 8, 1)
+    store = SnapshotStore()
+    existing = SimpleNamespace(
+        id=uuid4(),
+        target_date=target_date,
+        profile_hash=profile.profile_hash,
+        canon_hash="f" * 64,
+        formula_version="today-convergence-9",
+        first_day_seen_at=None,
+        first_lookahead_seen_at=None,
+        deterministic_result_json={"selected": {"convergences": [{"group_id": "cvg-test"}], "main_event": None, "impulses": []}},
+    )
+    store.snapshots[(user.id, target_date)] = existing
+    monkeypatch.setattr(pregen, "compute_today_convergence_canon_hash", lambda: "f" * 64)
+    monkeypatch.setattr(
+        pregen,
+        "load_today_convergence_canon",
+        lambda: SimpleNamespace(formula_version="today-convergence-9"),
+    )
+    monkeypatch.setattr(pregen, "log_event", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(pregen, "bind_log_context", lambda **_kwargs: None)
+    monkeypatch.setattr(pregen, "hash_user_id", lambda _value: "h1_" + "a" * 24)
+    calculate_calls = []
+
+    async def calculate(_profile, _target_date):
+        calculate_calls.append(True)
+        return FakeBuilt()
+
+    async def selector(_db, _active_days, _now):
+        return [(user, profile, NOW - timedelta(days=1))]
+
+    async def generate(_snapshot, **_kwargs):
+        return TodayNarrativeSuccess(
+            content_json={"summary": "ok", "meaning": "ok", "action": "ok"},
+            output_tokens=1,
+            latency_ms=1,
+        )
+
+    service = pregen.TodayPregenService(
+        object(),
+        settings_obj=_settings(),
+        active_selector=selector,
+        access_service_factory=AccessFactory({}),
+        local_date_resolver=lambda _owner, _now: target_date,
+        birth_time_resolver=lambda _profile: object(),
+        profile_hash_fn=lambda p, _resolution: p.profile_hash,
+        calculate_fn=calculate,
+        snapshot_service_factory=lambda _db: FakeSnapshotService(store),
+        lease_service_factory=lambda _db, *, clock: FakeLeaseService(store, clock),
+        generate_fn=generate,
+        clock=lambda: NOW,
+        monotonic=lambda: 1.0,
+        run_id_factory=lambda: "h1_" + "b" * 24,
+    )
+    summary = await service.run(now=NOW)
+
+    assert summary.deterministic_hit == 1
+    assert calculate_calls == []
 
 
 # END_BLOCK: DETERMINISTIC
