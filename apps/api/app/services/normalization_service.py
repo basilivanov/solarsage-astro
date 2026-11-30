@@ -30,14 +30,20 @@
 
 # START_MODULE_MAP: M-NORMALIZATION-SERVICE
 # public_entrypoints:
+#   - NormalizationService.normalize_natal_chart
 #   - NormalizationService.normalize_natal_only
 #   - NormalizationService.normalize_day
 #   - NormalizationService.normalize
 # semantic_blocks:
-#   - NORMALIZE_NATAL: natal-only signal extraction
+#   - NORMALIZE_NATAL: natal-only signal extraction and chart metadata normalization
 #   - NORMALIZE_DAY: natal + transit signal extraction
 #   - NORMALIZE_LEGACY: backward-compat full normalization
+# owned_tests:
+#   - apps/api/tests/test_normalization.py
+#   - apps/api/tests/test_normalization_scoring_split.py
 # END_MODULE_MAP: M-NORMALIZATION-SERVICE
+
+from typing import Any
 
 from app.services.astro_utils import find_house
 from app.schemas.normalization import AstroSignal, AspectType
@@ -66,6 +72,110 @@ class NormalizationService:
     """
 
     # ── Natal-only path (no transits) ─────────────────────────────
+
+    @staticmethod
+    def _clean_ruler(value: Any) -> str | None:
+        if not isinstance(value, str):
+            return None
+        cleaned = value.strip().upper()
+        return cleaned or None
+
+    @staticmethod
+    def _clean_ruled_houses(value: Any) -> list[int]:
+        if not isinstance(value, (list, tuple)):
+            return []
+        houses: set[int] = set()
+        for item in value:
+            if isinstance(item, bool):
+                continue
+            try:
+                num = int(item)
+            except (TypeError, ValueError):
+                continue
+            if 1 <= num <= 12:
+                houses.add(num)
+        return sorted(houses)
+
+    def normalize_natal_chart(self, natal: dict[str, Any]) -> dict[str, Any]:
+        # START_FUNCTION_CONTRACT: F-M-NORMALIZATION-SERVICE.normalize_natal_chart
+        # purpose: Preserve normalized natal chart geometry plus house rulerships and chart_ruler.
+        # inputs: raw or validated sidecar natal dict (snake_case or camelCase)
+        # returns: dict preserving house_system, planets (with ruled_houses),
+        #   houses (with ruler, modern_ruler), special_points, and chart_ruler
+        # side_effects: none (pure computation)
+        # emitted_logs: none
+        # error_behavior: tolerates missing optional fields; returns empty collections on empty input
+        # END_FUNCTION_CONTRACT: F-M-NORMALIZATION-SERVICE.normalize_natal_chart
+        raw_houses = natal.get("houses") or []
+        houses: list[dict[str, Any]] = []
+        for raw_house in raw_houses:
+            if not isinstance(raw_house, dict):
+                continue
+            number = raw_house.get("number")
+            longitude = raw_house.get("longitude", raw_house.get("cusp"))
+            ruler = self._clean_ruler(raw_house.get("ruler"))
+            modern_ruler = self._clean_ruler(
+                raw_house.get("modern_ruler", raw_house.get("modernRuler"))
+            )
+            house_entry: dict[str, Any] = {
+                "number": number,
+                "sign": raw_house.get("sign"),
+                "longitude": longitude,
+                "ruler": ruler,
+                "modern_ruler": modern_ruler,
+            }
+            if "degree" in raw_house:
+                house_entry["degree"] = raw_house["degree"]
+            houses.append(house_entry)
+
+        first_house = next((h for h in houses if h.get("number") == 1), None)
+        chart_ruler = self._clean_ruler(
+            natal.get("chart_ruler", natal.get("chartRuler"))
+        )
+        if chart_ruler is None and first_house is not None:
+            chart_ruler = first_house.get("ruler")
+
+        planets: list[dict[str, Any]] = []
+        for raw_planet in natal.get("planets") or []:
+            if not isinstance(raw_planet, dict):
+                continue
+            planet_name = str(raw_planet.get("name", "")).strip()
+            planet_upper = planet_name.upper()
+            raw_ruled = raw_planet.get("ruled_houses", raw_planet.get("ruledHouses"))
+            ruled_houses = self._clean_ruled_houses(raw_ruled)
+            if not ruled_houses and planet_upper and houses:
+                ruled_houses = sorted(
+                    int(h["number"])
+                    for h in houses
+                    if isinstance(h.get("number"), int)
+                    and 1 <= int(h["number"]) <= 12
+                    and (h.get("ruler") == planet_upper or h.get("modern_ruler") == planet_upper)
+                )
+            house_num = raw_planet.get("house")
+            if house_num is None and raw_planet.get("longitude") is not None and houses:
+                house_num = find_house(float(raw_planet["longitude"]) % 360.0, houses)
+            planet_entry: dict[str, Any] = {
+                "name": planet_name,
+                "longitude": raw_planet.get("longitude"),
+                "sign": raw_planet.get("sign"),
+                "house": house_num,
+                "retrograde": bool(raw_planet.get("retrograde", False)),
+                "ruled_houses": ruled_houses,
+            }
+            for optional_key in ("degree", "speed", "latitude"):
+                if optional_key in raw_planet:
+                    planet_entry[optional_key] = raw_planet[optional_key]
+            planets.append(planet_entry)
+
+        return {
+            "house_system": natal.get("house_system", natal.get("houseSystem", "Placidus")),
+            "chart_ruler": chart_ruler,
+            "planets": planets,
+            "houses": houses,
+            "special_points": list(
+                natal.get("special_points", natal.get("specialPoints", [])) or []
+            ),
+        }
 
     def normalize_natal_only(self, natal: dict) -> list[AstroSignal]:
         # START_FUNCTION_CONTRACT: F-M-NORMALIZATION-SERVICE.normalize_natal_only

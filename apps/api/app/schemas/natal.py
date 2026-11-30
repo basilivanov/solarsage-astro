@@ -50,7 +50,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import Field, model_validator
+from pydantic import ConfigDict, Field, model_validator
 
 from ._base import CamelModel
 
@@ -232,6 +232,8 @@ class NatalPreviewMeta(CamelModel):
 
 
 class NatalPreviewChartPlanet(CamelModel):
+    model_config = ConfigDict(**{**CamelModel.model_config, "extra": "ignore"})
+
     name: str
     sign: str
     degree: float
@@ -241,6 +243,8 @@ class NatalPreviewChartPlanet(CamelModel):
 
 
 class NatalPreviewChartHouse(CamelModel):
+    model_config = ConfigDict(**{**CamelModel.model_config, "extra": "ignore"})
+
     number: int
     sign: str
     degree: float
@@ -345,6 +349,7 @@ class NatalChartPlanet(CamelModel):
     house: int | None = None
     retrograde: bool
     longitude: float
+    ruled_houses: list[int] = Field(default_factory=list)
 
 
 class NatalChartAngle(CamelModel):
@@ -361,6 +366,8 @@ class NatalChartHouse(CamelModel):
     sign: str
     degree: float
     longitude: float
+    ruler: str | None = None
+    modern_ruler: str | None = None
 
 
 class NatalChartAspect(CamelModel):
@@ -443,6 +450,7 @@ class NatalContextData(CamelModel):
     elements_balance: ElementsBalance = ElementsBalance()
     modalities_balance: ModalitiesBalance = ModalitiesBalance()
     house_system: str = "Placidus"
+    chart_ruler: str | None = None
     sphere_scores: dict[str, float] = {}
     top_signals: list[dict] = []
     dominants: list[str] = []
@@ -460,6 +468,7 @@ class SolarSagePlanetPosition(CamelModel):
     retrograde: bool | None = None
     speed: float | None = None
     latitude: float | None = None
+    ruled_houses: list[int] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _validate_retrograde(self) -> "SolarSagePlanetPosition":
@@ -475,6 +484,8 @@ class SolarSageHouseCusp(CamelModel):
     number: int
     longitude: float = Field(..., alias="cusp")
     sign: str
+    ruler: str | None = None
+    modern_ruler: str | None = None
 
 
 class SolarSageSpecialPoint(CamelModel):
@@ -497,6 +508,7 @@ class SolarSageNatalResponse(CamelModel):
     special_points is optional (some house systems may not return extra points).
     """
     house_system: str = "Placidus"
+    chart_ruler: str | None = None
     planets: list[SolarSagePlanetPosition]
     houses: list[SolarSageHouseCusp]
     special_points: list[SolarSageSpecialPoint] = []

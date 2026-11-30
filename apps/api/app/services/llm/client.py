@@ -110,6 +110,14 @@ class LLMClient:
         *,
         model: str | None = None,
     ) -> str:
+        resolved_model = model or settings.llm_model
+        body: dict[str, Any] = {
+            "model": resolved_model,
+            "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": max_tokens,
+        }
+        if resolved_model.startswith("google/gemini-2.5"):
+            body["reasoning"] = {"effort": "none"}
         async with httpx.AsyncClient(**_openrouter_client_kwargs()) as client:
             resp = await client.post(
                 f"{settings.openrouter_base_url}/chat/completions",
@@ -119,11 +127,7 @@ class LLMClient:
                     "HTTP-Referer": settings.openrouter_site_url or "",
                     "X-Title": settings.openrouter_app_name,
                 },
-                json={
-                    "model": model or settings.llm_model,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "max_tokens": max_tokens,
-                },
+                json=body,
                 timeout=60.0,
             )
             resp.raise_for_status()

@@ -100,11 +100,12 @@ def _context() -> NatalContextData:
     )
 
 
-def _profile(*, mode: str = "exact", onboarded: bool = True) -> UserProfile:
+def _profile(*, mode: str = "exact", bucket: str | None = None, onboarded: bool = True) -> UserProfile:
     return UserProfile(
         user_id=uuid4(),
         birthday=date(1990, 1, 2),
-        birth_time=time(14, 30),
+        birth_time=time(14, 30) if mode == "exact" else None,
+        birth_time_bucket=(bucket or "day") if mode == "bucket" else None,
         birth_time_mode=mode,
         birth_lat=55.75,
         birth_lon=37.62,
@@ -211,6 +212,84 @@ async def test_period_layer_filters_sorts_caps_and_uses_exact_techniques() -> No
     assert synthesis is not None
     assert "Их сумма" in synthesis
     assert all(word not in item.title.casefold() for item in items for word in ("сегодня", "завтра"))
+
+
+@pytest.mark.asyncio
+async def test_period_layer_bucket_uses_control_times_without_1200_or_house_techniques() -> None:
+    profile = _profile(mode="bucket", bucket="morning")
+
+    class FakeClient:
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
+
+        async def get_activation_layer(self, **kwargs):
+            self.calls.append(dict(kwargs))
+            return {
+                "activations": [
+                    {
+                        "technique": "firdar_major",
+                        "target_type": "planet",
+                        "target_key": "PLUTO",
+                        "active_from": "2024-05-01",
+                        "active_until": "2031-05-01",
+                        "debug": {"is_day_birth": True},
+                    },
+                    {
+                        "technique": "firdar_minor",
+                        "target_type": "planet",
+                        "target_key": "VENUS",
+                        "active_from": "2024-01-01",
+                        "active_until": "2024-02-01",
+                        "debug": {"is_day_birth": True},
+                    },
+                ]
+            }
+
+    client = FakeClient()
+    with patch("app.services.today_sphere_page_service.get_solarsage_client", return_value=client):
+        service = TodaySpherePageService(object())
+        items, unavailable = await service._build_period_layer(profile, date(2026, 7, 31), "work")
+
+    assert unavailable is False
+    assert [c["birth_time"] for c in client.calls] == ["06:00", "09:00", "11:59"]
+    assert all(c["techniques"] == ["firdar_major", "firdar_minor"] for c in client.calls)
+    assert len(items) == 1
+    assert items[0].title == "Большой фирдар Плутона"
+
+
+@pytest.mark.asyncio
+async def test_period_layer_non_exact_returns_empty_when_sect_is_ambiguous() -> None:
+    profile = _profile(mode="unknown")
+
+    class FlippingSectClient:
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
+
+        async def get_activation_layer(self, **kwargs):
+            self.calls.append(dict(kwargs))
+            is_day = kwargs["birth_time"] not in {"00:00", "04:00", "23:59"}
+            return {
+                "activations": [
+                    {
+                        "technique": "firdar_major",
+                        "target_type": "planet",
+                        "target_key": "SUN" if is_day else "MOON",
+                        "active_from": "2024-05-01",
+                        "active_until": "2031-05-01",
+                        "debug": {"is_day_birth": is_day},
+                    }
+                ]
+            }
+
+    client = FlippingSectClient()
+    with patch("app.services.today_sphere_page_service.get_solarsage_client", return_value=client):
+        service = TodaySpherePageService(object())
+        items, unavailable = await service._build_period_layer(profile, date(2026, 7, 31), "work")
+
+    assert items == []
+    assert unavailable is False
+    assert len(client.calls) == 7
+    assert all(c["techniques"] == ["firdar_major", "firdar_minor"] for c in client.calls)
 # END_BLOCK: PERIOD_GATES
 
 

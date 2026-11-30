@@ -164,21 +164,21 @@ class Settings(BaseSettings):
     openrouter_api_key: str = Field("", alias="OPENROUTER_API_KEY")
 
     # Model configuration
-    llm_model: str = Field("openai/gpt-4.1-nano", alias="LLM_MODEL")
+    llm_model: str = Field("google/gemini-2.5-flash", alias="LLM_MODEL")
     llm_fallback_model: str = Field(
-        "google/gemma-4-31b-it", alias="LLM_FALLBACK_MODEL"
+        "openai/gpt-4.1-mini", alias="LLM_FALLBACK_MODEL"
     )
     llm_max_tokens: int = Field(500, alias="LLM_MAX_TOKENS")
 
     # --- Today bounded narrative (P6) ---
     today_narrative_model_pregen: str = Field(
-        "deepseek/deepseek-v4-flash", alias="TODAY_NARRATIVE_MODEL_PREGEN"
+        "google/gemini-2.5-flash", alias="TODAY_NARRATIVE_MODEL_PREGEN"
     )
     today_narrative_model_ondemand: str = Field(
-        "openai/gpt-4.1-nano", alias="TODAY_NARRATIVE_MODEL_ONDEMAND"
+        "google/gemini-2.5-flash", alias="TODAY_NARRATIVE_MODEL_ONDEMAND"
     )
     today_narrative_fallback_models: Annotated[list[str], NoDecode] = Field(
-        default_factory=lambda: ["google/gemma-4-31b-it"],
+        default_factory=lambda: ["openai/gpt-4.1-mini", "google/gemma-4-31b-it"],
         alias="TODAY_NARRATIVE_FALLBACK_MODELS",
     )
     today_narrative_pregen_max_output_tokens: int = Field(

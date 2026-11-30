@@ -68,7 +68,13 @@ def _context() -> NatalContextData:
     )
 
 
-async def _complete_profile(db_session: AsyncSession, tg_user_id: int, *, mode: str = "exact") -> User:
+async def _complete_profile(
+    db_session: AsyncSession,
+    tg_user_id: int,
+    *,
+    mode: str = "exact",
+    bucket: str | None = None,
+) -> User:
     user = (
         await db_session.execute(select(User).where(User.tg_user_id == tg_user_id))
     ).scalar_one()
@@ -79,7 +85,8 @@ async def _complete_profile(db_session: AsyncSession, tg_user_id: int, *, mode: 
         profile = UserProfile(user_id=user.id)
         db_session.add(profile)
     profile.birthday = date(1990, 1, 2)
-    profile.birth_time = time(14, 30)
+    profile.birth_time = time(14, 30) if mode == "exact" else None
+    profile.birth_time_bucket = (bucket or "day") if mode == "bucket" else None
     profile.birth_time_mode = mode
     profile.birth_lat = 55.75
     profile.birth_lon = 37.62
@@ -91,14 +98,18 @@ async def _complete_profile(db_session: AsyncSession, tg_user_id: int, *, mode: 
 
 
 class _PeriodClient:
-    def __init__(self, *, fail: bool = False) -> None:
+    def __init__(self, *, fail: bool = False, flip_sect: bool = False) -> None:
         self.fail = fail
+        self.flip_sect = flip_sect
         self.calls = 0
+        self.calls_kwargs: list[dict] = []
 
     async def get_activation_layer(self, **kwargs):
         self.calls += 1
+        self.calls_kwargs.append(dict(kwargs))
         if self.fail:
             raise TimeoutError("sidecar timeout")
+        is_day_birth = (self.calls % 2 == 1) if self.flip_sect else True
         return {
             "activations": [
                 {
@@ -107,6 +118,7 @@ class _PeriodClient:
                     "target_key": "SUN",
                     "active_from": "2024-05-01",
                     "active_until": "2031-05-01",
+                    "debug": {"is_day_birth": is_day_birth},
                 }
             ]
         }
@@ -323,6 +335,53 @@ async def test_sphere_page_supports_unknown_birth_time_mode(
     assert data["housesAvailable"] is False
     assert data["natal"]["state"] == "ready"
     assert data["period"][0]["title"] == "Большой фирдар Солнца"
+    assert all(
+        call["techniques"] == ["firdar_major", "firdar_minor"]
+        for call in client.calls_kwargs
+    )
+
+
+@pytest.mark.asyncio
+async def test_sphere_page_unknown_mode_returns_empty_period_when_sect_is_ambiguous(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    make_initdata,
+) -> None:
+    await _login(async_client, make_initdata, 247007)
+    await _complete_profile(db_session, 247007, mode="unknown")
+
+    client = _PeriodClient(flip_sect=True)
+    from app.schemas.access import ContentAccessState
+
+    with (
+        patch("app.services.today_sphere_page_service.get_solarsage_client", return_value=client),
+        patch(
+            "app.services.today_sphere_page_service.AccessService.can_access_day",
+            new=AsyncMock(
+                return_value=ContentAccessState(
+                    state="full",
+                    reason="active_subscription",
+                    referral_days_left=None,
+                    subscription_active=True,
+                    access_until="2027-01-01",
+                )
+            ),
+        ),
+        patch(
+            "app.services.today_sphere_page_service.NatalContextService.get_or_build_natal_context",
+            new=AsyncMock(return_value=_context()),
+        ),
+        patch("app.services.llm_service.LLMService", return_value=_NatalLLM()),
+    ):
+        response = await async_client.get("/api/spheres/work")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["birthTimeMode"] == "unknown"
+    assert data["housesAvailable"] is False
+    assert data["period"] == []
+    assert data["periodUnavailable"] is False
+    assert data["periodSynthesis"] is None
 # END_BLOCK: PAGE_WIRE
 
 

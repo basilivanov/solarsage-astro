@@ -223,14 +223,17 @@ class LLMService:
         model: str | None = None,
         models: list[str] | None = None,
     ) -> str:
+        resolved_model = model or settings.llm_model
         body: dict = {
-            "model": model or settings.llm_model,
+            "model": resolved_model,
             "messages": (
                 ([{"role": "system", "content": system}] if system else [])
                 + [{"role": "user", "content": prompt}]
             ),
             "max_tokens": max_tokens,
         }
+        if resolved_model.startswith("google/gemini-2.5"):
+            body["reasoning"] = {"effort": "none"}
         if models is not None:
             body["models"] = list(models)
         if json_schema is not None:

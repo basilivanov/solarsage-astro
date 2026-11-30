@@ -52,10 +52,15 @@ from app.services.llm.client import LLMClient
 # START_BLOCK: TEST_FLASH_STRICT_TRANSPORT
 def test_today_narrative_settings_defaults_and_csv_fallbacks() -> None:
     defaults = Settings(_env_file=None)
-    assert defaults.llm_model == "openai/gpt-4.1-nano"
-    assert defaults.today_narrative_model_pregen == "deepseek/deepseek-v4-flash"
-    assert defaults.today_narrative_model_ondemand == "openai/gpt-4.1-nano"
-    assert defaults.today_narrative_fallback_models == ["google/gemma-4-31b-it"]
+    assert defaults.llm_model == "google/gemini-2.5-flash"
+    assert defaults.llm_fallback_model == "openai/gpt-4.1-mini"
+    assert defaults.today_narrative_model_pregen == "google/gemini-2.5-flash"
+    assert defaults.today_narrative_model_ondemand == "google/gemini-2.5-flash"
+    assert defaults.today_narrative_fallback_models == [
+        "openai/gpt-4.1-mini",
+        "google/gemma-4-31b-it",
+    ]
+    assert defaults.today_narrative_prompt_version == "today-narrative-v6"
     assert defaults.today_narrative_pregen_max_output_tokens == 3000
 
     configured = Settings(
@@ -79,7 +84,55 @@ async def test_openrouter_legacy_body_is_byte_identical() -> None:
         await LLMService()._openrouter_generate("prompt", 123)
 
     assert client.post.call_args.kwargs["json"] == {
-        "model": "openai/gpt-4.1-nano",
+        "model": "google/gemini-2.5-flash",
+        "messages": [{"role": "user", "content": "prompt"}],
+        "max_tokens": 123,
+        "reasoning": {"effort": "none"},
+    }
+
+
+@pytest.mark.asyncio
+async def test_openrouter_non_gemini_model_omits_reasoning_effort() -> None:
+    response = MagicMock()
+    response.json = MagicMock(return_value={"choices": [{"message": {"content": "ok"}}]})
+    response.raise_for_status = MagicMock()
+    client = MagicMock()
+    client.post = AsyncMock(return_value=response)
+
+    with patch("app.services.llm_service.httpx.AsyncClient") as mock_class:
+        mock_class.return_value.__aenter__ = AsyncMock(return_value=client)
+        mock_class.return_value.__aexit__ = AsyncMock(return_value=None)
+        await LLMService()._openrouter_generate("prompt", 123, model="openai/gpt-4.1-mini")
+
+    assert client.post.call_args.kwargs["json"] == {
+        "model": "openai/gpt-4.1-mini",
+        "messages": [{"role": "user", "content": "prompt"}],
+        "max_tokens": 123,
+    }
+
+
+@pytest.mark.asyncio
+async def test_openrouter_client_sets_reasoning_none_for_gemini_25_only() -> None:
+    response = MagicMock()
+    response.json = MagicMock(return_value={"choices": [{"message": {"content": "ok"}}]})
+    response.raise_for_status = MagicMock()
+    client = MagicMock()
+    client.post = AsyncMock(return_value=response)
+
+    with patch("app.services.llm.client.httpx.AsyncClient") as mock_class:
+        mock_class.return_value.__aenter__ = AsyncMock(return_value=client)
+        mock_class.return_value.__aexit__ = AsyncMock(return_value=None)
+        await LLMClient()._openrouter_generate("prompt", 123)
+        await LLMClient()._openrouter_generate("prompt", 123, model="openai/gpt-4.1-mini")
+
+    assert client.post.call_args_list[0].kwargs["json"] == {
+        "model": "google/gemini-2.5-flash",
+        "messages": [{"role": "user", "content": "prompt"}],
+        "max_tokens": 123,
+        "reasoning": {"effort": "none"},
+    }
+    assert client.post.call_args_list[1].kwargs["json"] == {
+        "model": "openai/gpt-4.1-mini",
         "messages": [{"role": "user", "content": "prompt"}],
         "max_tokens": 123,
     }
@@ -102,14 +155,15 @@ async def test_openrouter_strict_transport_has_system_models_and_provider_guard(
             "facts",
             3000,
             system="rules",
-            model="deepseek/deepseek-v4-flash",
-            models=["deepseek/deepseek-v4-flash", "google/gemma-4-31b-it"],
+            model="google/gemini-2.5-flash",
+            models=["google/gemini-2.5-flash", "openai/gpt-4.1-mini"],
             json_schema={"type": "object"},
         )
 
     body = client.post.call_args.kwargs["json"]
-    assert body["model"] == "deepseek/deepseek-v4-flash"
-    assert body["models"] == ["deepseek/deepseek-v4-flash", "google/gemma-4-31b-it"]
+    assert body["model"] == "google/gemini-2.5-flash"
+    assert body["models"] == ["google/gemini-2.5-flash", "openai/gpt-4.1-mini"]
+    assert body["reasoning"] == {"effort": "none"}
     assert body["messages"] == [
         {"role": "system", "content": "rules"},
         {"role": "user", "content": "facts"},

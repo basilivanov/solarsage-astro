@@ -46,6 +46,7 @@
 # public_entrypoints:
 #   - get_or_build_natal_context
 #   - build_natal_context
+#   - build_natal_prompt_summary
 #   - invalidate_for_user
 #   - compute_profile_hash
 #   - missing_profile_fields
@@ -64,7 +65,9 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from collections.abc import Mapping
 from datetime import UTC, datetime
+from typing import Any
 
 import httpx
 from fastapi import HTTPException
@@ -92,7 +95,7 @@ from app.core.logging import log_event, log_block
 
 # ── Versioning constants ──────────────────────────────────────────
 ENGINE_VERSION = "1"
-CALCULATION_VERSION = "2"
+CALCULATION_VERSION = "3"
 HOUSE_SYSTEM_DEFAULT = "placidus"
 
 # ── Required profile fields for natal context ────────────────────
@@ -492,20 +495,13 @@ class NatalContextService:
                     longitude=round(derived_lon, 4),
                 ))
 
-        # Planets (fallback to find_house when sidecar leaves planet.house None)
-        planets = []
-        for p in validated.planets:
-            house = p.house if p.house is not None else find_house(p.longitude % 360.0, raw_houses)
-            planets.append(NatalChartPlanet(
-                name=p.name,
-                sign=p.sign,
-                degree=round(p.longitude % 30, 2),
-                house=house,
-                retrograde=bool(p.retrograde),
-                longitude=round(p.longitude, 4),
-            ))
+        def _clean_ruler(value: str | None) -> str | None:
+            if not isinstance(value, str):
+                return None
+            cleaned = value.strip().upper()
+            return cleaned or None
 
-        # Houses
+        # Houses (preserve ruler + modern_ruler from SolarSage v3)
         houses = []
         for h in validated.houses:
             houses.append(NatalChartHouse(
@@ -513,6 +509,41 @@ class NatalContextService:
                 sign=h.sign,
                 degree=round(h.longitude % 30, 2),
                 longitude=round(h.longitude, 4),
+                ruler=_clean_ruler(h.ruler),
+                modern_ruler=_clean_ruler(h.modern_ruler),
+            ))
+
+        first_house = next((h for h in houses if h.number == 1), None)
+        chart_ruler = _clean_ruler(validated.chart_ruler)
+        if chart_ruler is None and first_house is not None:
+            chart_ruler = first_house.ruler
+
+        # Planets (fallback to find_house when sidecar leaves planet.house None;
+        # preserve ruled_houses with deterministic houses fallback when omitted)
+        planets = []
+        for p in validated.planets:
+            house = p.house if p.house is not None else find_house(p.longitude % 360.0, raw_houses)
+            planet_upper = p.name.strip().upper()
+            ruled_houses = sorted({
+                int(num)
+                for num in p.ruled_houses
+                if not isinstance(num, bool) and 1 <= int(num) <= 12
+            })
+            if not ruled_houses and planet_upper:
+                ruled_houses = sorted(
+                    h.number
+                    for h in houses
+                    if 1 <= h.number <= 12
+                    and (h.ruler == planet_upper or h.modern_ruler == planet_upper)
+                )
+            planets.append(NatalChartPlanet(
+                name=p.name,
+                sign=p.sign,
+                degree=round(p.longitude % 30, 2),
+                house=house,
+                retrograde=bool(p.retrograde),
+                longitude=round(p.longitude, 4),
+                ruled_houses=ruled_houses,
             ))
 
         # Aspects (from natal signals)
@@ -581,6 +612,7 @@ class NatalContextService:
             elements_balance=elements,
             modalities_balance=modalities,
             house_system=validated.house_system,
+            chart_ruler=chart_ruler,
             sphere_scores=natal_scores.get("sphere_scores", {}),
             top_signals=[
                 {
@@ -633,6 +665,7 @@ class NatalContextService:
             "asc_sign": asc.sign if asc else None,
             "sun_sign": sun.sign if sun else None,
             "moon_sign": moon.sign if moon else None,
+            "chart_ruler": context.chart_ruler,
             "planets_count": len(context.planets),
             "aspects_count": len(context.aspects),
             "dominants": context.dominants,
@@ -644,4 +677,149 @@ class NatalContextService:
         """Deserialize stored context JSON back to NatalContextData."""
         data = json.loads(json_str)
         return NatalContextData.model_validate(data)
+
+    @staticmethod
+    def build_natal_prompt_summary(
+        natal_context: NatalContextData | Mapping[str, Any] | None,
+        *,
+        include_houses: bool = True,
+    ) -> dict[str, Any]:
+        return build_natal_prompt_summary(natal_context, include_houses=include_houses)
 # END_BLOCK: CONTEXT_BUILDING
+
+
+def _empty_natal_prompt_summary() -> dict[str, Any]:
+    return {
+        "sunSign": None,
+        "sunHouse": None,
+        "moonSign": None,
+        "moonHouse": None,
+        "ascSign": None,
+        "chartRuler": None,
+        "planetHouses": {},
+        "planetSigns": {},
+        "planetRuledHouses": {},
+        "figures": [],
+    }
+
+
+def _ctx_field(obj: Any, snake: str, camel: str | None = None, default: Any = None) -> Any:
+    if isinstance(obj, Mapping):
+        if snake in obj:
+            return obj[snake]
+        if camel and camel in obj:
+            return obj[camel]
+        return default
+    return getattr(obj, snake, default)
+
+
+def build_natal_prompt_summary(
+    natal_context: NatalContextData | Mapping[str, Any] | None,
+    *,
+    include_houses: bool = True,
+) -> dict[str, Any]:
+    # START_FUNCTION_CONTRACT: F-M-NATAL-CONTEXT-SERVICE.build_natal_prompt_summary
+    # purpose: Build a compact, deterministic natal summary dict for LLM prompt injection.
+    # inputs: natal_context (NatalContextData | Mapping | None), include_houses (bool)
+    # returns: dict with keys {sunSign, sunHouse, moonSign, moonHouse, ascSign,
+    #   chartRuler, planetHouses, planetSigns, planetRuledHouses, figures}
+    # side_effects: none (pure helper)
+    # emitted_logs: none
+    # error_behavior: returns empty-valued dict when natal_context is None
+    # END_FUNCTION_CONTRACT: F-M-NATAL-CONTEXT-SERVICE.build_natal_prompt_summary
+    if natal_context is None:
+        return _empty_natal_prompt_summary()
+
+    planets = _ctx_field(natal_context, "planets", default=()) or ()
+    angles = _ctx_field(natal_context, "angles", default=()) or ()
+    houses = _ctx_field(natal_context, "houses", default=()) or ()
+    figures_raw = _ctx_field(natal_context, "aspect_figures", "aspectFigures", default=()) or ()
+
+    sun_sign: str | None = None
+    sun_house: int | None = None
+    moon_sign: str | None = None
+    moon_house: int | None = None
+    planet_houses: dict[str, int] = {}
+    planet_signs: dict[str, str] = {}
+    planet_ruled_houses: dict[str, list[int]] = {}
+
+    for planet in planets:
+        name = _ctx_field(planet, "name")
+        sign = _ctx_field(planet, "sign")
+        house = _ctx_field(planet, "house")
+        ruled = _ctx_field(planet, "ruled_houses", "ruledHouses", default=()) or ()
+        if not isinstance(name, str) or not name.strip():
+            continue
+        clean_name = name.strip()
+        upper_name = clean_name.upper()
+        if isinstance(sign, str) and sign.strip():
+            planet_signs[clean_name] = sign.strip()
+        if include_houses and isinstance(house, int) and not isinstance(house, bool):
+            planet_houses[clean_name] = house
+        if include_houses and ruled:
+            cleaned_ruled = sorted({
+                int(item)
+                for item in ruled
+                if not isinstance(item, bool) and 1 <= int(item) <= 12
+            })
+            if cleaned_ruled:
+                planet_ruled_houses[clean_name] = cleaned_ruled
+        if upper_name == "SUN":
+            sun_sign = sign.strip() if isinstance(sign, str) and sign.strip() else None
+            sun_house = house if include_houses and isinstance(house, int) and not isinstance(house, bool) else None
+        elif upper_name == "MOON":
+            moon_sign = sign.strip() if isinstance(sign, str) and sign.strip() else None
+            moon_house = house if include_houses and isinstance(house, int) and not isinstance(house, bool) else None
+
+    asc_sign: str | None = None
+    if include_houses:
+        for angle in angles:
+            angle_name = _ctx_field(angle, "name")
+            if isinstance(angle_name, str) and angle_name.strip().upper() == "ASC":
+                raw_sign = _ctx_field(angle, "sign")
+                if isinstance(raw_sign, str) and raw_sign.strip():
+                    asc_sign = raw_sign.strip()
+                break
+
+    chart_ruler: str | None = None
+    if include_houses:
+        raw_chart_ruler = _ctx_field(natal_context, "chart_ruler", "chartRuler")
+        if isinstance(raw_chart_ruler, str) and raw_chart_ruler.strip():
+            chart_ruler = raw_chart_ruler.strip().upper()
+        else:
+            for house in houses:
+                if _ctx_field(house, "number") == 1:
+                    first_ruler = _ctx_field(house, "ruler")
+                    if isinstance(first_ruler, str) and first_ruler.strip():
+                        chart_ruler = first_ruler.strip().upper()
+                    break
+
+    figures: list[dict[str, Any]] = []
+    for figure in figures_raw:
+        fig_type = _ctx_field(figure, "type")
+        title_ru = _ctx_field(figure, "title_ru", "titleRu")
+        bodies = list(_ctx_field(figure, "bodies", default=()) or ())
+        apex = _ctx_field(figure, "apex")
+        if not fig_type or not bodies:
+            continue
+        item: dict[str, Any] = {
+            "type": fig_type,
+            "titleRu": title_ru,
+            "bodies": bodies,
+        }
+        if apex is not None:
+            item["apex"] = apex
+        figures.append(item)
+
+    return {
+        "sunSign": sun_sign,
+        "sunHouse": sun_house,
+        "moonSign": moon_sign,
+        "moonHouse": moon_house,
+        "ascSign": asc_sign,
+        "chartRuler": chart_ruler,
+        "planetHouses": planet_houses,
+        "planetSigns": planet_signs,
+        "planetRuledHouses": planet_ruled_houses,
+        "figures": figures,
+    }

@@ -36,7 +36,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from app.db.session import Base
 from app.db.models import NatalChartCache, NatalReport, UserProfile, User
 from app.schemas.natal import NatalContextData, SolarSageNatalResponse
-from app.services.natal_context_service import CALCULATION_VERSION, NatalContextService
+from app.services.natal_context_service import (
+    CALCULATION_VERSION,
+    NatalContextService,
+    build_natal_prompt_summary,
+)
 
 
 # ── In-memory DB fixture for these tests ──────────────────────────
@@ -633,40 +637,40 @@ class TestHousesAnglesAndFiguresFix:
 
 
 # ══════════════════════════════════════════════════════════════════════
-# 8. Calculation version bump (v1 -> v2) preserves paid NatalReports
+# 8. Calculation version bump (v2 -> v3) preserves paid NatalReports
 # ══════════════════════════════════════════════════════════════════════
 
 
 class TestCalculationVersionUpgrade:
-    """Bumping CALCULATION_VERSION rebuilds to v2 and invalidates v1 without deletion."""
+    """Bumping CALCULATION_VERSION rebuilds to v3 and invalidates v2 without deletion."""
 
-    def test_calculation_version_is_2(self):
-        assert CALCULATION_VERSION == "2"
+    def test_calculation_version_is_3(self):
+        assert CALCULATION_VERSION == "3"
 
     @pytest.mark.asyncio
-    async def test_v1_cache_upgrades_to_v2_and_preserves_report(self, db: AsyncSession, user_with_profile):
+    async def test_v2_cache_upgrades_to_v3_and_preserves_report(self, db: AsyncSession, user_with_profile):
         from sqlalchemy import select
 
         user, profile = user_with_profile
         profile_hash = NatalContextService.compute_profile_hash(profile)
 
-        v1_cache = NatalChartCache(
+        v2_cache = NatalChartCache(
             user_id=user.id,
             profile_hash=profile_hash,
             engine_version="1",
-            calculation_version="1",
+            calculation_version="2",
             house_system="placidus",
             raw_chart_json="{}",
             normalized_context_json="{}",
             invalidated_at=None,
         )
-        db.add(v1_cache)
+        db.add(v2_cache)
         await db.commit()
-        await db.refresh(v1_cache)
+        await db.refresh(v2_cache)
 
         paid_report = NatalReport(
             user_id=user.id,
-            natal_context_id=v1_cache.id,
+            natal_context_id=v2_cache.id,
             status="READY",
             access_state="UNLOCKED",
             prompt_version="1",
@@ -692,16 +696,142 @@ class TestCalculationVersionUpgrade:
             )
         ).scalars().all()
         assert len(caches) == 2
-        v1_after = next(c for c in caches if c.calculation_version == "1")
-        v2_after = next(c for c in caches if c.calculation_version == CALCULATION_VERSION)
-        assert v1_after.id == v1_cache.id
-        assert v1_after.invalidated_at is not None
-        assert v2_after.invalidated_at is None
+        v2_after = next(c for c in caches if c.calculation_version == "2")
+        v3_after = next(c for c in caches if c.calculation_version == CALCULATION_VERSION)
+        assert v2_after.id == v2_cache.id
+        assert v2_after.invalidated_at is not None
+        assert v3_after.invalidated_at is None
 
         reports = (
             await db.execute(select(NatalReport).where(NatalReport.user_id == user.id))
         ).scalars().all()
         assert len(reports) == 1
         assert reports[0].id == paid_report.id
-        assert reports[0].natal_context_id == v1_cache.id
+        assert reports[0].natal_context_id == v2_cache.id
         assert reports[0].status == "READY"
+
+
+# ══════════════════════════════════════════════════════════════════════
+# 9. House rulerships, chart ruler, and prompt summary helper (v3)
+# ══════════════════════════════════════════════════════════════════════
+
+
+class TestRulershipsChartRulerAndPromptSummary:
+    """Verify v3 preserves House.ruler/modern_ruler, Planet.ruled_houses, chart_ruler."""
+
+    def test_preserves_house_rulerships_planet_ruled_houses_and_chart_ruler(self):
+        payload = SolarSageNatalResponse.model_validate({
+            "houseSystem": "PLACIDUS",
+            "chartRuler": "JUPITER",
+            "planets": [
+                {
+                    "name": "Sun",
+                    "longitude": 286.93,
+                    "sign": "Capricorn",
+                    "house": 11,
+                    "retrograde": False,
+                    "ruledHouses": [5],
+                },
+                {
+                    "name": "Moon",
+                    "longitude": 119.63,
+                    "sign": "Cancer",
+                    "house": 4,
+                    "retrograde": False,
+                    "ruledHouses": [4],
+                },
+                {
+                    "name": "Jupiter",
+                    "longitude": 193.95,
+                    "sign": "Libra",
+                    "house": 7,
+                    "retrograde": False,
+                    "ruledHouses": [1, 10],
+                },
+                {
+                    "name": "Neptune",
+                    "longitude": 290.0,
+                    "sign": "Capricorn",
+                    "house": 11,
+                    "retrograde": False,
+                    "ruledHouses": [1],
+                },
+            ],
+            "houses": [
+                {
+                    "number": 1,
+                    "cusp": 341.9,
+                    "sign": "Pisces",
+                    "ruler": "JUPITER",
+                    "modernRuler": "NEPTUNE",
+                },
+                {"number": 4, "cusp": 90.0, "sign": "Cancer", "ruler": "MOON", "modernRuler": None},
+                {"number": 5, "cusp": 120.0, "sign": "Leo", "ruler": "SUN", "modernRuler": None},
+                {"number": 10, "cusp": 260.5, "sign": "Sagittarius", "ruler": "JUPITER", "modernRuler": None},
+            ],
+            "specialPoints": [
+                {"name": "ASC", "longitude": 341.9, "sign": "Pisces", "house": None},
+                {"name": "MC", "longitude": 260.5, "sign": "Sagittarius", "house": None},
+            ],
+        })
+
+        context = NatalContextService._build_context_data(
+            payload,
+            {"natal_signals": [], "sphere_scores": {}, "top_signals": [], "planet_scores": {}},
+        )
+        assert context.chart_ruler == "JUPITER"
+        house_1 = next(h for h in context.houses if h.number == 1)
+        assert house_1.ruler == "JUPITER"
+        assert house_1.modern_ruler == "NEPTUNE"
+        sun = next(p for p in context.planets if p.name == "Sun")
+        jup = next(p for p in context.planets if p.name == "Jupiter")
+        assert sun.ruled_houses == [5]
+        assert jup.ruled_houses == [1, 10]
+
+        summary = build_natal_prompt_summary(context)
+        assert summary["sunSign"] == "Capricorn"
+        assert summary["sunHouse"] == 11
+        assert summary["moonSign"] == "Cancer"
+        assert summary["moonHouse"] == 4
+        assert summary["ascSign"] == "Pisces"
+        assert summary["chartRuler"] == "JUPITER"
+        assert summary["planetHouses"] == {"Sun": 11, "Moon": 4, "Jupiter": 7, "Neptune": 11}
+        assert summary["planetSigns"] == {
+            "Sun": "Capricorn",
+            "Moon": "Cancer",
+            "Jupiter": "Libra",
+            "Neptune": "Capricorn",
+        }
+        assert summary["planetRuledHouses"] == {
+            "Sun": [5],
+            "Moon": [4],
+            "Jupiter": [1, 10],
+            "Neptune": [1],
+        }
+        assert summary["figures"] == []
+
+        no_houses_summary = NatalContextService.build_natal_prompt_summary(context, include_houses=False)
+        assert no_houses_summary["sunSign"] == "Capricorn"
+        assert no_houses_summary["sunHouse"] is None
+        assert no_houses_summary["moonSign"] == "Cancer"
+        assert no_houses_summary["moonHouse"] is None
+        assert no_houses_summary["ascSign"] is None
+        assert no_houses_summary["chartRuler"] is None
+        assert no_houses_summary["planetHouses"] == {}
+        assert no_houses_summary["planetRuledHouses"] == {}
+        assert no_houses_summary["planetSigns"] == summary["planetSigns"]
+
+    def test_prompt_summary_handles_none(self):
+        summary = build_natal_prompt_summary(None)
+        assert summary == {
+            "sunSign": None,
+            "sunHouse": None,
+            "moonSign": None,
+            "moonHouse": None,
+            "ascSign": None,
+            "chartRuler": None,
+            "planetHouses": {},
+            "planetSigns": {},
+            "planetRuledHouses": {},
+            "figures": [],
+        }

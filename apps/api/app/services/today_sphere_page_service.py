@@ -83,12 +83,9 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from functools import lru_cache
-from pathlib import Path
 from typing import Any, Literal, get_args
 from uuid import UUID
 
-import yaml
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -112,6 +109,7 @@ from app.services.access_service import AccessService
 from app.services.astro_utils import strip_prefix
 from app.services.natal_context_service import NatalContextService
 from app.services.narrative_sanitizer import sanitize_narrative_text
+from app.services.today_birth_time import TodayBirthTimeError, resolve_profile_birth_time
 from app.services.today_convergence_canon import TodayConvergenceCanon, load_today_convergence_canon
 from app.services.user_local_date import UserLocalDateError, resolve_user_local_date
 
@@ -238,26 +236,10 @@ class _PeriodCandidate:
     active_until: date
 
 
-@lru_cache(maxsize=1)
-def _technical_sphere_definitions() -> dict[str, Mapping[str, Any]]:
-    """Load the unchanged technical scoring canon used by period projection."""
-    try:
-        from app.services.canon_service import CANON_DIR
-
-        path = Path(CANON_DIR) / "spheres.v1.yml"
-        with path.open(encoding="utf-8") as stream:
-            raw = yaml.safe_load(stream) or {}
-    except (OSError, TypeError, ValueError, yaml.YAMLError):
-        return {}
-
-    spheres = raw.get("spheres") if isinstance(raw, Mapping) else None
-    if not isinstance(spheres, Mapping):
-        return {}
-    return {
-        str(technical_key).strip().lower(): definition
-        for technical_key, definition in spheres.items()
-        if isinstance(definition, Mapping)
-    }
+_NON_EXACT_PERIOD_TECHNIQUES: tuple[SpherePeriodTechnique, ...] = (
+    "firdar_major",
+    "firdar_minor",
+)
 
 
 def _canonical_planet_name(value: object) -> str:
@@ -282,17 +264,20 @@ def _house_numbers_for_sphere(
     )
 
 
-def _planet_technical_spheres(planet: str) -> frozenset[str]:
-    """Return technical clusters that explicitly contain one planet."""
+def _planet_technical_spheres(
+    planet: str,
+    canon: TodayConvergenceCanon,
+) -> frozenset[str]:
+    """Return technical clusters sharing canonical themes with one planet."""
     normalized = _canonical_planet_name(planet)
-    result: set[str] = set()
-    for technical_key, definition in _technical_sphere_definitions().items():
-        planets = definition.get("planets", ())
-        if isinstance(planets, Mapping) and normalized in {
-            _canonical_planet_name(name) for name in planets
-        }:
-            result.add(technical_key)
-    return frozenset(result)
+    planet_themes = frozenset(canon.target_planet_themes.get(normalized, ()))
+    if not planet_themes:
+        return frozenset()
+    return frozenset(
+        technical_key
+        for technical_key, themes in canon.technical_sphere_themes.items()
+        if planet_themes & frozenset(themes)
+    )
 
 
 def _sphere_planets(sphere_key: str, canon: TodayConvergenceCanon) -> frozenset[str]:
@@ -309,17 +294,17 @@ def _sphere_matches_planet(
     planet: str,
     canon: TodayConvergenceCanon,
 ) -> bool:
-    """Map a period planet through technical clusters and product modifiers."""
+    """Map a period planet through Today convergence canon and product modifiers."""
     normalized = _canonical_planet_name(planet)
-    technical_spheres = _planet_technical_spheres(normalized)
+    if normalized in _sphere_planets(sphere_key, canon):
+        return True
+    technical_spheres = _planet_technical_spheres(normalized, canon)
     product = canon.product_spheres[sphere_key]
-    if any(
+    return any(
         technical_sphere in facet.technical_spheres
         for facet in product.facets
         for technical_sphere in technical_spheres
-    ):
-        return True
-    return normalized in _sphere_planets(sphere_key, canon)
+    )
 
 
 def _safe_date(value: object) -> date | None:
@@ -387,23 +372,28 @@ def _period_matches_sphere(
     entry: Mapping[str, Any],
     sphere_key: str,
     canon: TodayConvergenceCanon,
+    *,
+    allow_houses: bool = True,
 ) -> tuple[Literal["planet", "house"], str] | None:
     target = _activation_target(entry)
     if target is None:
         return None
     target_kind, target_value = target
     if target_kind == "house":
+        if not allow_houses:
+            return None
         return target if int(target_value) in _house_numbers_for_sphere(sphere_key, canon) else None
 
     # Solar-return payloads may carry a diagnostic house alongside a planet.
     # That house is more specific than the planet's broad technical mapping.
-    raw_house = entry.get("house")
-    try:
-        diagnostic_house = int(raw_house) if raw_house is not None else None
-    except (TypeError, ValueError):
-        diagnostic_house = None
-    if diagnostic_house in _house_numbers_for_sphere(sphere_key, canon):
-        return target
+    if allow_houses:
+        raw_house = entry.get("house")
+        try:
+            diagnostic_house = int(raw_house) if raw_house is not None else None
+        except (TypeError, ValueError):
+            diagnostic_house = None
+        if diagnostic_house in _house_numbers_for_sphere(sphere_key, canon):
+            return target
     return target if _sphere_matches_planet(sphere_key, target_value, canon) else None
 
 
@@ -971,47 +961,33 @@ class TodaySpherePageService:
     # END_BLOCK: ACCESS_AND_DATE
 
     # START_BLOCK: PERIOD_LAYER
-    async def _build_period_layer(
-        self,
-        profile: UserProfile,
-        target_date: date,
-        sphere_key: str,
-    ) -> tuple[list[TodaySpherePeriodItem], bool]:
-        # START_FUNCTION_CONTRACT: F-M-TODAY-SPHERE-PAGE.build_period_layer
-        # purpose: Fetch and deterministically project the four approved
-        #   activation techniques for one sphere.
-        # inputs: complete profile, user-local target date, and sphere key.
-        # returns: at most five sorted period items plus sidecar-unavailable flag.
-        # side_effects: exactly one SolarSage activation-layer request.
-        # emitted_logs: none.
-        # error_behavior: sidecar failures return empty layer with unavailable=true.
-        # END_FUNCTION_CONTRACT: F-M-TODAY-SPHERE-PAGE.build_period_layer
-        try:
-            client = get_solarsage_client()
-            raw_layer = await client.get_activation_layer(
-                birth_date=profile.birthday.isoformat(),  # type: ignore[union-attr]
-                birth_time=profile.birth_time.strftime("%H:%M") if profile.birth_time else "12:00",
-                birth_lat=float(profile.birth_lat),  # type: ignore[arg-type]
-                birth_lon=float(profile.birth_lon),  # type: ignore[arg-type]
-                birth_tz=profile.birth_tz,  # type: ignore[arg-type]
-                target_date=target_date.isoformat(),
-                target_time="12:00",
-                target_tz=profile.current_tz or profile.birth_tz or "UTC",
-                house_system="PLACIDUS",
-                techniques=list(PERIOD_TECHNIQUES),
-            )
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            return [], True
+    @staticmethod
+    def _entry_is_day_birth(entry: Mapping[str, Any]) -> bool | None:
+        debug = entry.get("debug")
+        if not isinstance(debug, Mapping):
+            return None
+        value = debug.get("is_day_birth", debug.get("isDayBirth"))
+        return value if type(value) is bool else None
 
-        entries = _activation_entries(raw_layer)
+    def _extract_period_candidates(
+        self,
+        entries: Sequence[Mapping[str, Any]],
+        sphere_key: str,
+        *,
+        allowed_techniques: frozenset[str],
+        allow_houses: bool,
+    ) -> dict[str, _PeriodCandidate]:
         candidates: dict[str, _PeriodCandidate] = {}
         for entry in entries:
             technique = str(entry.get("technique", "")).strip().lower()
-            if technique not in PERIOD_TECHNIQUES:
+            if technique not in allowed_techniques:
                 continue
-            target = _period_matches_sphere(entry, sphere_key, self.canon)
+            target = _period_matches_sphere(
+                entry,
+                sphere_key,
+                self.canon,
+                allow_houses=allow_houses,
+            )
             if target is None:
                 continue
             active_from = _safe_date(entry.get("active_from", entry.get("activeFrom")))
@@ -1020,7 +996,7 @@ class TodaySpherePageService:
                 continue
             target_kind, target_value = target
             item_id = _period_item_id(technique, f"{target_kind}:{target_value}", active_from)
-            candidate = _PeriodCandidate(
+            candidates[item_id] = _PeriodCandidate(
                 id=item_id,
                 technique=technique,  # type: ignore[arg-type]
                 title=_period_title(technique, target_kind, target_value),  # type: ignore[arg-type]
@@ -1035,7 +1011,109 @@ class TodaySpherePageService:
                 active_from=active_from,
                 active_until=active_until,
             )
-            candidates[item_id] = candidate
+        return candidates
+
+    async def _build_period_layer(
+        self,
+        profile: UserProfile,
+        target_date: date,
+        sphere_key: str,
+    ) -> tuple[list[TodaySpherePeriodItem], bool]:
+        # START_FUNCTION_CONTRACT: F-M-TODAY-SPHERE-PAGE.build_period_layer
+        # purpose: Fetch and deterministically project the approved activation
+        #   techniques for one sphere using strict birth-time mode policy.
+        # inputs: complete profile, user-local target date, and sphere key.
+        # returns: at most five sorted period items plus sidecar-unavailable flag.
+        # side_effects: one activation-layer request (exact) or bounded control-grid
+        #   firdar requests (bucket/unknown) without fabricating birth time.
+        # emitted_logs: none.
+        # error_behavior: malformed birth-time state or sidecar failure returns empty
+        #   layer with unavailable=true; ambiguous non-exact sect returns empty with
+        #   unavailable=false.
+        # END_FUNCTION_CONTRACT: F-M-TODAY-SPHERE-PAGE.build_period_layer
+        try:
+            resolution = resolve_profile_birth_time(profile, self.canon)
+        except TodayBirthTimeError:
+            return [], True
+
+        target_tz = profile.current_tz or profile.birth_tz or "UTC"
+        try:
+            client = get_solarsage_client()
+            if resolution.mode == "exact":
+                raw_layer = await client.get_activation_layer(
+                    birth_date=profile.birthday.isoformat(),  # type: ignore[union-attr]
+                    birth_time=resolution.birth_time,
+                    birth_lat=float(profile.birth_lat),  # type: ignore[arg-type]
+                    birth_lon=float(profile.birth_lon),  # type: ignore[arg-type]
+                    birth_tz=profile.birth_tz,  # type: ignore[arg-type]
+                    target_date=target_date.isoformat(),
+                    target_time="12:00",
+                    target_tz=target_tz,
+                    house_system="PLACIDUS",
+                    techniques=list(PERIOD_TECHNIQUES),
+                )
+                candidates = self._extract_period_candidates(
+                    _activation_entries(raw_layer),
+                    sphere_key,
+                    allowed_techniques=frozenset(PERIOD_TECHNIQUES),
+                    allow_houses=True,
+                )
+            else:
+                control_times = resolution.control_times
+                if not control_times:
+                    return [], True
+                raw_layers = await asyncio.gather(
+                    *(
+                        client.get_activation_layer(
+                            birth_date=profile.birthday.isoformat(),  # type: ignore[union-attr]
+                            birth_time=control_time,
+                            birth_lat=float(profile.birth_lat),  # type: ignore[arg-type]
+                            birth_lon=float(profile.birth_lon),  # type: ignore[arg-type]
+                            birth_tz=profile.birth_tz,  # type: ignore[arg-type]
+                            target_date=target_date.isoformat(),
+                            target_time="12:00",
+                            target_tz=target_tz,
+                            house_system="PLACIDUS",
+                            techniques=list(_NON_EXACT_PERIOD_TECHNIQUES),
+                        )
+                        for control_time in control_times
+                    )
+                )
+                sample_entries = [_activation_entries(layer) for layer in raw_layers]
+                sect_values = [
+                    self._entry_is_day_birth(entry)
+                    for entries in sample_entries
+                    for entry in entries
+                    if str(entry.get("technique", "")).strip().lower()
+                    in _NON_EXACT_PERIOD_TECHNIQUES
+                ]
+                if not sect_values or any(v is None for v in sect_values) or len(set(sect_values)) != 1:
+                    return [], False
+
+                sample_candidates = [
+                    self._extract_period_candidates(
+                        entries,
+                        sphere_key,
+                        allowed_techniques=frozenset(_NON_EXACT_PERIOD_TECHNIQUES),
+                        allow_houses=False,
+                    )
+                    for entries in sample_entries
+                ]
+                common_ids = set(sample_candidates[0].keys())
+                for other in sample_candidates[1:]:
+                    common_ids &= set(other.keys())
+                candidates = {
+                    item_id: sample_candidates[0][item_id]
+                    for item_id in common_ids
+                    if all(
+                        sample[item_id].active_until == sample_candidates[0][item_id].active_until
+                        for sample in sample_candidates[1:]
+                    )
+                }
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return [], True
 
         ordered = sorted(candidates.values(), key=lambda item: (item.active_until, item.id))[:5]
         return [
