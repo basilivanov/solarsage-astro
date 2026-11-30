@@ -375,8 +375,8 @@ def test_impulses_rank_strength_then_local_time_then_event_id_and_permute_stably
 
 
 def test_equal_strength_and_local_time_use_canonical_event_id_ascending() -> None:
-    left = fact(source_key="Transit_MOON", target_key="Natal_MOON", strength=0.8, orb=1.0, exact_at=UTC_NOON)
-    right = fact(source_key="Transit_MOON", target_key="Natal_VENUS", strength=0.8, orb=1.0, exact_at=UTC_NOON)
+    left = fact(source_key="Transit_MOON", target_key="Natal_SUN", strength=0.8, orb=1.0, exact_at=UTC_NOON)
+    right = fact(source_key="Transit_MOON", target_key="Natal_MOON", strength=0.8, orb=1.0, exact_at=UTC_NOON)
 
     result = select(left, right)
     selected_ids = tuple(event.unit.canonical_event_id for event in result.impulses)

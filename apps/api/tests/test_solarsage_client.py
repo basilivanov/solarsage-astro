@@ -474,3 +474,99 @@ def test_activation_grid_client_source_has_no_health_or_artifact_fallback() -> N
     source = Path(__file__).resolve().parents[1].joinpath("app/clients/solarsage_client.py").read_text(encoding="utf-8")
     assert "/health" not in source
     assert "moshier-only" not in source
+
+
+@pytest.mark.asyncio
+async def test_get_natal_and_transits_accept_full_sidecar_v3_ruled_houses_payloads() -> None:
+    client = SolarSageClient()
+    planet_names = (
+        "Sun", "Moon", "Mercury", "Venus", "Mars",
+        "Jupiter", "Saturn", "Uranus", "Neptune", "Pluto",
+    )
+    signs = (
+        "Aries", "Taurus", "Gemini", "Cancer", "Leo", "Virgo",
+        "Libra", "Scorpio", "Sagittarius", "Capricorn", "Aquarius", "Pisces",
+    )
+    natal_payload = {
+        "house_system": "PLACIDUS",
+        "chart_ruler": "Venus",
+        "planets": [
+            {
+                "name": name,
+                "longitude": float(idx * 31),
+                "latitude": 0.1,
+                "speed": 0.5,
+                "sign": signs[idx],
+                "retrograde": False,
+                "house": idx + 1,
+                "ruled_houses": [idx + 1],
+            }
+            for idx, name in enumerate(planet_names)
+        ],
+        "houses": [
+            {
+                "number": house_num,
+                "cusp": float((house_num - 1) * 30),
+                "sign": signs[house_num - 1],
+                "ruler": planet_names[(house_num - 1) % 10],
+                "modern_ruler": planet_names[(house_num - 1) % 10],
+            }
+            for house_num in range(1, 13)
+        ],
+        "special_points": [
+            {"name": "ASC", "longitude": 0.0, "sign": "Aries", "house": 1, "speed": None, "retrograde": None},
+            {"name": "MC", "longitude": 270.0, "sign": "Capricorn", "house": 10, "speed": None, "retrograde": None},
+            {"name": "DSC", "longitude": 180.0, "sign": "Libra", "house": 7, "speed": None, "retrograde": None},
+            {"name": "IC", "longitude": 90.0, "sign": "Cancer", "house": 4, "speed": None, "retrograde": None},
+            {"name": "NorthNode", "longitude": 15.0, "sign": "Aries", "house": 1, "speed": -0.05, "retrograde": True},
+        ],
+    }
+    transits_payload = {
+        "target_jd": 2461229.875,
+        "planets": [
+            {
+                "name": name,
+                "longitude": float((idx * 31 + 120) % 360),
+                "latitude": 0.05,
+                "speed": 0.6,
+                "sign": signs[(idx + 4) % 12],
+                "retrograde": False,
+                "house": None,
+                "ruled_houses": [],
+            }
+            for idx, name in enumerate(planet_names)
+        ],
+        "special_points": [
+            {"name": "NorthNode", "longitude": 330.7, "sign": "Pisces", "house": None, "speed": -0.05, "retrograde": True},
+        ],
+    }
+
+    natal_resp = MagicMock()
+    natal_resp.raise_for_status = MagicMock()
+    natal_resp.json.return_value = natal_payload
+    transits_resp = MagicMock()
+    transits_resp.raise_for_status = MagicMock()
+    transits_resp.json.return_value = transits_payload
+
+    mock_post = AsyncMock(side_effect=[natal_resp, transits_resp])
+    with patch.object(client.client, "post", mock_post):
+        natal_result = await client.get_natal(
+            birth_date="1990-05-15",
+            birth_time="12:00",
+            birth_lat=55.7558,
+            birth_lon=37.6173,
+            birth_tz="Europe/Moscow",
+        )
+        transits_result = await client.get_transits(
+            target_date="2026-07-08",
+            target_time="12:00",
+            target_tz="Europe/Moscow",
+        )
+
+    assert natal_result["chartRuler"] == "Venus"
+    assert len(natal_result["planets"]) == 10
+    assert natal_result["planets"][0]["ruledHouses"] == [1]
+    assert natal_result["houses"][0]["ruler"] == "Sun"
+    assert natal_result["houses"][0]["modernRuler"] == "Sun"
+    assert len(transits_result["planets"]) == 10
+    assert all(planet["ruledHouses"] == [] for planet in transits_result["planets"])

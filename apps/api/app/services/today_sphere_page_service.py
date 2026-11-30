@@ -78,6 +78,7 @@ import asyncio
 import hashlib
 import inspect
 import json
+from math import isfinite
 import re
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -321,6 +322,38 @@ def _safe_date(value: object) -> date | None:
         except ValueError:
             return None
     return None
+
+
+def _current_location_payload(profile: UserProfile) -> dict[str, float | str] | None:
+    current_lat = getattr(profile, "current_lat", None)
+    current_lon = getattr(profile, "current_lon", None)
+    current_tz = getattr(profile, "current_tz", None)
+    if (
+        current_lat is None
+        or current_lon is None
+        or not isinstance(current_tz, str)
+        or not current_tz.strip()
+        or isinstance(current_lat, bool)
+        or isinstance(current_lon, bool)
+    ):
+        return None
+    try:
+        lat = float(current_lat)
+        lon = float(current_lon)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if (
+        not isfinite(lat)
+        or not isfinite(lon)
+        or not -90.0 <= lat <= 90.0
+        or not -180.0 <= lon <= 180.0
+    ):
+        return None
+    return {
+        "lat": lat,
+        "lon": lon,
+        "tz": current_tz.strip(),
+    }
 
 
 def _activation_entries(raw_layer: object) -> list[Mapping[str, Any]]:
@@ -1037,6 +1070,7 @@ class TodaySpherePageService:
             return [], True
 
         target_tz = profile.current_tz or profile.birth_tz or "UTC"
+        current_location = _current_location_payload(profile)
         try:
             client = get_solarsage_client()
             if resolution.mode == "exact":
@@ -1051,6 +1085,7 @@ class TodaySpherePageService:
                     target_tz=target_tz,
                     house_system="PLACIDUS",
                     techniques=list(PERIOD_TECHNIQUES),
+                    current_location=current_location,
                 )
                 candidates = self._extract_period_candidates(
                     _activation_entries(raw_layer),
@@ -1075,6 +1110,7 @@ class TodaySpherePageService:
                             target_tz=target_tz,
                             house_system="PLACIDUS",
                             techniques=list(_NON_EXACT_PERIOD_TECHNIQUES),
+                            current_location=current_location,
                         )
                         for control_time in control_times
                     )

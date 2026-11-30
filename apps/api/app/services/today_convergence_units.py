@@ -52,7 +52,7 @@ from app.services.today_convergence_canon import (
     is_rare_source,
     load_today_convergence_canon,
     map_factor_to_theme_keys,
-    source_max_orb,
+    pair_max_orb,
 )
 
 
@@ -103,6 +103,7 @@ class RawPhysicalFact:
     target_salience: float = 0.0
     aspect_type: str | None = None
     orb: float | None = None
+    day_min_orb: float | None = None
     event_class: str | None = None
     house: int | None = None
     exact_at: WindowValue | None = None
@@ -412,6 +413,7 @@ def _accepted_result(
     weight: float | None = None
     max_orb: float | None = None
     orb_ratio: float | None = None
+    effective_orb: float | None = None
     if normalized_aspect is not None:
         weight = aspect_weight(canon, normalized_aspect)
         if weight is None:
@@ -420,15 +422,20 @@ def _accepted_result(
             return _exclude(ExclusionReason.ASPECT_BELOW_THRESHOLD)
         if not _finite(raw.orb) or float(raw.orb) < 0:
             return _exclude(ExclusionReason.INVALID_ORB)
-        max_orb = source_max_orb(canon, source)
+        max_orb = pair_max_orb(canon, source, target)
         if max_orb is None:
             return _exclude(ExclusionReason.UNKNOWN_SOURCE_ORB)
-        orb_ratio = float(raw.orb) / max_orb
+        if raw.day_min_orb is not None and _finite(raw.day_min_orb) and float(raw.day_min_orb) >= 0:
+            effective_orb = min(float(raw.orb), float(raw.day_min_orb))
+        else:
+            effective_orb = float(raw.orb)
+        orb_ratio = effective_orb / max_orb
         if orb_ratio > canon.orb_ratio_max:
             return _exclude(ExclusionReason.ORB_RATIO_EXCEEDED)
     elif raw.orb is not None:
         if not _finite(raw.orb) or float(raw.orb) < 0:
             return _exclude(ExclusionReason.INVALID_ORB)
+        effective_orb = float(raw.orb)
 
     event_class = _event_class(raw.event_class)
     if event_class is not None and event_class_significance(canon, event_class) is None:
@@ -556,7 +563,7 @@ def _accepted_result(
         target_type=target_type,
         target_salience=float(raw.target_salience),
         aspect_type=normalized_aspect,
-        orb=float(raw.orb) if raw.orb is not None else None,
+        orb=effective_orb,
         max_orb=max_orb,
         orb_ratio=orb_ratio,
         exact_at=exact_at,

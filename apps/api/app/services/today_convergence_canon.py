@@ -32,6 +32,7 @@
 #   - resolve_product_sphere
 #   - aspect_weight
 #   - source_max_orb
+#   - pair_max_orb
 #   - event_class_significance
 #   - is_fast_source
 #   - is_rare_source
@@ -69,6 +70,23 @@ _THEME_FILENAME = "today_convergence_themes.v1.yml"
 _RARE_TRANSIT_SOURCES = frozenset({"JUPITER", "SATURN", "URANUS", "NEPTUNE", "PLUTO"})
 _SLOW_TRANSIT_POINTS = frozenset({"NORTH_NODE", "SOUTH_NODE", "LILITH", "SELENA"})
 _RARE_STATION_SOURCES = frozenset({"MARS", "JUPITER", "SATURN", "URANUS", "NEPTUNE", "PLUTO"})
+_EXCLUDED_ORB_SOURCES = frozenset({"SOLAR", "PROGRESSED"})
+_ORB_KEY_ALIASES: Mapping[str, str] = MappingProxyType({
+    "NORTHNODE": "NORTH_NODE",
+    "NORTH NODE": "NORTH_NODE",
+    "SOUTHNODE": "SOUTH_NODE",
+    "SOUTH NODE": "SOUTH_NODE",
+    "ASCENDANT": "ASC",
+    "MIDHEAVEN": "MC",
+    "DESC": "DSC",
+    "DESCENDANT": "DSC",
+    "IMUMCOELI": "IC",
+    "IMUM COELI": "IC",
+    "LILITHMEAN": "LILITH",
+    "MEANLILITH": "LILITH",
+    "SELENAWHITEMOON": "SELENA",
+    "WHITEMOONSELENA": "SELENA",
+})
 
 
 @dataclass(frozen=True)
@@ -1284,6 +1302,44 @@ def source_max_orb(canon: TodayConvergenceCanon, source_key: str | None) -> floa
     return value if value is not None and value > 0.0 and isfinite(value) else None
 
 
+def _orb_profile_key(value: str | None) -> str | None:
+    key = _normal_source(value)
+    if key is None:
+        return None
+    compact = key.replace("-", "").replace(" ", "")
+    return _ORB_KEY_ALIASES.get(key) or _ORB_KEY_ALIASES.get(compact) or key
+
+
+def pair_max_orb(
+    canon: TodayConvergenceCanon,
+    source_key: str | None,
+    target_key: str | None,
+) -> float | None:
+    # START_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-CANON.pair_max_orb
+    # purpose: Return the canonical pair max-orb matching sidecar min(source_orb, target_orb) parity.
+    # inputs: canon, source key, and optional target key with optional Transit_/Natal_ prefix.
+    # returns: explicit positive pair max-orb or None when source is excluded/unknown.
+    # side_effects: none.
+    # emitted_logs: none.
+    # error_behavior: excluded or unknown source returns None; unknown non-planetary target preserves source_orb.
+    # END_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-CANON.pair_max_orb
+    normalized_source = _orb_profile_key(source_key)
+    if normalized_source is None or normalized_source in _EXCLUDED_ORB_SOURCES:
+        return None
+    src_orb = source_max_orb(canon, normalized_source)
+    if src_orb is None:
+        return None
+    normalized_target = _orb_profile_key(target_key)
+    tgt_orb = (
+        source_max_orb(canon, normalized_target)
+        if normalized_target is not None and normalized_target not in _EXCLUDED_ORB_SOURCES
+        else None
+    )
+    if tgt_orb is not None:
+        return min(src_orb, tgt_orb)
+    return src_orb
+
+
 def event_class_significance(canon: TodayConvergenceCanon, event_class: str | None) -> bool | None:
     # START_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-CANON.event_class_significance
     # purpose: Resolve non-aspect event-class significance without auto-pass.
@@ -1393,6 +1449,7 @@ __all__ = [
     "map_factor_to_theme_keys",
     "aspect_weight",
     "source_max_orb",
+    "pair_max_orb",
     "event_class_significance",
     "is_fast_source",
     "is_rare_source",

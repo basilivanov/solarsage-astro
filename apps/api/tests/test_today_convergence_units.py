@@ -605,3 +605,90 @@ def test_v3_new_event_classes_and_eclipse_orb_pass_without_unknown_source_orb() 
     assert eclipse is not None and eclipse.max_orb == 2.0 and eclipse.rare_anchor_eligible is True
     assert station_slow is not None and station_slow.rare_anchor_eligible is True
     assert figure is not None and figure.rare_anchor_eligible is True and figure.hero_confirmation_eligible is True
+
+
+def test_unified_pair_max_orb_enforces_min_source_target_orb() -> None:
+    mars_jupiter_over = fact(source_key="Transit_MARS", target_key="Natal_JUPITER", orb=3.1)
+    assert_excluded(mars_jupiter_over, ExclusionReason.ORB_RATIO_EXCEEDED)
+
+    mars_jupiter_ok = build_canonical_unit(
+        fact(source_key="Transit_MARS", target_key="Natal_JUPITER", orb=3.0), CANON
+    ).unit
+    assert mars_jupiter_ok is not None
+    assert mars_jupiter_ok.max_orb == 6.0
+    assert mars_jupiter_ok.orb_ratio == pytest.approx(0.5)
+
+    neptune_jupiter = build_canonical_unit(
+        fact(source_key="Transit_NEPTUNE", target_key="Natal_JUPITER", orb=2.5), CANON
+    ).unit
+    assert neptune_jupiter is not None
+    assert neptune_jupiter.max_orb == 5.0
+    assert_excluded(
+        fact(source_key="Transit_JUPITER", target_key="Natal_NEPTUNE", orb=2.6),
+        ExclusionReason.ORB_RATIO_EXCEEDED,
+    )
+
+    moon_lilith_over = fact(source_key="Transit_MOON", target_key="Natal_LILITH", orb=1.6)
+    assert_excluded(moon_lilith_over, ExclusionReason.ORB_RATIO_EXCEEDED)
+    moon_lilith_ok = build_canonical_unit(
+        fact(source_key="Transit_MOON", target_key="Natal_LILITH", orb=1.5), CANON
+    ).unit
+    assert moon_lilith_ok is not None
+    assert moon_lilith_ok.max_orb == 3.0
+
+    sun_asc = build_canonical_unit(
+        fact(
+            technique="transit_to_angle",
+            source_key="Transit_SUN",
+            target_key="ASC",
+            target_type="angle",
+            orb=4.0,
+        ),
+        CANON,
+    ).unit
+    assert sun_asc is not None
+    assert sun_asc.max_orb == 8.0
+
+
+def test_day_min_orb_passes_evening_exact_peak_and_falls_back_safely() -> None:
+    evening_peak = build_canonical_unit(
+        fact(
+            source_key="Transit_MOON",
+            target_key="Natal_PLUTO",
+            aspect_type="SQUARE",
+            orb=3.7,
+            day_min_orb=0.0,
+        ),
+        CANON,
+    ).unit
+    assert evening_peak is not None
+    assert evening_peak.max_orb == 5.0
+    assert evening_peak.orb == 0.0
+    assert evening_peak.orb_ratio == 0.0
+
+    already_tighter = build_canonical_unit(
+        fact(
+            source_key="Transit_MOON",
+            target_key="Natal_PLUTO",
+            aspect_type="SQUARE",
+            orb=0.3,
+            day_min_orb=0.5,
+        ),
+        CANON,
+    ).unit
+    assert already_tighter is not None
+    assert already_tighter.orb == 0.3
+    assert already_tighter.orb_ratio == pytest.approx(0.06)
+
+    assert_excluded(
+        fact(source_key="Transit_MOON", target_key="Natal_PLUTO", aspect_type="SQUARE", orb=3.7, day_min_orb=None),
+        ExclusionReason.ORB_RATIO_EXCEEDED,
+    )
+    assert_excluded(
+        fact(source_key="Transit_MOON", target_key="Natal_PLUTO", aspect_type="SQUARE", orb=3.7, day_min_orb=-0.1),
+        ExclusionReason.ORB_RATIO_EXCEEDED,
+    )
+    assert_excluded(
+        fact(source_key="Transit_MOON", target_key="Natal_PLUTO", aspect_type="SQUARE", orb=3.7, day_min_orb=nan),
+        ExclusionReason.ORB_RATIO_EXCEEDED,
+    )

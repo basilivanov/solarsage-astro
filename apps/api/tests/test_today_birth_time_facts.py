@@ -635,3 +635,149 @@ def test_v3_target_salience_tiers_and_rich_debug_metadata_preservation() -> None
     assert pluto_10.target_retrograde is False
     assert pluto_10.chart_ruler == "VENUS"
     assert pluto_10.applying is True
+
+
+def test_natural_target_speed_variation_passes_and_uses_max_speed_in_margin() -> None:
+    resolved = resolution("bucket", "morning")
+    gap = resolved.canonical_gap_hours
+    assert gap is not None
+
+    mercury_rows = [
+        [
+            activation(
+                id=f"merc-{idx}",
+                source_planet="MARS",
+                target_key="MERCURY",
+                target_planet="MERCURY",
+                orb=1.0,
+                debug={"max_orb": 6.0, "target_speed_deg_per_hour": speed},
+            )
+        ]
+        for idx, speed in enumerate((0.0410, 0.0412, 0.0411))
+    ]
+    mercury_result = build_birth_time_facts(resolved, samples_for(resolved, mercury_rows))
+    assert len(mercury_result.facts) == 1
+    assert mercury_result.audit.excluded_by_reason == ()
+
+    moon_rows = [
+        [
+            activation(
+                id=f"moon-{idx}",
+                source_planet="SUN",
+                target_key="MOON",
+                target_planet="MOON",
+                orb=1.0,
+                debug={"max_orb": 8.0, "target_speed_deg_per_hour": speed},
+            )
+        ]
+        for idx, speed in enumerate((0.501, 0.512, 0.525))
+    ]
+    moon_result = build_birth_time_facts(resolved, samples_for(resolved, moon_rows))
+    assert len(moon_result.facts) == 1
+    assert moon_result.audit.excluded_by_reason == ()
+
+    max_orb = 5.0
+    orb = 1.0
+    max_allowed_speed = (CANON.orb_ratio_max * max_orb - orb) / gap
+    varying_ok = [
+        [
+            activation(
+                id=f"mok-{idx}",
+                orb=orb,
+                debug={"max_orb": max_orb, "target_speed_deg_per_hour": spd},
+            )
+        ]
+        for idx, spd in enumerate((max_allowed_speed - 0.02, max_allowed_speed - 0.01, max_allowed_speed))
+    ]
+    assert len(build_birth_time_facts(resolved, samples_for(resolved, varying_ok)).facts) == 1
+
+    varying_over = [
+        [
+            activation(
+                id=f"mover-{idx}",
+                orb=orb,
+                debug={"max_orb": max_orb, "target_speed_deg_per_hour": spd},
+            )
+        ]
+        for idx, spd in enumerate((max_allowed_speed - 0.02, max_allowed_speed, max_allowed_speed + 1e-9))
+    ]
+    assert reason_counts(build_birth_time_facts(resolved, samples_for(resolved, varying_over))) == {
+        "orb_margin_exceeded": 1
+    }
+
+
+def test_day_min_orb_passes_evening_peak_conservatively_across_control_grid() -> None:
+    resolved = resolution("bucket", "morning")
+    rows = [
+        [
+            activation(
+                id=f"peak-{idx}",
+                source_planet="MOON",
+                target_key="PLUTO",
+                target_planet="PLUTO",
+                aspect="square",
+                kind="square",
+                orb=3.7,
+                debug={
+                    "max_orb": 5.0,
+                    "target_speed_deg_per_hour": 0.001 + idx * 0.0002,
+                    "day_min_orb": day_min,
+                },
+            )
+        ]
+        for idx, day_min in enumerate((0.0, 0.2, 0.1))
+    ]
+    result = build_birth_time_facts(resolved, samples_for(resolved, rows))
+    assert len(result.facts) == 1
+    assert result.facts[0].day_min_orb == pytest.approx(0.2)
+    unit = build_canonical_unit(result.facts[0], CANON).unit
+    assert unit is not None
+    assert unit.max_orb == 5.0
+    assert unit.orb == pytest.approx(0.2)
+    assert unit.orb_ratio == pytest.approx(0.04)
+
+    partial_missing = [
+        [
+            activation(
+                id=f"ppeak-{idx}",
+                source_planet="MOON",
+                target_key="PLUTO",
+                target_planet="PLUTO",
+                aspect="square",
+                kind="square",
+                orb=3.7,
+                debug=(
+                    {"max_orb": 5.0, "target_speed_deg_per_hour": 0.001, "day_min_orb": 0.0}
+                    if idx < 2
+                    else {"max_orb": 5.0, "target_speed_deg_per_hour": 0.001}
+                ),
+            )
+        ]
+        for idx in range(3)
+    ]
+    assert reason_counts(build_birth_time_facts(resolved, samples_for(resolved, partial_missing))) == {
+        "orb_margin_exceeded": 1
+    }
+
+    exact_res = resolution("exact", None)
+    exact_rows = [
+        [
+            activation(
+                id="exact-peak",
+                source_planet="MOON",
+                target_key="PLUTO",
+                target_planet="PLUTO",
+                aspect="square",
+                kind="square",
+                orb=3.7,
+                debug={"max_orb": 5.0, "target_speed_deg_per_hour": 0.001, "day_min_orb": 0.0},
+            )
+        ]
+    ]
+    exact_result = build_birth_time_facts(exact_res, samples_for(exact_res, exact_rows))
+    assert len(exact_result.facts) == 1
+    assert exact_result.facts[0].day_min_orb == 0.0
+    exact_unit = build_canonical_unit(exact_result.facts[0], CANON).unit
+    assert exact_unit is not None
+    assert exact_unit.orb == 0.0
+    assert exact_unit.orb_ratio == 0.0

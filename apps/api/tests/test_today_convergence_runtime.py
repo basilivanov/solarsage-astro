@@ -46,7 +46,7 @@ import httpx
 import pytest
 
 import app.clients.solarsage_client as client_module
-from app.clients.solarsage_client import ActivationGridSample, SolarSageClientError
+from app.clients.solarsage_client import ActivationGridSample, SolarSageClient, SolarSageClientError
 from app.core.versions import ACTIVATION_LAYER_VERSION, CALCULATION_VERSION
 from app.schemas.activation import ActivationLayer
 from app.services import today_convergence_runtime as runtime_module
@@ -532,3 +532,114 @@ async def test_figure_completion_fails_open_without_breaking_today(error: BaseEx
     assert isinstance(result, TodayConvergenceCalculationBuilt)
     assert result.state == "quiet_day"
     assert result.pipeline.ledger.units == ()
+
+
+@pytest.mark.asyncio
+async def test_figure_completion_passes_real_sidecar_v3_ruled_houses_payloads(monkeypatch) -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    planet_names = (
+        "Sun", "Moon", "Mercury", "Venus", "Mars",
+        "Jupiter", "Saturn", "Uranus", "Neptune", "Pluto",
+    )
+    signs = (
+        "Aries", "Taurus", "Gemini", "Cancer", "Leo", "Virgo",
+        "Libra", "Scorpio", "Sagittarius", "Capricorn", "Aquarius", "Pisces",
+    )
+    natal_overrides = {
+        "Sun": (0.0, "Aries", 1, [5]),
+        "Jupiter": (120.2, "Leo", 5, [9, 12]),
+    }
+    natal_payload = {
+        "house_system": "PLACIDUS",
+        "chart_ruler": "Mars",
+        "planets": [
+            {
+                "name": name,
+                "longitude": natal_overrides.get(name, ((idx * 17 + 15) % 360,))[0],
+                "latitude": 0.0,
+                "speed": 0.5,
+                "sign": natal_overrides[name][1] if name in natal_overrides else signs[idx],
+                "retrograde": False,
+                "house": natal_overrides[name][2] if name in natal_overrides else ((idx + 2) % 12) + 1,
+                "ruled_houses": natal_overrides[name][3] if name in natal_overrides else [],
+            }
+            for idx, name in enumerate(planet_names)
+        ],
+        "houses": [
+            {
+                "number": house_num,
+                "cusp": float((house_num - 1) * 30),
+                "sign": signs[house_num - 1],
+                "ruler": "Mars",
+                "modern_ruler": "Pluto",
+            }
+            for house_num in range(1, 13)
+        ],
+        "special_points": [
+            {"name": "ASC", "longitude": 0.0, "sign": "Aries", "house": 1, "speed": None, "retrograde": None},
+            {"name": "NorthNode", "longitude": 45.0, "sign": "Taurus", "house": 2, "speed": -0.05, "retrograde": True},
+        ],
+    }
+    transits_overrides = {
+        "Mars": (240.0, "Sagittarius"),
+    }
+    transits_payload = {
+        "target_jd": 2461252.875,
+        "planets": [
+            {
+                "name": name,
+                "longitude": transits_overrides[name][0] if name in transits_overrides else float((idx * 23 + 35) % 360),
+                "latitude": 0.1,
+                "speed": 0.6,
+                "sign": transits_overrides[name][1] if name in transits_overrides else signs[(idx + 3) % 12],
+                "retrograde": False,
+                "house": None,
+                "ruled_houses": [],
+            }
+            for idx, name in enumerate(planet_names)
+        ],
+        "special_points": [
+            {"name": "Lilith", "longitude": 200.0, "sign": "Libra", "house": None, "speed": 0.11, "retrograde": False},
+        ],
+    }
+
+    async def fake_post(url: str, *, json: dict):
+        resp = MagicMock()
+        resp.raise_for_status = MagicMock()
+        if url == "/v1/natal":
+            resp.json.return_value = natal_payload
+        elif url == "/v1/transits":
+            resp.json.return_value = transits_payload
+        elif url == "/v1/activation-layer-grid":
+            resp.json.return_value = {
+                "meta": {
+                    "calculation_version": CALCULATION_VERSION,
+                    "activation_layer_version": ACTIVATION_LAYER_VERSION,
+                    "sample_count": 1,
+                    "ephemeris_artifact_id": EPHEMERIS_ARTIFACT_ID,
+                },
+                "samples": [
+                    {
+                        "birth_time": "14:30",
+                        "activation_layer": empty_layer("Europe/Moscow").model_dump(mode="json"),
+                    }
+                ],
+            }
+        else:
+            raise AssertionError(f"Unexpected sidecar path: {url}")
+        return resp
+
+    real_client = SolarSageClient()
+    monkeypatch.setattr(real_client.client, "post", AsyncMock(side_effect=fake_post))
+    try:
+        result = await calculate_today_convergence(profile(), TARGET_DATE, client=real_client)
+    finally:
+        await real_client.close()
+
+    assert isinstance(result, TodayConvergenceCalculationBuilt)
+    figure_units = [u for u in result.pipeline.ledger.units if u.event_class == "figure_completion"]
+    assert figure_units
+    mars_trine = next(u for u in figure_units if u.source_key == "MARS" and u.target_key == "SUN")
+    assert mars_trine.figure_name == "Большой трин"
+    assert mars_trine.temporal_role == "anchor_today"

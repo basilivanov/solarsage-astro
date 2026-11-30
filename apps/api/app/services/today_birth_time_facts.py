@@ -493,6 +493,24 @@ def _margin_values(observation: _Observation, canon: Any) -> tuple[float | None,
     return float(max_orb), float(speed)
 
 
+def _day_min_orb_value(observation: _Observation) -> float | None:
+    value = observation.activation.debug.get("day_min_orb")
+    if not _finite(value) or float(value) < 0:
+        return None
+    return float(value)
+
+
+def _grid_day_min_orb(observations: Sequence[_Observation], *, exact: bool) -> float | None:
+    if not observations:
+        return None
+    if exact:
+        return _day_min_orb_value(observations[0])
+    values = [_day_min_orb_value(item) for item in observations]
+    if any(value is None for value in values):
+        return None
+    return max(value for value in values if value is not None)
+
+
 def _margin_is_stable(observations: Sequence[_Observation], canon: Any) -> str | None:
     if not observations[0].aspect:
         return None
@@ -502,10 +520,9 @@ def _margin_is_stable(observations: Sequence[_Observation], canon: Any) -> str |
         if max_orb is None or speed is None:
             return "orb_metadata_missing"
         metadata.append((max_orb, speed))
-    if any(item != metadata[0] for item in metadata[1:]):
-        tolerance = 1e-9
-        if any(abs(item[0] - metadata[0][0]) > tolerance or abs(item[1] - metadata[0][1]) > tolerance for item in metadata[1:]):
-            return "orb_metadata_changed"
+    tolerance = 1e-9
+    if any(abs(item[0] - metadata[0][0]) > tolerance for item in metadata[1:]):
+        return "orb_metadata_changed"
     return None
 
 
@@ -519,6 +536,7 @@ def _representative_fact(
     representative = observations[0]
     activation = representative.activation
     orb = max((float(item.activation.orb) for item in observations if item.activation.orb is not None), default=None)
+    day_min_orb = _grid_day_min_orb(observations, exact=resolution.mode == "exact")
     strength = max(float(item.activation.strength) for item in observations)
     provenance_ids = tuple(sorted({item.activation.id.strip() for item in observations}))
     # S15/F2: a house is published only when every merged control-grid
@@ -631,6 +649,7 @@ def _representative_fact(
         target_salience=salience,
         aspect_type=representative.aspect,
         orb=orb,
+        day_min_orb=day_min_orb,
         event_class=representative.event_class,
         house=house,
         exact_at=exact_at,
@@ -733,14 +752,20 @@ def build_birth_time_facts(
             _excluded(reason_counts, metadata_reason)
             continue
         if resolution.mode != "exact" and matched[0].aspect:
-            max_orb, _ = _margin_values(matched[0], canon)
+            margin_pairs = [_margin_values(item, canon) for item in matched]
+            max_orb = margin_pairs[0][0]
             assert max_orb is not None
+            max_speed = max(speed for _, speed in margin_pairs if speed is not None)
+            conservative_day_min = _grid_day_min_orb(matched, exact=False)
             gap_hours = float(resolution.canonical_gap_hours or 0)
             for item in matched:
                 orb = float(item.activation.orb)
-                _, speed = _margin_values(item, canon)
-                assert speed is not None
-                if orb / max_orb + speed * gap_hours / max_orb > canon.orb_ratio_max:
+                effective_orb = (
+                    min(orb, conservative_day_min)
+                    if conservative_day_min is not None
+                    else orb
+                )
+                if effective_orb / max_orb + max_speed * gap_hours / max_orb > canon.orb_ratio_max:
                     metadata_reason = "orb_margin_exceeded"
                     break
             if metadata_reason is not None:

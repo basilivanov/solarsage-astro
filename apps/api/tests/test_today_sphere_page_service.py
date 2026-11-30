@@ -290,6 +290,70 @@ async def test_period_layer_non_exact_returns_empty_when_sect_is_ambiguous() -> 
     assert unavailable is False
     assert len(client.calls) == 7
     assert all(c["techniques"] == ["firdar_major", "firdar_minor"] for c in client.calls)
+
+
+@pytest.mark.asyncio
+async def test_period_layer_forwards_current_location_for_solar_return_when_complete() -> None:
+    class FakeClient:
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
+
+        async def get_activation_layer(self, **kwargs):
+            self.calls.append(dict(kwargs))
+            return {
+                "activations": [
+                    {
+                        "technique": "firdar_major",
+                        "target_type": "planet",
+                        "target_key": "SUN",
+                        "active_from": "2024-05-01",
+                        "active_until": "2031-05-01",
+                        "debug": {"is_day_birth": True},
+                    }
+                ]
+            }
+
+    exact_profile = _profile(mode="exact")
+    exact_profile.current_lat = 40.7128
+    exact_profile.current_lon = -74.0060
+    exact_profile.current_tz = "America/New_York"
+    exact_client = FakeClient()
+    with patch("app.services.today_sphere_page_service.get_solarsage_client", return_value=exact_client):
+        await TodaySpherePageService(object())._build_period_layer(exact_profile, date(2026, 7, 31), "work")
+    assert exact_client.calls[0]["target_tz"] == "America/New_York"
+    assert exact_client.calls[0]["current_location"] == {
+        "lat": 40.7128,
+        "lon": -74.0060,
+        "tz": "America/New_York",
+    }
+
+    bucket_profile = _profile(mode="bucket", bucket="morning")
+    bucket_profile.current_lat = 40.7128
+    bucket_profile.current_lon = -74.0060
+    bucket_profile.current_tz = "America/New_York"
+    bucket_client = FakeClient()
+    with patch("app.services.today_sphere_page_service.get_solarsage_client", return_value=bucket_client):
+        await TodaySpherePageService(object())._build_period_layer(bucket_profile, date(2026, 7, 31), "work")
+    assert len(bucket_client.calls) == 3
+    assert all(
+        call["current_location"] == {"lat": 40.7128, "lon": -74.0060, "tz": "America/New_York"}
+        for call in bucket_client.calls
+    )
+
+    partial_profile = _profile(mode="exact")
+    partial_profile.current_lat = 40.7128
+    partial_profile.current_lon = None
+    partial_profile.current_tz = "America/New_York"
+    partial_client = FakeClient()
+    with patch("app.services.today_sphere_page_service.get_solarsage_client", return_value=partial_client):
+        await TodaySpherePageService(object())._build_period_layer(partial_profile, date(2026, 7, 31), "work")
+    assert partial_client.calls[0]["current_location"] is None
+
+    absent_profile = _profile(mode="exact")
+    absent_client = FakeClient()
+    with patch("app.services.today_sphere_page_service.get_solarsage_client", return_value=absent_client):
+        await TodaySpherePageService(object())._build_period_layer(absent_profile, date(2026, 7, 31), "work")
+    assert absent_client.calls[0]["current_location"] is None
 # END_BLOCK: PERIOD_GATES
 
 

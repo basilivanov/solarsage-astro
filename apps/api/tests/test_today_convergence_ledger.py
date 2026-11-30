@@ -173,11 +173,12 @@ def test_background_and_time_sensitive_units_remain_audit_only() -> None:
     background = fact(target_key="Natal_MOON", temporal_role="background")
     time_sensitive = fact(
         target_key="Natal_VENUS",
+        orb=3.0,
         birth_time_mode="bucket",
         birth_time_robustness="time_sensitive",
         temporal_role="supporting",
     )
-    supporting = fact(target_key="Natal_MARS", temporal_role="supporting")
+    supporting = fact(target_key="Natal_MARS", orb=3.0, temporal_role="supporting")
     trigger_keys = [unit_for(row).semantic_key for row in (background, time_sensitive, supporting)]
 
     ledger = build_canonical_ledger(
@@ -200,7 +201,7 @@ def test_background_and_time_sensitive_units_remain_audit_only() -> None:
 
 # START_BLOCK: DELTA_TRIGGERS
 def test_delta_matches_exact_semantic_key_and_planet_name_does_not() -> None:
-    supporting = fact(target_key="Natal_MARS", temporal_role="supporting")
+    supporting = fact(target_key="Natal_MARS", orb=3.0, temporal_role="supporting")
     semantic_key = unit_for(supporting).semantic_key
 
     upgraded = build_canonical_ledger(

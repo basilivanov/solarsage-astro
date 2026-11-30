@@ -532,6 +532,7 @@ class SolarSageTransitPlanet(CamelModel):
     retrograde: bool | None = None
     speed: float | None = None
     latitude: float | None = None
+    ruled_houses: list[int] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _validate_retrograde(self) -> "SolarSageTransitPlanet":

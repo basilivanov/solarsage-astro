@@ -43,6 +43,7 @@ from app.services.today_convergence_canon import (
     is_rare_source,
     load_today_convergence_canon,
     map_factor_to_theme_keys,
+    pair_max_orb,
     resolve_product_sphere,
     source_max_orb,
 )
@@ -423,3 +424,22 @@ def test_fictional_points_canonical_orbs_loaded() -> None:
         assert source_max_orb(canon, point) == 3.0
         assert source_max_orb(canon, f"Transit_{point}") == 3.0
     assert source_max_orb(canon, "CERES") is None
+
+
+def test_pair_max_orb_matches_sidecar_and_fails_closed() -> None:
+    canon = load_today_convergence_canon()
+
+    assert pair_max_orb(canon, "Mars", "Jupiter") == 6.0
+    assert pair_max_orb(canon, "Transit_NEPTUNE", "Natal_JUPITER") == 5.0
+    assert pair_max_orb(canon, "Transit_JUPITER", "Natal_NEPTUNE") == 5.0
+    assert pair_max_orb(canon, "Sun", "Pluto") == 5.0
+    assert pair_max_orb(canon, "Moon", "Pluto") == 5.0
+    assert pair_max_orb(canon, "Moon", "Lilith") == 3.0
+    assert pair_max_orb(canon, "Moon", "NorthNode") == 3.0
+    assert pair_max_orb(canon, "Transit_NorthNode", "Natal_MOON") == 3.0
+    assert pair_max_orb(canon, "Sun", "ASC") == 8.0
+    assert pair_max_orb(canon, "Jupiter", "SPHERE_A") == 7.0
+    assert pair_max_orb(canon, "Transit_CERES", "Natal_SATURN") is None
+    assert pair_max_orb(canon, "Transit_SOLAR", "Natal_SUN") is None
+    assert pair_max_orb(canon, "PROGRESSED", "MOON") is None
+    assert pair_max_orb(canon, None, "SUN") is None
