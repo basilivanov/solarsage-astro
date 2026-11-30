@@ -40,7 +40,9 @@
 #   - Locked requests never calculate or publish a snapshot.
 #   - A matching current profile hash never calls the deterministic runtime.
 #   - Preview requests never acquire or launch a narrative lease.
-#   - A past local date without a matching snapshot never calculates or publishes.
+#   - A past local date without a matching snapshot never calculates or publishes;
+#     a past snapshot differing only by additive canon_hash is preserved and safely
+#     projected, degrading to state=unavailable on TodayConvergenceProjectionError.
 #   - A typed snapshot-document contract failure degrades to state=unavailable
 #     and never publishes a partial document.
 #   - Background narrative work always completes ready or unavailable.
@@ -103,6 +105,7 @@ from app.services.today_convergence_canon import (
     load_today_convergence_canon,
 )
 from app.services.today_convergence_projection import (
+    TodayConvergenceProjectionError,
     project_empty_payload,
     project_snapshot_payload,
 )
@@ -416,7 +419,7 @@ async def _serve_day(
     #   and day.viewed logging.
     # emitted_logs: day.viewed, day.snapshot_*, day.narrative_*, day.narrative_generation_*, system.error.
     # error_behavior: invalid boundary inputs raise the existing HTTPException contracts; a past local date with
-    #   no matching snapshot returns HTTP 200 unavailable without calculation or publication.
+    #   no compatible snapshot returns HTTP 200 unavailable without calculation or publication.
     # END_FUNCTION_CONTRACT: F-M-API-DAY._serve_day
     # START_BLOCK: DAY_ORCHESTRATION
     target_date, timezone_name = _resolve_target_date(user, date_str)
@@ -440,17 +443,13 @@ async def _serve_day(
     formula_version = load_today_convergence_canon().formula_version
     snapshot_service = TodaySnapshotService(db)
     snapshot = await snapshot_service.load_current(user.id, target_date)
-    # A stored snapshot is servable only under the identity it was computed
-    # with: profile, canon bytes, and formula version. A canon/formula upgrade
-    # (e.g. spheres rework) makes pre-upgrade snapshots stale — recompute and
-    # supersede instead of projecting legacy payload keys into a 500.
-    snapshot_needs_publication = (
+    snapshot_needs_recalc = (
         snapshot is None
         or snapshot.profile_hash != profile_hash
         or snapshot.canon_hash != canon_hash
         or snapshot.formula_version != formula_version
     )
-    if snapshot_needs_publication:
+    if snapshot_needs_recalc:
         try:
             local_today = resolve_user_local_date(user, datetime.now(UTC))
         except UserLocalDateError as exc:
@@ -458,27 +457,16 @@ async def _serve_day(
                 status_code=422,
                 detail={"code": "INVALID_USER_TIMEZONE", "reason": exc.code},
             ) from None
-        if target_date < local_today:
-            payload = project_empty_payload(
-                target_date=target_date,
-                timezone_name=timezone_name,
-                birth_time=birth_time,
-                access_state=access_state,
-                unavailable=True,
-            )
-            _viewed_payload(payload, request)
-            return payload, None
-        try:
-            calculation = await calculate_today_convergence(user.profile, target_date)
-        except Exception as exc:
-            _log_day_event(
-                "system.error",
-                block="DAY_ORCHESTRATION",
-                correlation_id=_request_correlation_id(request),
-                error={"type": type(exc).__name__},
-            )
-            calculation = None
-        if not isinstance(calculation, TodayConvergenceCalculationBuilt):
+        # For past dates (< local_today):
+        # - Missing snapshot, profile_hash mismatch, or formula_version mismatch -> unavailable (never recalculate).
+        # - canon_hash-only mismatch (e.g. additive canon rules) -> preserve and project historical snapshot
+        #   safely below, degrading to unavailable only if projection fails.
+        past_date = target_date < local_today
+        if past_date and (
+            snapshot is None
+            or snapshot.profile_hash != profile_hash
+            or snapshot.formula_version != formula_version
+        ):
             payload = project_empty_payload(
                 target_date=target_date,
                 timezone_name=timezone_name,
@@ -489,51 +477,96 @@ async def _serve_day(
             _viewed_payload(payload, request)
             return payload, None
 
-        try:
-            document = build_today_convergence_snapshot_document(user.profile, calculation)
-        except TodayConvergenceSnapshotError as exc:
-            # A deterministic document that fails its own contract must degrade
-            # to the existing 200 unavailable envelope instead of escaping as a
-            # raw 500. The stable reason stays in structured logs, not the wire.
-            _log_day_event(
-                "system.error",
-                block="DAY_ORCHESTRATION",
-                correlation_id=_request_correlation_id(request),
-                error={"type": type(exc).__name__, "reason": str(exc)},
-            )
-            payload = project_empty_payload(
-                target_date=target_date,
-                timezone_name=timezone_name,
-                birth_time=birth_time,
-                access_state=access_state,
-                unavailable=True,
-            )
+        if not past_date:
+            try:
+                calculation = await calculate_today_convergence(user.profile, target_date)
+            except Exception as exc:
+                _log_day_event(
+                    "system.error",
+                    block="DAY_ORCHESTRATION",
+                    correlation_id=_request_correlation_id(request),
+                    error={"type": type(exc).__name__},
+                )
+                calculation = None
+            if not isinstance(calculation, TodayConvergenceCalculationBuilt):
+                payload = project_empty_payload(
+                    target_date=target_date,
+                    timezone_name=timezone_name,
+                    birth_time=birth_time,
+                    access_state=access_state,
+                    unavailable=True,
+                )
+                _viewed_payload(payload, request)
+                return payload, None
+
+            try:
+                document = build_today_convergence_snapshot_document(user.profile, calculation)
+            except TodayConvergenceSnapshotError as exc:
+                # A deterministic document that fails its own contract must degrade
+                # to the existing 200 unavailable envelope instead of escaping as a
+                # raw 500. The stable reason stays in structured logs, not the wire.
+                _log_day_event(
+                    "system.error",
+                    block="DAY_ORCHESTRATION",
+                    correlation_id=_request_correlation_id(request),
+                    error={"type": type(exc).__name__, "reason": str(exc)},
+                )
+                payload = project_empty_payload(
+                    target_date=target_date,
+                    timezone_name=timezone_name,
+                    birth_time=birth_time,
+                    access_state=access_state,
+                    unavailable=True,
+                )
+                _viewed_payload(payload, request)
+                return payload, None
+            if snapshot is None:
+                publication = await snapshot_service.publish_or_load(user.id, document)
+            else:
+                publication = await snapshot_service.publish_superseding(
+                    user.id,
+                    document,
+                    snapshot.id,
+                )
+            snapshot = publication.snapshot
+
+    try:
+        if access_state.state == "preview":
+            payload = project_snapshot_payload(snapshot, None, access_state)
             _viewed_payload(payload, request)
             return payload, None
-        if snapshot is None:
-            publication = await snapshot_service.publish_or_load(user.id, document)
-        else:
-            publication = await snapshot_service.publish_superseding(
-                user.id,
-                document,
-                snapshot.id,
-            )
-        snapshot = publication.snapshot
 
-    if access_state.state == "preview":
-        payload = project_snapshot_payload(snapshot, None, access_state)
+        # Validate deterministic snapshot compatibility BEFORE acquiring or launching a
+        # narrative lease so legacy incompatible snapshots never trigger LLM work.
+        if snapshot.canon_hash != canon_hash:
+            project_snapshot_payload(snapshot, None, access_state)
+
+        payload, retry_at = await _project_full_day(
+            db,
+            snapshot,
+            access_state,
+            background_tasks,
+            _request_correlation_id(request),
+            retry_requested=retry_requested,
+            person=_narrative_person(user, target_date),
+        )
+    except TodayConvergenceProjectionError as exc:
+        _log_day_event(
+            "system.error",
+            block="DAY_ORCHESTRATION",
+            correlation_id=_request_correlation_id(request),
+            error={"type": type(exc).__name__, "reason": str(exc)},
+        )
+        payload = project_empty_payload(
+            target_date=target_date,
+            timezone_name=timezone_name,
+            birth_time=birth_time,
+            access_state=access_state,
+            unavailable=True,
+        )
         _viewed_payload(payload, request)
         return payload, None
 
-    payload, retry_at = await _project_full_day(
-        db,
-        snapshot,
-        access_state,
-        background_tasks,
-        _request_correlation_id(request),
-        retry_requested=retry_requested,
-        person=_narrative_person(user, target_date),
-    )
     _viewed_payload(payload, request)
     return payload, retry_at
     # END_BLOCK: DAY_ORCHESTRATION

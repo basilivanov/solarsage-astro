@@ -269,22 +269,25 @@ class ScoringService:
         sphere_list = _SPHERES.get("spheres", {})
         scores: dict[str, float] = {}
 
-        # Build sign and retrograde context from planet_in_sign signals so _condition_factor is live.
+        # Build sign and retrograde context from planet_in_sign / planet_in_house signals so _condition_factor is live.
         sign_by_planet: dict[str, str] = {}
         retrograde_by_planet: dict[str, bool] = {}
         for s in signals:
-            if s.type == "planet_in_sign" and s.planet and s.sign:
-                exact_key = s.planet.upper()
+            if not s.planet:
+                continue
+            exact_key = s.planet.upper()
+            if s.type == "planet_in_sign" and s.sign:
                 sign_by_planet[exact_key] = s.sign
-                retro_val = bool(getattr(s, "retrograde", False))
-                if retro_val:
-                    retrograde_by_planet[exact_key] = True
                 if not exact_key.startswith("TRANSIT_"):
                     base_key = _base_planet_name(s.planet)
                     if base_key:
                         sign_by_planet[base_key] = s.sign
-                        if retro_val:
-                            retrograde_by_planet[base_key] = True
+            if s.type in ("planet_in_sign", "planet_in_house") and getattr(s, "retrograde", False):
+                retrograde_by_planet[exact_key] = True
+                if not exact_key.startswith("TRANSIT_"):
+                    base_key = _base_planet_name(s.planet)
+                    if base_key:
+                        retrograde_by_planet[base_key] = True
 
         def _planet_condition(
             raw_planet: str | None,

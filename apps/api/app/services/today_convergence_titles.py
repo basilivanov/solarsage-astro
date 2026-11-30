@@ -53,8 +53,19 @@ _SLOW_TECHNIQUES = frozenset({
 })
 
 
+_POINT_ALIASES: dict[str, str] = {
+    "NORTHNODE": "NORTH_NODE",
+    "NORTH NODE": "NORTH_NODE",
+    "SOUTHNODE": "SOUTH_NODE",
+    "SOUTH NODE": "SOUTH_NODE",
+}
+
+
 def _normalized_key(value: object) -> str:
-    return strip_prefix(str(value).strip()).upper() if value is not None else ""
+    if value is None:
+        return ""
+    clean = strip_prefix(str(value).strip()).upper()
+    return _POINT_ALIASES.get(clean, clean)
 
 
 # START_BLOCK: DRIVER_ELIGIBILITY

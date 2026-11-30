@@ -130,6 +130,7 @@ class NormalizationService:
                     planet=s_data.get("planet"),
                     house=s_data.get("house"),
                     sign=s_data.get("sign"),
+                    retrograde=bool(s_data.get("retrograde", False)),
                     target_planet=s_data.get("target_planet"),
                     aspect_type=s_data.get("aspect_type"),
                     orb=s_data.get("orb"),
@@ -160,6 +161,7 @@ class NormalizationService:
                     planet=f"Transit_{tp['name']}",
                     house=house_num,
                     sign=tp.get("sign"),
+                    retrograde=bool(tp.get("retrograde", False)),
                     strength=1.0,
                 ))
 
@@ -224,6 +226,7 @@ class NormalizationService:
                 type="planet_in_house",
                 planet=planet["name"],
                 house=house_num,
+                retrograde=bool(planet.get("retrograde", False)),
                 strength=1.0,  # W-4.2: real strength from scoring
             ))
 
@@ -238,6 +241,7 @@ class NormalizationService:
                 type="planet_in_sign",
                 planet=planet["name"],
                 sign=planet["sign"],
+                retrograde=bool(planet.get("retrograde", False)),
                 strength=1.0,  # W-4.2: real strength from scoring
             ))
 

@@ -101,3 +101,34 @@ def test_real_angle_aspect_units_get_localized_public_titles(
     )
 
     assert title == expected
+
+
+@pytest.mark.parametrize(
+    ("source_key", "target_key", "aspect_type", "expected"),
+    [
+        ("LILITH", "VENUS", "conjunction", "Лилит сошлась с твоим Венерой"),
+        ("Transit_Lilith", "Natal_Mercury", "square", "Лилит в напряжении с твоим Меркурием"),
+        ("SELENA", "MOON", "trine", "Селена в гармонии с твоим Луной"),
+        ("Transit_NorthNode", "Natal_Mars", "sextile", "Северный узел в гармонии с твоим Марсом"),
+        ("NORTH_NODE", "SUN", "opposition", "Северный узел напротив твоего Солнца"),
+        ("Transit_SouthNode", "Natal_Venus", "conjunction", "Южный узел сошлась с твоим Венерой"),
+    ],
+)
+def test_fictional_points_and_nodes_produce_russian_titles(
+    source_key: str,
+    target_key: str,
+    aspect_type: str,
+    expected: str,
+) -> None:
+    title = build_today_convergence_event_title(
+        {
+            "source_key": source_key,
+            "target_key": target_key,
+            "target_type": "natal_planet",
+            "aspect_type": aspect_type,
+        }
+    )
+
+    assert title == expected
+    assert "Transit_" not in title
+    assert "Natal_" not in title

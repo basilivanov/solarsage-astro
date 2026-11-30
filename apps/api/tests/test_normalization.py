@@ -174,3 +174,38 @@ def test_calculate_aspect_wraparound_across_zero_and_out_of_range():
     assert opp is not None
     assert opp[0] == "opposition"
     assert opp[1] == pytest.approx(0.0)
+
+
+def test_retrograde_flag_propagates_through_natal_and_day_normalization(sample_natal):
+    """Retrograde flags propagate from natal/transit dicts into AstroSignal."""
+    natal_with_retro = {
+        "planets": [
+            {"name": "Mercury", "longitude": 69.5, "sign": "Gemini", "retrograde": True},
+            {"name": "Moon", "longitude": 120.0, "sign": "Leo", "retrograde": False},
+        ],
+        "houses": sample_natal["houses"],
+    }
+    transits_with_retro = {
+        "planets": [
+            {"name": "Venus", "longitude": 100.0, "sign": "Cancer", "retrograde": True},
+        ],
+    }
+    service = NormalizationService()
+    natal_signals = service.normalize_natal_only(natal_with_retro)
+    merc_house = next(s for s in natal_signals if s.type == "planet_in_house" and s.planet == "Mercury")
+    merc_sign = next(s for s in natal_signals if s.type == "planet_in_sign" and s.planet == "Mercury")
+    moon_sign = next(s for s in natal_signals if s.type == "planet_in_sign" and s.planet == "Moon")
+    assert merc_house.retrograde is True
+    assert merc_sign.retrograde is True
+    assert moon_sign.retrograde is False
+
+    context = {
+        "planets": natal_with_retro["planets"],
+        "houses": natal_with_retro["houses"],
+        "natal_signals": [s.model_dump() for s in natal_signals],
+    }
+    day_signals = service.normalize_day(context, transits_with_retro)
+    merc_rebuilt = next(s for s in day_signals if s.type == "planet_in_sign" and s.planet == "Mercury")
+    transit_venus = next(s for s in day_signals if s.type == "planet_in_house" and s.planet == "Transit_Venus")
+    assert merc_rebuilt.retrograde is True
+    assert transit_venus.retrograde is True

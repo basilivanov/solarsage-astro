@@ -67,6 +67,7 @@ class AstroSignal(BaseModel):
     planet: str
     house: int | None = None
     sign: str | None = None
+    retrograde: bool = False
     aspect_type: AspectType | None = None
     target_planet: str | None = None
     orb: float | None = None
@@ -112,6 +113,7 @@ def normalize_top_signals(top_signals: list) -> list[AstroSignal]:
                     strength=strength,
                     house=int(s["house"]) if s.get("house") is not None else None,
                     sign=s.get("sign"),
+                    retrograde=bool(s.get("retrograde", False)),
                     technique=s.get("technique"),
                     technique_family=s.get("technique_family") or s.get("techniqueFamily"),
                     delta_kind=s.get("delta_kind") or s.get("deltaKind"),

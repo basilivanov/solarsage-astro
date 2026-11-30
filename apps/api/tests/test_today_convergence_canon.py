@@ -249,9 +249,22 @@ def test_theme_registry_matches_horizon_reference_without_runtime_import() -> No
     reference = yaml.safe_load((CANON_DIR / "horizon_selection.v1.yml").read_text(encoding="utf-8"))
 
     assert registry["technical_sphere_themes"] == reference["technical_sphere_themes"]
-    assert registry["target_planet_themes"] == reference["target_planet_themes"]
     assert {key: list(value) for key, value in canon.technical_sphere_themes.items()} == reference["technical_sphere_themes"]
-    assert {key: list(value) for key, value in canon.target_planet_themes.items()} == reference["target_planet_themes"]
+    for key, value in reference["target_planet_themes"].items():
+        assert registry["target_planet_themes"][key] == value
+        assert list(canon.target_planet_themes[key]) == value
+    today_only_targets = set(registry["target_planet_themes"]) - set(reference["target_planet_themes"])
+    assert today_only_targets == {"LILITH", "SELENA"}
+    assert registry["target_planet_themes"]["LILITH"] == [
+        "inner_clarity_recovery",
+        "relationships_values_closeness",
+    ]
+    assert registry["target_planet_themes"]["SELENA"] == [
+        "direction_growth_meaning",
+        "inner_clarity_recovery",
+    ]
+    for key in today_only_targets:
+        assert list(canon.target_planet_themes[key]) == registry["target_planet_themes"][key]
 
 
 @pytest.mark.parametrize(
@@ -354,6 +367,7 @@ def test_resolver_and_threshold_helpers_are_canon_driven_and_fail_closed() -> No
         source_key="Transit_Uranus",
     )
     assert event_class_significance(canon, "timelord_period_change") is True
+    assert event_class_significance(canon, "figure_completion") is True
     assert event_class_significance(canon, "house_ingress") is False
     assert event_class_significance(canon, "unknown_class") is None
     assert source_max_orb(canon, "CERES") is None

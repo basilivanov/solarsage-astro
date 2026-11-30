@@ -96,3 +96,9 @@ target_planet_themes:
     - direction_growth_meaning
   SOUTH_NODE:
     - inner_clarity_recovery
+  LILITH:
+    - inner_clarity_recovery
+    - relationships_values_closeness
+  SELENA:
+    - direction_growth_meaning
+    - inner_clarity_recovery

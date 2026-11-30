@@ -398,3 +398,42 @@ def test_fast_slow_and_sun_mars_eligibility_nesting() -> None:
     for unit in (moon, jupiter, mars, sun):
         assert (not unit.rare_anchor_eligible) or unit.evidence_eligible
         assert (not unit.evidence_eligible) or unit.impulse_eligible
+
+
+@pytest.mark.parametrize(
+    ("raw_source", "expected_key", "expected_themes"),
+    [
+        ("NorthNode", "NORTH_NODE", ("structure_boundaries_control", "direction_growth_meaning")),
+        ("Transit_NorthNode", "NORTH_NODE", ("structure_boundaries_control", "direction_growth_meaning")),
+        ("North Node", "NORTH_NODE", ("structure_boundaries_control", "direction_growth_meaning")),
+        ("NORTH_NODE", "NORTH_NODE", ("structure_boundaries_control", "direction_growth_meaning")),
+        ("SouthNode", "SOUTH_NODE", ("structure_boundaries_control", "inner_clarity_recovery")),
+        ("Transit_SouthNode", "SOUTH_NODE", ("structure_boundaries_control", "inner_clarity_recovery")),
+        ("Lilith", "LILITH", ("structure_boundaries_control", "relationships_values_closeness", "inner_clarity_recovery")),
+        ("Selena", "SELENA", ("structure_boundaries_control", "inner_clarity_recovery", "direction_growth_meaning")),
+    ],
+)
+def test_node_aliases_and_fictional_points_resolve_canonical_orb_and_themes(
+    raw_source: str,
+    expected_key: str,
+    expected_themes: tuple[str, ...],
+) -> None:
+    result = build_canonical_unit(
+        fact(source_key=raw_source, target_key="Natal_SATURN", orb=1.0, technical_spheres=()),
+        CANON,
+    )
+    assert result.accepted is True
+    assert result.unit is not None
+    assert result.unit.source_key == expected_key
+    assert result.unit.max_orb == 3.0
+    assert result.unit.theme_keys == expected_themes
+
+
+def test_node_alias_variants_preserve_canonical_event_id() -> None:
+    a = build_canonical_unit(fact(source_key="NorthNode", target_key="SouthNode", orb=1.0), CANON).unit
+    b = build_canonical_unit(fact(source_key="Transit_NORTH_NODE", target_key="Natal_SOUTH_NODE", orb=1.0), CANON).unit
+    c = build_canonical_unit(fact(source_key="North Node", target_key="South Node", orb=1.0), CANON).unit
+    assert a is not None and b is not None and c is not None
+    assert a.canonical_event_id == b.canonical_event_id == c.canonical_event_id
+    assert a.source_key == "NORTH_NODE"
+    assert a.target_key == "SOUTH_NODE"

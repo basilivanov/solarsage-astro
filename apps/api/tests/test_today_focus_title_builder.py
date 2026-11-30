@@ -238,3 +238,57 @@ def test_minor_aspect_labels_never_leak_machine_keys():
     assert human == "Венера в гармонии с твоим Плутоном"
     assert tech == "Венера полусекстиль Плутон"
     assert "semi" not in tech.lower()
+
+
+@pytest.mark.parametrize(
+    ("source_key", "target_key", "aspect_type", "expected_human", "expected_tech"),
+    [
+        (
+            "Transit_Lilith",
+            "Natal_Venus",
+            "conjunction",
+            "Лилит сошлась с твоим Венерой",
+            "Лилит соединение Венера",
+        ),
+        (
+            "Selena",
+            "Moon",
+            "trine",
+            "Селена в гармонии с твоим Луной",
+            "Селена тригон Луна",
+        ),
+        (
+            "Transit_NorthNode",
+            "Natal_Mars",
+            "sextile",
+            "Северный узел в гармонии с твоим Марсом",
+            "Северный узел секстиль Марс",
+        ),
+        (
+            "Venus",
+            "SouthNode",
+            "conjunction",
+            "Венера сошлась с твоим Южным узлом",
+            "Венера соединение Южный узел",
+        ),
+    ],
+)
+def test_fictional_points_and_node_aliases_get_clean_russian_titles(
+    source_key: str,
+    target_key: str,
+    aspect_type: str,
+    expected_human: str,
+    expected_tech: str,
+) -> None:
+    human, tech = build_event_title(
+        {
+            "factor_id": f"sig:aspect:{source_key}:{aspect_type.upper()}:{target_key}",
+            "source_key": source_key,
+            "target_key": target_key,
+            "target_type": "natal_planet",
+            "aspect_type": aspect_type,
+        }
+    )
+    assert human == expected_human
+    assert tech == expected_tech
+    assert check_public_title_eligibility(human) is None

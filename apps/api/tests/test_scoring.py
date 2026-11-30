@@ -285,3 +285,46 @@ def test_sphere_scores_benefic_softening_checks_source_and_target():
     ]
     # 0.85 * 1.0 * 1.0 + 0.20 (ease_delta) = 1.05
     assert service._calculate_sphere_scores(tr_malefic)["work_status_achievement"] == pytest.approx(1.05)
+
+
+def test_retrograde_penalty_is_live_via_normalization_and_scoring():
+    """Real retrograde flags from NormalizationService activate _condition_factor penalty in ScoringService."""
+    from app.services.normalization_service import NormalizationService
+
+    # Rotate cusps so House 3 spans [0, 30) (Aries, neutral sign for Mercury).
+    houses = [{"number": i, "cusp": float(((i - 3) % 12) * 30)} for i in range(1, 13)]
+    natal_direct = {
+        "planets": [{"name": "Mercury", "longitude": 15.0, "sign": "Aries", "retrograde": False}],
+        "houses": houses,
+    }
+    natal_retro = {
+        "planets": [{"name": "Mercury", "longitude": 15.0, "sign": "Aries", "retrograde": True}],
+        "houses": houses,
+    }
+    # Natal Sun at 15 deg (Taurus, neutral sign) has 0 planet weight in thinking_speech_learning (+0.1 fallback house weight);
+    # Transit Mercury at 15 deg (Aries, House 3) hits House 3 (1.0) and conjunction Sun (1.0).
+    natal_for_transit = {
+        "planets": [{"name": "Sun", "longitude": 15.0, "sign": "Taurus", "retrograde": False}],
+        "houses": houses,
+        "natal_signals": [],
+    }
+    transits_direct = {"planets": [{"name": "Mercury", "longitude": 15.0, "sign": "Aries", "retrograde": False}]}
+    transits_retro = {"planets": [{"name": "Mercury", "longitude": 15.0, "sign": "Aries", "retrograde": True}]}
+
+    norm = NormalizationService()
+    scorer = ScoringService()
+
+    # 1. Natal retrograde reduces score via planet_in_sign + planet_in_house
+    s_direct = scorer._calculate_sphere_scores(norm.normalize_natal_only(natal_direct))["thinking_speech_learning"]
+    s_retro = scorer._calculate_sphere_scores(norm.normalize_natal_only(natal_retro))["thinking_speech_learning"]
+    assert s_direct == pytest.approx(1.0)
+    assert s_retro == pytest.approx(0.9)
+
+    # 2. Transit retrograde in normalize_day reduces score via transit planet_in_house & transit aspect
+    day_direct = norm.normalize_day(natal_for_transit, transits_direct)
+    day_retro = norm.normalize_day(natal_for_transit, transits_retro)
+    score_day_direct = scorer._calculate_sphere_scores(day_direct)["thinking_speech_learning"]
+    score_day_retro = scorer._calculate_sphere_scores(day_retro)["thinking_speech_learning"]
+    assert score_day_direct == pytest.approx(2.1)
+    assert score_day_retro == pytest.approx(1.9)
+    assert score_day_retro < score_day_direct

@@ -572,17 +572,83 @@ async def test_past_date_with_stale_canon_snapshot_is_unavailable_not_500(
     async_client, db_session, make_initdata, monkeypatch
 ) -> None:
     # Regression (2026-08-08): pre-rework snapshots (legacy sphere keys like
-    # "money") were served to the fail-closed projector because staleness only
-    # compared profile_hash -> TodayConvergenceProjectionError -> HTTP 500.
+    # "money") must fail closed safely in projection -> HTTP 200 unavailable
+    # (no 500, no recalculation, no narrative lease).
     await _login_onboarded_user(async_client, db_session, make_initdata, user_id=60113)
     stale = _snapshot(uuid4())
-    stale.canon_hash = "0" * 64  # pre-upgrade canon bytes
+    stale.canon_hash = "0" * 64  # pre-rework canon bytes
+    stale.deterministic_result_json["selected"]["convergences"][0]["sphere"] = "money"
+    stale.deterministic_result_json["selected"]["selected_spheres"] = ["money"]
     _install_access(monkeypatch, "full")
     _install_profile_hash(monkeypatch)
     _install_local_today(monkeypatch, TARGET_DATE + timedelta(days=1))
     _install_current_snapshot(monkeypatch, stale)
     calculate = AsyncMock(side_effect=AssertionError("past stale snapshot recalculated"))
     supersede = AsyncMock(side_effect=AssertionError("past stale snapshot superseded"))
+    lease_acquire = AsyncMock(side_effect=AssertionError("incompatible stale snapshot leased narrative"))
+    monkeypatch.setattr("app.api.day.calculate_today_convergence", calculate)
+    monkeypatch.setattr("app.api.day.TodaySnapshotService.publish_superseding", supersede)
+    monkeypatch.setattr("app.api.day.TodayNarrativeLeaseService.acquire", lease_acquire)
+
+    response = await async_client.get(f"/api/day/{TARGET_DATE.isoformat()}")
+    payload = response.json()
+
+    assert response.status_code == 200, response.text
+    assert payload["state"] == "unavailable"
+    assert payload["contentState"] == "unavailable"
+    calculate.assert_not_awaited()
+    supersede.assert_not_awaited()
+    lease_acquire.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("access_mode", ["full", "preview"])
+async def test_past_date_with_additive_canon_update_preserves_compatible_snapshot(
+    async_client, db_session, make_initdata, monkeypatch, access_mode: str
+) -> None:
+    user = await _login_onboarded_user(async_client, db_session, make_initdata, user_id=60115 if access_mode == "full" else 60116)
+    historical = _snapshot(user.id)
+    historical.canon_hash = "0" * 64  # additive canon change after this snapshot was published
+    _install_access(monkeypatch, access_mode)
+    _install_profile_hash(monkeypatch)
+    _install_local_today(monkeypatch, TARGET_DATE + timedelta(days=1))
+    _install_current_snapshot(monkeypatch, historical)
+    lease = _install_lease(monkeypatch, historical, initial_status="ready")
+    calculate = AsyncMock(side_effect=AssertionError("past compatible snapshot recalculated"))
+    supersede = AsyncMock(side_effect=AssertionError("past compatible snapshot superseded"))
+    monkeypatch.setattr("app.api.day.calculate_today_convergence", calculate)
+    monkeypatch.setattr("app.api.day.TodaySnapshotService.publish_superseding", supersede)
+
+    response = await async_client.get(f"/api/day/{TARGET_DATE.isoformat()}")
+    payload = response.json()
+
+    assert response.status_code == 200, response.text
+    assert payload["state"] == "convergence_today"
+    assert payload["snapshotId"] == str(historical.id)
+    if access_mode == "full":
+        assert payload["contentState"] == "ready"
+        assert payload["convergences"][0]["sphere"] == "work"
+        lease["acquire_mock"].assert_not_awaited()
+    else:
+        assert payload["contentState"] == "not_needed"
+        assert payload["previewTeaser"]["spheres"] == ["work"]
+    calculate.assert_not_awaited()
+    supersede.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_past_date_with_stale_formula_version_is_unavailable(
+    async_client, db_session, make_initdata, monkeypatch
+) -> None:
+    await _login_onboarded_user(async_client, db_session, make_initdata, user_id=60117)
+    stale = _snapshot(uuid4())
+    stale.formula_version = "today-convergence-1"
+    _install_access(monkeypatch, "full")
+    _install_profile_hash(monkeypatch)
+    _install_local_today(monkeypatch, TARGET_DATE + timedelta(days=1))
+    _install_current_snapshot(monkeypatch, stale)
+    calculate = AsyncMock(side_effect=AssertionError("past stale formula snapshot recalculated"))
+    supersede = AsyncMock(side_effect=AssertionError("past stale formula snapshot superseded"))
     monkeypatch.setattr("app.api.day.calculate_today_convergence", calculate)
     monkeypatch.setattr("app.api.day.TodaySnapshotService.publish_superseding", supersede)
 

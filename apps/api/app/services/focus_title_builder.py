@@ -43,6 +43,10 @@ PLANET_NOMINATIVE_RU: dict[str, str] = {
     "URANUS": "Уран",
     "NEPTUNE": "Нептун",
     "PLUTO": "Плутон",
+    "LILITH": "Лилит",
+    "SELENA": "Селена",
+    "NORTH_NODE": "Северный узел",
+    "SOUTH_NODE": "Южный узел",
 }
 
 PLANET_INSTRUMENTAL_RU: dict[str, str] = {
@@ -56,6 +60,10 @@ PLANET_INSTRUMENTAL_RU: dict[str, str] = {
     "URANUS": "Ураном",
     "NEPTUNE": "Нептуном",
     "PLUTO": "Плутоном",
+    "LILITH": "Лилит",
+    "SELENA": "Селеной",
+    "NORTH_NODE": "Северным узлом",
+    "SOUTH_NODE": "Южным узлом",
 }
 
 PLANET_GENITIVE_RU: dict[str, str] = {
@@ -69,7 +77,23 @@ PLANET_GENITIVE_RU: dict[str, str] = {
     "URANUS": "Урана",
     "NEPTUNE": "Нептуна",
     "PLUTO": "Плутона",
+    "LILITH": "Лилит",
+    "SELENA": "Селены",
+    "NORTH_NODE": "Северного узла",
+    "SOUTH_NODE": "Южного узла",
 }
+
+_POINT_ALIASES: dict[str, str] = {
+    "NORTHNODE": "NORTH_NODE",
+    "NORTH NODE": "NORTH_NODE",
+    "SOUTHNODE": "SOUTH_NODE",
+    "SOUTH NODE": "SOUTH_NODE",
+}
+
+
+def _normalize_point_key(raw: object) -> str:
+    clean = strip_prefix(str(raw or "").strip()).upper()
+    return _POINT_ALIASES.get(clean, clean)
 
 ASPECT_LABELS_RU: dict[str, str] = {
     "conjunction": "соединение",
@@ -152,8 +176,8 @@ def build_event_title(factor: Any) -> tuple[str, str | None]:
     tech_family = str(_get_field(factor, "technique_family") or "").lower()
     technique = str(_get_field(factor, "technique") or "").lower()
 
-    src_clean = strip_prefix(str(src_raw)).upper()
-    tgt_clean = strip_prefix(str(tgt_raw)).upper()
+    src_clean = _normalize_point_key(src_raw)
+    tgt_clean = _normalize_point_key(tgt_raw)
 
     src_nom = PLANET_NOMINATIVE_RU.get(src_clean, src_clean or "Планета")
     tgt_nom = PLANET_NOMINATIVE_RU.get(tgt_clean, tgt_clean)

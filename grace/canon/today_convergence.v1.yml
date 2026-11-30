@@ -21,6 +21,7 @@ significance:
     lunar_return: {significant: true}       # значим, но НЕ rare (см. ниже)
     monthly_profection: {significant: true} # значим, но НЕ rare
     house_ingress: {significant: false}     # отсекается (ablation F6)
+    figure_completion: {significant: true}
 
 # ── Слой 3: трёхуровневая eligibility ────────────────────────────────────
 eligibility:

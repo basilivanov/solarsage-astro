@@ -177,6 +177,14 @@ def _text(value: Any) -> str | None:
     return normalized or None
 
 
+_SOURCE_ALIASES: dict[str, str] = {
+    "NORTHNODE": "NORTH_NODE",
+    "NORTH NODE": "NORTH_NODE",
+    "SOUTHNODE": "SOUTH_NODE",
+    "SOUTH NODE": "SOUTH_NODE",
+}
+
+
 def _source(value: str | None) -> str | None:
     normalized = _text(value)
     if normalized is None:
@@ -185,6 +193,7 @@ def _source(value: str | None) -> str | None:
     for prefix in ("TRANSIT_", "NATAL_"):
         if key.startswith(prefix):
             key = key[len(prefix):]
+    key = _SOURCE_ALIASES.get(key, key)
     return key or None
 
 
