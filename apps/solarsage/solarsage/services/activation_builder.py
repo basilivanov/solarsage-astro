@@ -1,7 +1,7 @@
 # ############################################################################
 # AI_HEADER: MODULE_SIDECAR_ACTIVATION_BUILDER — sidecar activation layer builder.
 # ROLE: High-precision transit (aspects + stations), profection, firdar, return,
-#       and eclipse activation extraction (al-2.0 / ss-calc-2.0.0).
+#       and eclipse activation extraction (al-2.0 / ss-calc-2.1.0).
 #       Supports transit_to_natal, transit_to_angle, planetary_station,
 #       annual_profection, firdar_major, firdar_minor, solar_return, and
 #       eclipse_window.
@@ -1711,14 +1711,30 @@ def _append_return_activations(
     birth_month = int(birth_parts[1])
     birth_day = int(birth_parts[2])
 
-    candidate_jd = find_solar_return_jd(
-        natal_sun_longitude=natal_sun_lon_tmp,
-        birth_month=birth_month,
-        birth_day=birth_day,
-        target_year=target_year,
-    )
-    candidate_local_date = _jd_to_local_date(candidate_jd, target_tz)
-    sr_year = target_year - 1 if candidate_local_date > target_local_date else target_year
+    jd_by_year = {
+        year: find_solar_return_jd(
+            natal_sun_longitude=natal_sun_lon_tmp,
+            birth_month=birth_month,
+            birth_day=birth_day,
+            target_year=year,
+        )
+        for year in (target_year - 1, target_year, target_year + 1)
+    }
+    eligible_years = [
+        year for year, jd in jd_by_year.items() if _jd_to_local_date(jd, target_tz) <= target_local_date
+    ]
+    if not eligible_years:
+        fallback_year = target_year - 2
+        jd_by_year[fallback_year] = find_solar_return_jd(
+            natal_sun_longitude=natal_sun_lon_tmp,
+            birth_month=birth_month,
+            birth_day=birth_day,
+            target_year=fallback_year,
+        )
+        eligible_years = [
+            year for year, jd in jd_by_year.items() if _jd_to_local_date(jd, target_tz) <= target_local_date
+        ]
+    sr_year = max(eligible_years) if eligible_years else target_year - 1
 
     sr = calculate_solar_return(
         birth_date=birth_date,
@@ -1733,12 +1749,14 @@ def _append_return_activations(
         return_tz=ret_tz,
         natal_sun_longitude=natal_sun_lon_tmp,
     )
-    next_sr_jd = find_solar_return_jd(
-        natal_sun_longitude=natal_sun_lon_tmp,
-        birth_month=birth_month,
-        birth_day=birth_day,
-        target_year=sr_year + 1,
-    )
+    next_sr_jd = jd_by_year.get(sr_year + 1)
+    if next_sr_jd is None:
+        next_sr_jd = find_solar_return_jd(
+            natal_sun_longitude=natal_sun_lon_tmp,
+            birth_month=birth_month,
+            birth_day=birth_day,
+            target_year=sr_year + 1,
+        )
 
     active_from_iso = julian_day_to_utc_iso(sr.return_jd)
     exact_at_iso = active_from_iso

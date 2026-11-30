@@ -34,7 +34,7 @@ from __future__ import annotations
 # START_BLOCK: WIRE_VERSION_CONSTANTS
 ACTIVATION_SCHEMA_VERSION = "activation-layer.v2"
 ACTIVATION_LAYER_VERSION = "al-2.0"
-CALCULATION_VERSION = "ss-calc-2.0.0"
+CALCULATION_VERSION = "ss-calc-2.1.0"
 
 __all__ = [
     "ACTIVATION_SCHEMA_VERSION",

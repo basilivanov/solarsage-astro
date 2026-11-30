@@ -80,7 +80,7 @@
       "t2n__MOON__OPPOSITION__PLUTO"
     ]
   },
-  "calculation_version": "ss-calc-2.0.0",
+  "calculation_version": "ss-calc-2.1.0",
   "house_system": "WHOLE_SIGN",
   "schema_version": "activation-layer.v2",
   "target_date": "2026-07-08",

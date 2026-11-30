@@ -342,10 +342,14 @@ def test_solar_return_builder_rejects_false_current_next_window(monkeypatch):
     target_jd = calculate_julian_day("2026-11-01", "12:00", "Europe/Moscow")
 
     def fake_find_solar_return_jd(*, natal_sun_longitude, birth_month, birth_day, target_year):
+        if target_year == 2025:
+            return target_jd - 366.0
         if target_year == 2026:
             return target_jd - 1.0
         if target_year == 2027:
             return target_jd
+        if target_year == 2028:
+            return target_jd + 365.0
         raise AssertionError(f"unexpected target_year {target_year}")
 
     monkeypatch.setattr(ab, "find_solar_return_jd", fake_find_solar_return_jd)
@@ -545,6 +549,8 @@ def test_solar_return_afternoon_1314_birthday_selects_new_year(monkeypatch):
     seen_years: list[int] = []
 
     def fake_find_sr_jd(*, natal_sun_longitude, birth_month, birth_day, target_year):
+        if target_year == 2025:
+            return calculate_julian_day("2025-05-15", "07:25", "Europe/Moscow")
         if target_year == 2026:
             return sr_1314_jd
         if target_year == 2027:
@@ -604,3 +610,149 @@ def test_solar_return_asc_and_mc_same_natal_house_preserve_distinct_angles():
     assert asc_act["kind"] == mc_act["kind"] == "return_angle_in_natal_house"
     assert asc_act["angle"] == "ASC"
     assert mc_act["angle"] == "MC"
+
+
+def _post_single_solar_return(*, birth: dict, target_date: str, target_time: str = "12:00", target_tz: str = "Europe/Moscow") -> dict:
+    resp = client.post(
+        "/v1/activation-layer",
+        json={
+            "birth": birth,
+            "target": {"date": target_date, "time": target_time, "tz": target_tz},
+            "house_system": "PLACIDUS",
+            "techniques": ["solar_return"],
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    acts = [a for a in resp.json()["activation_layer"]["activations"] if a["technique"] == "solar_return"]
+    assert len(acts) >= 3
+    return acts[0]
+
+
+def test_solar_return_jan1_birth_dec31_boundary_across_dates():
+    """P1: Jan 1 birth whose next SR lands on Dec 31 evening must select sr_year=2027 on 2026-12-31."""
+    from datetime import date
+    from solarsage.services.activation_builder import _utc_iso_to_local_date
+    from solarsage.utils.ephemeris import calculate_julian_day
+
+    jan1_birth = {
+        "date": "1990-01-01",
+        "time": "00:00",
+        "lat": 55.7558,
+        "lon": 37.6173,
+        "tz": "Europe/Moscow",
+    }
+
+    dec30 = _post_single_solar_return(birth=jan1_birth, target_date="2026-12-30")
+    dec31 = _post_single_solar_return(birth=jan1_birth, target_date="2026-12-31")
+    jan01 = _post_single_solar_return(birth=jan1_birth, target_date="2027-01-01")
+
+    # 2026-12-30 -> sr_year=2026 (2025-12-31T14:46Z .. 2026-12-31T20:37Z)
+    assert dec30["active_from"].startswith("2025-12-31T14:46:")
+    assert dec30["exact_at"] == dec30["active_from"]
+    assert dec30["debug"]["next_return_utc_iso"].startswith("2026-12-31T20:37:")
+    assert _utc_iso_to_local_date(dec30["active_from"], "Europe/Moscow") == date(2025, 12, 31)
+    assert _utc_iso_to_local_date(dec30["debug"]["next_return_utc_iso"], "Europe/Moscow") == date(2026, 12, 31)
+    assert dec30["debug"]["return_jd"] < dec30["debug"]["next_return_jd"]
+
+    # 2026-12-31 -> sr_year=2027 (SR at 2026-12-31 23:37 MSK; next SR 2028-01-01 05:21 MSK)
+    assert dec31["active_from"].startswith("2026-12-31T20:37:")
+    assert dec31["exact_at"] == dec31["active_from"]
+    assert dec31["debug"]["next_return_utc_iso"].startswith("2028-01-01T02:21:")
+    assert _utc_iso_to_local_date(dec31["active_from"], "Europe/Moscow") == date(2026, 12, 31)
+    assert _utc_iso_to_local_date(dec31["debug"]["next_return_utc_iso"], "Europe/Moscow") == date(2028, 1, 1)
+    assert dec31["debug"]["return_jd"] < dec31["debug"]["next_return_jd"]
+    assert _parse_utc_z(dec31["active_until"]) == _parse_utc_z(dec31["debug"]["next_return_utc_iso"]) - timedelta(seconds=1)
+    assert dec30["debug"]["next_return_utc_iso"] == dec31["active_from"]
+
+    # 2027-01-01 -> still sr_year=2027
+    assert jan01["active_from"] == dec31["active_from"]
+    assert jan01["debug"]["next_return_utc_iso"] == dec31["debug"]["next_return_utc_iso"]
+    jan01_jd = calculate_julian_day("2027-01-01", "12:00", "Europe/Moscow")
+    assert jan01["debug"]["return_jd"] <= jan01_jd < jan01["debug"]["next_return_jd"]
+
+
+def test_solar_return_dec31_birth_inverse_year_boundary():
+    """P1 inverse boundary: Dec 31 late-evening births across Dec 31 / Jan 1 / Jan 2."""
+    from datetime import date
+    from solarsage.services.activation_builder import _utc_iso_to_local_date
+
+    # Case A: 1990-12-31 23:55 Europe/Moscow (SRs land on Dec 31 MSK each year)
+    dec31_1990_birth = {
+        "date": "1990-12-31",
+        "time": "23:55",
+        "lat": 55.7558,
+        "lon": 37.6173,
+        "tz": "Europe/Moscow",
+    }
+    dec30 = _post_single_solar_return(birth=dec31_1990_birth, target_date="2026-12-30")
+    dec31 = _post_single_solar_return(birth=dec31_1990_birth, target_date="2026-12-31")
+    jan01 = _post_single_solar_return(birth=dec31_1990_birth, target_date="2027-01-01")
+    jan02 = _post_single_solar_return(birth=dec31_1990_birth, target_date="2027-01-02")
+
+    assert dec30["active_from"].startswith("2025-12-31T08:49:")
+    assert dec30["debug"]["next_return_utc_iso"].startswith("2026-12-31T14:40:")
+    assert _utc_iso_to_local_date(dec30["active_from"], "Europe/Moscow") == date(2025, 12, 31)
+
+    assert dec31["active_from"].startswith("2026-12-31T14:40:")
+    assert dec31["debug"]["next_return_utc_iso"].startswith("2027-12-31T20:24:")
+    assert _utc_iso_to_local_date(dec31["active_from"], "Europe/Moscow") == date(2026, 12, 31)
+    assert _utc_iso_to_local_date(dec31["debug"]["next_return_utc_iso"], "Europe/Moscow") == date(2027, 12, 31)
+    assert dec30["debug"]["next_return_utc_iso"] == dec31["active_from"]
+
+    assert jan01["active_from"] == dec31["active_from"]
+    assert jan01["debug"]["next_return_utc_iso"] == dec31["debug"]["next_return_utc_iso"]
+    assert jan02["active_from"] == dec31["active_from"]
+    assert jan02["debug"]["next_return_utc_iso"] == dec31["debug"]["next_return_utc_iso"]
+
+    # Case B: 1992-12-31 23:55 Europe/Moscow (Dec 31 birth whose SR spills onto Jan 1 MSK)
+    dec31_1992_birth = {
+        "date": "1992-12-31",
+        "time": "23:55",
+        "lat": 55.7558,
+        "lon": 37.6173,
+        "tz": "Europe/Moscow",
+    }
+    spill_dec31 = _post_single_solar_return(birth=dec31_1992_birth, target_date="2026-12-31")
+    spill_jan01 = _post_single_solar_return(birth=dec31_1992_birth, target_date="2027-01-01")
+    spill_jan02 = _post_single_solar_return(birth=dec31_1992_birth, target_date="2027-01-02")
+
+    assert spill_dec31["active_from"].startswith("2025-12-31T21:19:")
+    assert _utc_iso_to_local_date(spill_dec31["active_from"], "Europe/Moscow") == date(2026, 1, 1)
+    assert spill_dec31["debug"]["next_return_utc_iso"].startswith("2027-01-01T03:10:")
+    assert _utc_iso_to_local_date(spill_dec31["debug"]["next_return_utc_iso"], "Europe/Moscow") == date(2027, 1, 1)
+
+    assert spill_jan01["active_from"] == spill_dec31["debug"]["next_return_utc_iso"]
+    assert _utc_iso_to_local_date(spill_jan01["active_from"], "Europe/Moscow") == date(2027, 1, 1)
+    assert _utc_iso_to_local_date(spill_jan01["debug"]["next_return_utc_iso"], "Europe/Moscow") == date(2028, 1, 1)
+    assert spill_jan02["active_from"] == spill_jan01["active_from"]
+    assert spill_jan02["debug"]["next_return_utc_iso"] == spill_jan01["debug"]["next_return_utc_iso"]
+
+
+def test_solar_return_extreme_timezone_year_minus_two_boundary():
+    """Extreme TZ shift (UTC-12 birth -> UTC+14 target) where target_year - 1 SR falls on Jan 2."""
+    from datetime import date
+    from solarsage.services.activation_builder import _utc_iso_to_local_date
+
+    extreme_birth = {
+        "date": "1990-12-31",
+        "time": "23:55",
+        "lat": 1.8721,
+        "lon": -157.4278,
+        "tz": "Etc/GMT+12",
+    }
+    jan01 = _post_single_solar_return(
+        birth=extreme_birth,
+        target_date="2028-01-01",
+        target_tz="Pacific/Kiritimati",
+    )
+    jan02 = _post_single_solar_return(
+        birth=extreme_birth,
+        target_date="2028-01-02",
+        target_tz="Pacific/Kiritimati",
+    )
+
+    assert _utc_iso_to_local_date(jan01["active_from"], "Pacific/Kiritimati") == date(2027, 1, 1)
+    assert _utc_iso_to_local_date(jan01["debug"]["next_return_utc_iso"], "Pacific/Kiritimati") == date(2028, 1, 2)
+    assert jan01["debug"]["next_return_utc_iso"] == jan02["active_from"]
+    assert _utc_iso_to_local_date(jan02["active_from"], "Pacific/Kiritimati") == date(2028, 1, 2)
+    assert _utc_iso_to_local_date(jan02["debug"]["next_return_utc_iso"], "Pacific/Kiritimati") == date(2029, 1, 1)
