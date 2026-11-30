@@ -46,6 +46,7 @@ import pytest
 from sqlalchemy import create_engine, event, inspect
 from sqlalchemy.orm import Session
 
+from app.core.versions import CALCULATION_VERSION
 from app.db.models import EveningCheckin, TodaySnapshot, TodaySnapshotNarrative, User
 
 
@@ -264,7 +265,7 @@ def test_valid_rows_duplicates_invalid_values_and_lineage_actions(tmp_path: Path
         """,
         (
             snapshot_id, user_id, "2026-07-31", "UTC", "p" * 64, "i" * 64, "c" * 64,
-            "today-convergence-3", "ss-calc-2.0.0", "ephemeris-1", "exact",
+            "today-convergence-3", CALCULATION_VERSION, "ephemeris-1", "exact",
             json.dumps({"mode": "exact"}), json.dumps({"state": "quiet_day"}), json.dumps(["input"]),
         ),
     )
@@ -289,7 +290,7 @@ def test_valid_rows_duplicates_invalid_values_and_lineage_actions(tmp_path: Path
             """,
             (
                 uuid.uuid4().hex, user_id, "2026-07-31", "UTC", "p" * 64, "i" * 64, "c" * 64,
-                "today-convergence-3", "ss-calc-2.0.0", "ephemeris-1", "exact", "{}", "{}", "[]",
+                "today-convergence-3", CALCULATION_VERSION, "ephemeris-1", "exact", "{}", "{}", "[]",
             ),
         )
     connection.rollback()

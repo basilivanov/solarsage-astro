@@ -1836,4 +1836,54 @@ async def test_load_cached_natal_prompt_summary_loads_and_fails_open() -> None:
     assert summary_without_houses["sunHouse"] is None
     assert summary_without_houses["ascSign"] is None
     assert summary_without_houses["chartRuler"] is None
+
+
+@pytest.mark.parametrize("mode", ["exact", "bucket"])
+def test_v7_figure_completion_date_only_projects_without_noon_in_exact_and_bucket_modes(
+    mode: str,
+) -> None:
+    fig_id = "evt_v1_yod_main"
+    fig_factor = _factor(
+        fig_id,
+        event_class="figure_completion",
+        polarity="mixed",
+        house=10,
+        exact_at="2026-07-31",
+        active_from="2026-07-31",
+        active_until="2026-07-31",
+    )
+    fig_factor.update(
+        {
+            "source_key": "MOON",
+            "target_key": "SUN",
+            "target_type": "natal_planet",
+            "phase": "exact",
+            "figure_name": "Перст судьбы",
+            "technical_spheres": ["work_status_achievement"],
+        }
+    )
+    snapshot = _snapshot(
+        state="quiet_day",
+        convergences=[],
+        main_event=_single(fig_id, sphere="work", facet="daily_work", polarity="mixed"),
+        impulses=[],
+        factors=[fig_factor],
+        mode=mode,
+    )
+
+    prompt = build_today_narrative_prompt(snapshot, prompt_version="today-narrative-v7")
+    payload = _extract_v7_prompt_input(prompt)
+
+    main_ev = payload["mainEvent"]  # type: ignore[index]
+    assert main_ev["figureName"] == "Перст судьбы"
+    assert main_ev["eventTime"] == {
+        "mode": "date",
+        "peak": None,
+        "start": None,
+        "end": None,
+        "peakAt": None,
+        "startAt": None,
+        "endAt": None,
+        "partOfDay": None,
+    }
 # END_BLOCK: V7_RICH_CONTEXT

@@ -600,6 +600,17 @@ def _event_time(unit: Mapping[str, Any], birth_mode: object, timezone: ZoneInfo)
             exact_peak = exact_at
         elif isinstance(active_from, datetime) and isinstance(active_until, datetime):
             exact_peak = _midpoint(active_from, active_until)
+        elif type(exact_at) is date or type(active_from) is date or type(active_until) is date:
+            return {
+                "mode": "date",
+                "peak": None,
+                "start": None,
+                "end": None,
+                "peak_at": None,
+                "start_at": None,
+                "end_at": None,
+                "part_of_day": None,
+            }
         else:
             _fail("event_time_exact_missing")
         return {
@@ -628,7 +639,7 @@ def _event_time(unit: Mapping[str, Any], birth_mode: object, timezone: ZoneInfo)
                 "end_at": None,
                 "part_of_day": _part_of_day(bucket_peak.hour),
             }
-        if isinstance(exact_at, date) or isinstance(active_from, date) or isinstance(active_until, date):
+        if type(exact_at) is date or type(active_from) is date or type(active_until) is date:
             return {
                 "mode": "date",
                 "peak": None,

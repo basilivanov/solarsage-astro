@@ -496,6 +496,12 @@ async def test_figure_completion_emits_anchor_peak_and_supporting_facts() -> Non
     assert unit.target_key == "SUN"
     assert unit.temporal_role == "anchor_today"
     assert unit.phase == "exact"
+    assert type(unit.exact_at) is date
+    assert unit.exact_at == TARGET_DATE
+    assert type(unit.active_from) is date
+    assert unit.active_from == TARGET_DATE
+    assert type(unit.active_until) is date
+    assert unit.active_until == TARGET_DATE
     assert unit.target_salience == 1.0
     assert unit.figure_name == "Большой трин"
 
@@ -513,6 +519,45 @@ async def test_figure_completion_emits_anchor_peak_and_supporting_facts() -> Non
     assert len(supporting_units) == 1
     assert supporting_units[0].temporal_role == "supporting"
     assert supporting_units[0].phase == "supporting"
+    assert supporting_units[0].exact_at is None
+    assert type(supporting_units[0].active_from) is date
+    assert supporting_units[0].active_from == TARGET_DATE
+    assert type(supporting_units[0].active_until) is date
+    assert supporting_units[0].active_until == TARGET_DATE
+
+
+@pytest.mark.asyncio
+async def test_figure_completion_yod_uses_date_only_windows_without_noon_timestamp() -> None:
+    natal = {
+        "planets": [
+            {"name": "Sun", "longitude": 0.0, "sign": "Aries", "house": 1, "retrograde": False},
+            {"name": "Saturn", "longitude": 60.0, "sign": "Gemini", "house": 3, "retrograde": False},
+        ],
+        "special_points": [],
+    }
+    yod_transits = {
+        "planets": [{"name": "Moon", "longitude": 210.1, "sign": "Scorpio", "retrograde": False}],
+        "special_points": [],
+    }
+    result = await calculate_today_convergence(
+        profile(),
+        TARGET_DATE,
+        client=FakeFigureGridClient(natal_data=natal, transit_data=yod_transits),
+    )
+    assert isinstance(result, TodayConvergenceCalculationBuilt)
+    figure_units = [u for u in result.pipeline.ledger.units if u.event_class == "figure_completion"]
+    assert len(figure_units) == 1
+    unit = figure_units[0]
+    assert unit.figure_name == "Перст судьбы"
+    assert unit.source_key == "MOON"
+    assert unit.temporal_role == "anchor_today"
+    assert unit.phase == "exact"
+    assert type(unit.exact_at) is date
+    assert unit.exact_at == TARGET_DATE
+    assert type(unit.active_from) is date
+    assert unit.active_from == TARGET_DATE
+    assert type(unit.active_until) is date
+    assert unit.active_until == TARGET_DATE
 
 
 @pytest.mark.asyncio

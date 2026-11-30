@@ -40,6 +40,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.core.config import Settings
+from app.core.versions import CALCULATION_VERSION
 from app.services import today_pregen_service as pregen
 from app.services.today_narrative_lease_service import (
     NarrativeLeaseClaim,
@@ -125,6 +126,7 @@ class FakeSnapshotService:
             profile_hash=document.profile_hash,
             canon_hash=document.canon_hash,
             formula_version=document.formula_version,
+            calculation_version=getattr(document, "calculation_version", CALCULATION_VERSION),
             first_day_seen_at=None,
             first_lookahead_seen_at=None,
             deterministic_result_json={"selected": {"convergences": [{"group_id": "cvg-test"}], "main_event": None, "impulses": []}},
@@ -141,6 +143,7 @@ class FakeSnapshotService:
             profile_hash=document.profile_hash,
             canon_hash=document.canon_hash,
             formula_version=document.formula_version,
+            calculation_version=getattr(document, "calculation_version", CALCULATION_VERSION),
             supersedes_snapshot_id=old_snapshot_id,
             first_day_seen_at=None,
             first_lookahead_seen_at=None,
@@ -208,8 +211,10 @@ def _service(
     sleep=None,
     canon_hash: str = "c" * 64,
     formula_version: str = "today-convergence-2",
+    calculation_version: str = CALCULATION_VERSION,
     canon_hash_fn=None,
     formula_version_fn=None,
+    calculation_version_fn=None,
 ):
     store = SnapshotStore() if store is None else store
     settings_obj = _settings() if settings_obj is None else settings_obj
@@ -222,6 +227,7 @@ def _service(
 
     resolved_canon_hash_fn = canon_hash_fn or (lambda: canon_hash)
     resolved_formula_version_fn = formula_version_fn or (lambda: formula_version)
+    resolved_calculation_version_fn = calculation_version_fn or (lambda: calculation_version)
 
     async def selector(_db, _active_days, _now):
         return rows
@@ -242,6 +248,7 @@ def _service(
             profile_hash=profile.profile_hash,
             canon_hash=resolved_canon_hash_fn(),
             formula_version=resolved_formula_version_fn(),
+            calculation_version=resolved_calculation_version_fn(),
         )
 
     def snapshots(_db):
@@ -260,6 +267,7 @@ def _service(
         profile_hash_fn=lambda profile, _resolution: profile.profile_hash,
         canon_hash_fn=resolved_canon_hash_fn,
         formula_version_fn=resolved_formula_version_fn,
+        calculation_version_fn=resolved_calculation_version_fn,
         calculate_fn=calculate_fn or default_calculate,
         document_builder=build_document,
         snapshot_service_factory=snapshots,
@@ -537,6 +545,7 @@ async def test_matching_profile_canon_and_formula_is_hit_without_recalculation(
         profile_hash=profile.profile_hash,
         canon_hash="e" * 64,
         formula_version="today-convergence-2",
+        calculation_version=CALCULATION_VERSION,
         first_day_seen_at=None,
         first_lookahead_seen_at=None,
         deterministic_result_json={"selected": {"convergences": [{"group_id": "cvg-test"}], "main_event": None, "impulses": []}},
@@ -579,6 +588,7 @@ async def test_default_canon_and_formula_identity_matches_convergence_canon(
         profile_hash=profile.profile_hash,
         canon_hash="f" * 64,
         formula_version="today-convergence-9",
+        calculation_version=CALCULATION_VERSION,
         first_day_seen_at=None,
         first_lookahead_seen_at=None,
         deterministic_result_json={"selected": {"convergences": [{"group_id": "cvg-test"}], "main_event": None, "impulses": []}},
@@ -629,6 +639,146 @@ async def test_default_canon_and_formula_identity_matches_convergence_canon(
 
     assert summary.deterministic_hit == 1
     assert calculate_calls == []
+
+
+@pytest.mark.asyncio
+async def test_calculation_version_change_supersedes_even_when_profile_canon_and_formula_match(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user, profile = _user(16)
+    calculate_calls = []
+
+    async def calculate(_profile, _target_date):
+        calculate_calls.append(True)
+        return FakeBuilt()
+
+    first, store, _events = _service(
+        monkeypatch,
+        [(user, profile, NOW - timedelta(days=1))],
+        calculate_fn=calculate,
+        canon_hash="g" * 64,
+        formula_version="today-convergence-3",
+        calculation_version="ss-calc-2.0.0-old",
+    )
+    first_summary = await first.run(now=NOW)
+    old_snapshot = next(iter(store.snapshots.values()))
+    assert first_summary.deterministic_published == 1
+    assert old_snapshot.calculation_version == "ss-calc-2.0.0-old"
+
+    second, store, _events = _service(
+        monkeypatch,
+        [(user, profile, NOW - timedelta(days=1))],
+        store=store,
+        calculate_fn=calculate,
+        canon_hash="g" * 64,
+        formula_version="today-convergence-3",
+        calculation_version="ss-calc-2.1.0-new",
+    )
+    second_summary = await second.run(now=NOW)
+    new_snapshot = next(iter(store.snapshots.values()))
+
+    assert second_summary.deterministic_published == 1
+    assert second_summary.deterministic_hit == 0
+    assert len(calculate_calls) == 2
+    assert store.publications == 1
+    assert store.supersessions == 1
+    assert new_snapshot.supersedes_snapshot_id == old_snapshot.id
+    assert new_snapshot.calculation_version == "ss-calc-2.1.0-new"
+
+    third, store, _events = _service(
+        monkeypatch,
+        [(user, profile, NOW - timedelta(days=1))],
+        store=store,
+        calculate_fn=calculate,
+        canon_hash="g" * 64,
+        formula_version="today-convergence-3",
+        calculation_version="ss-calc-2.1.0-new",
+    )
+    third_summary = await third.run(now=NOW)
+
+    assert third_summary.deterministic_hit == 1
+    assert third_summary.deterministic_published == 0
+    assert len(calculate_calls) == 2
+    assert store.supersessions == 1
+
+
+@pytest.mark.asyncio
+async def test_default_calculation_version_supersedes_outdated_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user, profile = _user(17)
+    target_date = date(2026, 8, 1)
+    store = SnapshotStore()
+    outdated = SimpleNamespace(
+        id=uuid4(),
+        target_date=target_date,
+        profile_hash=profile.profile_hash,
+        canon_hash="h" * 64,
+        formula_version="today-convergence-3",
+        calculation_version="ss-calc-outdated",
+        first_day_seen_at=None,
+        first_lookahead_seen_at=None,
+        deterministic_result_json={
+            "selected": {"convergences": [{"group_id": "cvg-test"}], "main_event": None, "impulses": []}
+        },
+    )
+    store.snapshots[(user.id, target_date)] = outdated
+    monkeypatch.setattr(pregen, "compute_today_convergence_canon_hash", lambda: "h" * 64)
+    monkeypatch.setattr(
+        pregen,
+        "load_today_convergence_canon",
+        lambda: SimpleNamespace(formula_version="today-convergence-3"),
+    )
+    monkeypatch.setattr(pregen, "log_event", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(pregen, "bind_log_context", lambda **_kwargs: None)
+    monkeypatch.setattr(pregen, "hash_user_id", lambda _value: "h1_" + "a" * 24)
+    monkeypatch.setattr(pregen, "TodayConvergenceCalculationBuilt", FakeBuilt)
+    calculate_calls = []
+
+    async def calculate(_profile, _target_date):
+        calculate_calls.append(True)
+        return FakeBuilt()
+
+    async def selector(_db, _active_days, _now):
+        return [(user, profile, NOW - timedelta(days=1))]
+
+    async def generate(_snapshot, **_kwargs):
+        return TodayNarrativeSuccess(
+            content_json={"summary": "ok", "meaning": "ok", "action": "ok"},
+            output_tokens=1,
+            latency_ms=1,
+        )
+
+    service = pregen.TodayPregenService(
+        object(),
+        settings_obj=_settings(),
+        active_selector=selector,
+        access_service_factory=AccessFactory({}),
+        local_date_resolver=lambda _owner, _now: target_date,
+        birth_time_resolver=lambda _profile: object(),
+        profile_hash_fn=lambda p, _resolution: p.profile_hash,
+        calculate_fn=calculate,
+        document_builder=lambda p, _calc: SimpleNamespace(
+            target_date=target_date,
+            profile_hash=p.profile_hash,
+            canon_hash="h" * 64,
+            formula_version="today-convergence-3",
+            calculation_version=CALCULATION_VERSION,
+        ),
+        snapshot_service_factory=lambda _db: FakeSnapshotService(store),
+        lease_service_factory=lambda _db, *, clock: FakeLeaseService(store, clock),
+        generate_fn=generate,
+        clock=lambda: NOW,
+        monotonic=lambda: 1.0,
+        run_id_factory=lambda: "h1_" + "b" * 24,
+    )
+    summary = await service.run(now=NOW)
+
+    assert summary.deterministic_published == 1
+    assert summary.deterministic_hit == 0
+    assert len(calculate_calls) == 1
+    assert store.supersessions == 1
+    assert store.snapshots[(user.id, target_date)].calculation_version == CALCULATION_VERSION
 
 
 # END_BLOCK: DETERMINISTIC

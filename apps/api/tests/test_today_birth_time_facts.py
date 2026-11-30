@@ -37,6 +37,7 @@ from math import nan
 import pytest
 
 from app.clients.solarsage_client import ActivationGridSample
+from app.core.versions import CALCULATION_VERSION
 from app.schemas.activation import ActivationEvidence, ActivationLayer
 from app.services.today_birth_time import BirthTimeResolution, resolve_birth_time
 from app.services.today_birth_time_facts import (
@@ -90,7 +91,7 @@ def activation(**overrides) -> ActivationEvidence:
 
 def layer(activations: list[ActivationEvidence], **overrides) -> ActivationLayer:
     values = {
-        "calculation_version": "ss-calc-2.0.0",
+        "calculation_version": CALCULATION_VERSION,
         "activation_layer_version": "al-2.0",
         "target_date": TARGET_DATE,
         "target_time": "12:00",
@@ -781,3 +782,148 @@ def test_day_min_orb_passes_evening_peak_conservatively_across_control_grid() ->
     assert exact_unit is not None
     assert exact_unit.orb == 0.0
     assert exact_unit.orb_ratio == 0.0
+
+
+def test_non_exact_control_grid_disagreeing_exact_dates_clears_exact_at() -> None:
+    resolved = resolution("bucket", "morning")
+    oct_date = "2026-10-06"
+    samples = tuple(
+        ActivationGridSample(
+            birth_time=birth_time,
+            activation_layer=layer(
+                [
+                    activation(
+                        id=f"sun-moon-{idx}",
+                        source_planet="SUN",
+                        target_key="MOON",
+                        target_planet="MOON",
+                        aspect="square",
+                        kind="square",
+                        orb=0.4 + idx * 0.2,
+                        applying=idx > 0,
+                        phase="exact" if idx == 0 else "applying",
+                        active_from=f"2026-10-0{6 + idx}T00:00:00+00:00",
+                        exact_at=exact_ts,
+                        active_until=until_ts,
+                        polarity="tense",
+                        debug={"max_orb": 5.0, "target_speed_deg_per_hour": 0.55},
+                    )
+                ],
+                target_date=oct_date,
+                target_tz="UTC",
+            ),
+        )
+        for idx, (birth_time, exact_ts, until_ts) in enumerate(
+            zip(
+                resolved.control_times,
+                (
+                    "2026-10-06T08:00:00+00:00",
+                    "2026-10-07T04:00:00+00:00",
+                    "2026-10-09T09:00:00+00:00",
+                ),
+                (
+                    "2026-10-07T12:00:00+00:00",
+                    "2026-10-08T12:00:00+00:00",
+                    "2026-10-10T12:00:00+00:00",
+                ),
+                strict=True,
+            )
+        )
+    )
+
+    result = build_birth_time_facts(resolved, samples)
+    assert len(result.facts) == 1
+    fact = result.facts[0]
+    assert fact.exact_at is None
+    assert fact.temporal_role == "supporting"
+    assert fact.active_from == date(2026, 10, 6)
+    assert fact.active_until == date(2026, 10, 10)
+
+    # Edge safety: even if all active_from/active_until bounds are omitted,
+    # disagreeing exact_at dates synthesize a conservative span instead of an empty window.
+    exact_only_samples = tuple(
+        ActivationGridSample(
+            birth_time=birth_time,
+            activation_layer=layer(
+                [
+                    activation(
+                        id=f"exact-only-{idx}",
+                        source_planet="SUN",
+                        target_key="MOON",
+                        target_planet="MOON",
+                        aspect="square",
+                        kind="square",
+                        orb=0.4 + idx * 0.2,
+                        applying=idx > 0,
+                        phase="exact" if idx == 0 else "applying",
+                        active_from=None,
+                        exact_at=exact_ts,
+                        active_until=None,
+                        polarity="tense",
+                        debug={"max_orb": 5.0, "target_speed_deg_per_hour": 0.55},
+                    )
+                ],
+                target_date=oct_date,
+                target_tz="UTC",
+            ),
+        )
+        for idx, (birth_time, exact_ts) in enumerate(
+            zip(
+                resolved.control_times,
+                (
+                    "2026-10-06T08:00:00+00:00",
+                    "2026-10-07T04:00:00+00:00",
+                    "2026-10-09T09:00:00+00:00",
+                ),
+                strict=True,
+            )
+        )
+    )
+    edge_result = build_birth_time_facts(resolved, exact_only_samples)
+    assert len(edge_result.facts) == 1
+    edge_fact = edge_result.facts[0]
+    assert edge_fact.exact_at is None
+    assert edge_fact.active_from == date(2026, 10, 6)
+    assert edge_fact.active_until == date(2026, 10, 9)
+
+
+def test_non_exact_control_grid_unanimous_exact_date_preserves_exact_at_and_anchor_today() -> None:
+    resolved = resolution("bucket", "morning")
+    oct_date = "2026-10-06"
+    samples = tuple(
+        ActivationGridSample(
+            birth_time=birth_time,
+            activation_layer=layer(
+                [
+                    activation(
+                        id=f"sun-moon-agree-{idx}",
+                        source_planet="SUN",
+                        target_key="MOON",
+                        target_planet="MOON",
+                        aspect="square",
+                        kind="square",
+                        orb=0.2,
+                        applying=False,
+                        phase="exact",
+                        active_from="2026-10-05T18:00:00+00:00",
+                        exact_at=f"2026-10-06T0{4 + idx}:30:00+00:00",
+                        active_until="2026-10-07T18:00:00+00:00",
+                        polarity="tense",
+                        debug={"max_orb": 5.0, "target_speed_deg_per_hour": 0.55},
+                    )
+                ],
+                target_date=oct_date,
+                target_tz="UTC",
+            ),
+        )
+        for idx, birth_time in enumerate(resolved.control_times)
+    )
+
+    result = build_birth_time_facts(resolved, samples)
+    assert len(result.facts) == 1
+    fact = result.facts[0]
+    assert fact.exact_at == date(2026, 10, 6)
+    assert fact.temporal_role == "anchor_today"
+    assert fact.active_from == date(2026, 10, 5)
+    assert fact.active_until == date(2026, 10, 7)
+    assert fact.active_from <= fact.exact_at <= fact.active_until

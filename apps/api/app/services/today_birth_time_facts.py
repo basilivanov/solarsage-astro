@@ -543,7 +543,23 @@ def _representative_fact(
     # observation agrees on it (canon gate: sparse may lose, never unstable).
     observed_houses = {item.activation.house for item in observations}
     house = observed_houses.pop() if len(observed_houses) == 1 else None
-    exact_at = representative.windows[1]
+    if resolution.mode == "exact":
+        exact_at = representative.windows[1]
+        active_from = representative.windows[0]
+        active_until = representative.windows[2]
+    else:
+        observed_exact_values = [obs.windows[1] for obs in observations]
+        unique_exact_dates = set(observed_exact_values)
+        exact_at = unique_exact_dates.pop() if len(unique_exact_dates) == 1 else None
+        active_froms = [obs.windows[0] for obs in observations if obs.windows[0] is not None]
+        active_untils = [obs.windows[2] for obs in observations if obs.windows[2] is not None]
+        active_from = min(active_froms) if active_froms else None
+        active_until = max(active_untils) if active_untils else None
+        if active_from is None and exact_at is None and active_until is None:
+            non_none_exact = [value for value in observed_exact_values if value is not None]
+            if non_none_exact:
+                active_from = min(non_none_exact)
+                active_until = max(non_none_exact)
 
     source_retrograde = _unanimous_bool(observations, lambda obs: obs.activation.debug.get("source_retrograde"))
     target_sign = _unanimous_text(observations, lambda obs: obs.activation.debug.get("target_sign"))
@@ -628,7 +644,9 @@ def _representative_fact(
                 role = "supporting"
         elif observation.technique == "annual_profection":
             role = "background"
-        elif observed_date == target_date or active_from_date == target_date:
+        elif observed_date == target_date or (
+            observed_date is None and active_from_date == target_date
+        ):
             role = "anchor_today"
         elif observation.phase in {"background", "period"}:
             role = "background"
@@ -654,8 +672,8 @@ def _representative_fact(
         house=house,
         exact_at=exact_at,
         phase=representative.phase,
-        active_from=representative.windows[0],
-        active_until=representative.windows[2],
+        active_from=active_from,
+        active_until=active_until,
         data_quality="valid",
         birth_time_mode=resolution.mode,
         birth_time_robustness="robust",

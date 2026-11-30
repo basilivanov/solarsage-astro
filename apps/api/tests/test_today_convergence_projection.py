@@ -40,6 +40,7 @@ from typing import Any
 
 import pytest
 
+from app.core.versions import CALCULATION_VERSION
 from app.db.models import TodaySnapshot, TodaySnapshotNarrative
 from app.schemas.access import ContentAccessState
 from app.schemas.today_convergence import TodayConvergenceBirthTime
@@ -344,7 +345,7 @@ def _snapshot(
     range_end: str = "12:34",
     exact_timing: bool = True,
     formula_version: str = "today-convergence-3",
-    calculation_version: str = "ss-calc-2.0.0",
+    calculation_version: str = CALCULATION_VERSION,
 ) -> TodaySnapshot:
     canonical_input = _canonical_input(
         mode=mode,
@@ -438,6 +439,7 @@ def test_full_hero_ready_projection_matches_frozen_fixture() -> None:
                 active_until=None,
             ),
         ],
+        calculation_version="ss-calc-2.0.0",
     )
 
     payload = project_snapshot_payload(snapshot, _hero_narrative(snapshot), _access("full"))
@@ -493,6 +495,51 @@ def test_exact_event_time_exposes_cross_date_absolute_midpoint_and_bounds() -> N
     assert wire_time["peakAt"] == "2026-08-01T00:30:00+03:00"
     assert wire_time["startAt"] == "2026-07-31T23:30:00+03:00"
     assert wire_time["endAt"] == "2026-08-01T01:30:00+03:00"
+
+
+def test_exact_figure_completion_with_date_only_window_projects_as_date_never_noon() -> None:
+    result = _quiet_result(with_main_and_impulses=False) | {
+        "selected": {
+            "convergences": [],
+            "main_event": {
+                "event_id": "evt-fig-yod",
+                "sphere": "work",
+                "polarity": "mixed",
+                "evidence_level": "medium",
+            },
+            "impulses": [],
+            "selected_unit_ids": ["evt-fig-yod"],
+            "selected_spheres": ["work"],
+        }
+    }
+    factor = _factor(
+        "evt-fig-yod",
+        event_class="figure_completion",
+        source_key="MOON",
+        target_key="SUN",
+        target_type="natal_planet",
+        polarity="mixed",
+        exact_at="2026-07-31",
+        active_from="2026-07-31",
+        active_until="2026-07-31",
+    ) | {"figure_name": "Перст судьбы"}
+    snapshot = _snapshot(result, [factor], mode="exact", snapshot_id="snap-yod-date-only")
+
+    payload = project_snapshot_payload(snapshot, None, _access("full"))
+    assert len(payload.events) == 1
+    event_time = payload.events[0].time
+    assert event_time.mode == "date"
+    assert event_time.peak is None
+    assert event_time.start is None
+    assert event_time.end is None
+    assert event_time.peak_at is None
+    assert event_time.start_at is None
+    assert event_time.end_at is None
+    assert event_time.part_of_day is None
+    assert "Перст судьбы" in payload.events[0].title
+    assert payload.main_event is not None
+    assert payload.main_event.time.mode == "date"
+    assert "12:00" not in json.dumps(payload.events[0].model_dump(mode="json", by_alias=True))
 
 
 @pytest.mark.parametrize(
@@ -823,11 +870,18 @@ def test_duplicate_evidence_pair_id_is_a_typed_projection_error() -> None:
 def test_exact_event_without_exact_window_fails_closed() -> None:
     snapshot = _snapshot(
         _quiet_result(),
-        [_factor("evt-main", exact_at="2026-07-31", active_from=None, active_until=None)],
+        [_factor("evt-main", exact_at=None, active_from=None, active_until=None)],
     )
 
-    with pytest.raises(TodayConvergenceProjectionError, match="today_convergence_projection:"):
+    with pytest.raises(TodayConvergenceProjectionError, match="today_convergence_projection:event_time_exact_missing"):
         project_snapshot_payload(snapshot, None, _access("full"))
+
+    half_window = _snapshot(
+        _quiet_result(),
+        [_factor("evt-main", exact_at=None, active_from="2026-07-31T12:00:00+03:00", active_until=None)],
+    )
+    with pytest.raises(TodayConvergenceProjectionError, match="today_convergence_projection:event_time_exact_missing"):
+        project_snapshot_payload(half_window, None, _access("full"))
 
 
 def test_projection_is_non_mutating_and_byte_deterministic() -> None:

@@ -62,6 +62,7 @@ from sqlalchemy import func, select
 from app.core.config import Settings, settings
 from app.core.log_identity import hash_user_id, new_correlation_id
 from app.core.logging import bind_log_context, log_event
+from app.core.versions import CALCULATION_VERSION
 from app.db.models import Session, User, UserProfile
 from app.services.access_service import AccessService
 from app.services.today_birth_time import (
@@ -389,6 +390,10 @@ def _default_formula_version() -> str:
     return load_today_convergence_canon().formula_version
 
 
+def _default_calculation_version() -> str:
+    return CALCULATION_VERSION
+
+
 class TodayPregenService:
     """Orchestrate one bounded, idempotent P5 pre-generation run."""
 
@@ -408,6 +413,7 @@ class TodayPregenService:
         profile_hash_fn: Callable[[object, BirthTimeResolution], str] | None = None,
         canon_hash_fn: Callable[[], str] | None = None,
         formula_version_fn: Callable[[], str] | None = None,
+        calculation_version_fn: Callable[[], str] | None = None,
         calculate_fn: Callable[..., Awaitable[object]] | None = None,
         document_builder: Callable[..., TodayConvergenceSnapshotDocument] | None = None,
         snapshot_service_factory: Callable[[object], object] | None = None,
@@ -430,6 +436,7 @@ class TodayPregenService:
         self.profile_hash_fn = profile_hash_fn or compute_today_profile_hash
         self.canon_hash_fn = canon_hash_fn or _default_canon_hash
         self.formula_version_fn = formula_version_fn or _default_formula_version
+        self.calculation_version_fn = calculation_version_fn or _default_calculation_version
         self.calculate_fn = calculate_fn or calculate_today_convergence
         self.document_builder = document_builder or build_today_convergence_snapshot_document
         self.snapshot_service_factory = snapshot_service_factory or TodaySnapshotService
@@ -614,13 +621,14 @@ class TodayPregenService:
         *,
         expected_canon_hash: str | None = None,
         expected_formula_version: str | None = None,
+        expected_calculation_version: str | None = None,
     ) -> _DeterministicResult:
         # START_FUNCTION_CONTRACT: F-M-TODAY-PREGEN-SERVICE._deterministic_stage
-        # purpose: Reuse a matching snapshot (profile_hash, canon_hash, and
-        #   formula_version) or calculate and publish/supersede one deterministic
-        #   target-day document.
+        # purpose: Reuse a matching snapshot (profile_hash, canon_hash,
+        #   formula_version, and calculation_version) or calculate and
+        #   publish/supersede one deterministic target-day document.
         # inputs: validated cohort member, user-scoped DB session, and optional
-        #   expected canon_hash/formula_version resolved once per run.
+        #   expected canon_hash/formula_version/calculation_version resolved once per run.
         # returns: hit, published, or typed unavailable deterministic result.
         # side_effects: optional sidecar call and snapshot publication; no impression.
         # emitted_logs: delegated snapshot boundary events.
@@ -637,16 +645,22 @@ class TodayPregenService:
             if expected_formula_version is None
             else expected_formula_version
         )
+        calculation_version = (
+            self.calculation_version_fn()
+            if expected_calculation_version is None
+            else expected_calculation_version
+        )
         snapshot_service = self.snapshot_service_factory(db)
         current = await snapshot_service.load_current(member.user.id, member.target_date)
         # Keep the hit identity symmetric with GET /api/day/:date: profile,
-        # canon bytes, and formula version must all match or pregen must
-        # recalculate and supersede the stale snapshot.
+        # canon bytes, formula version, and engine calculation version must all
+        # match or pregen must recalculate and supersede the stale snapshot.
         if (
             current is not None
             and current.profile_hash == member.profile_hash
             and getattr(current, "canon_hash", None) == canon_hash
             and getattr(current, "formula_version", None) == formula_version
+            and getattr(current, "calculation_version", None) == calculation_version
         ):
             return _DeterministicResult(snapshot=current, outcome="hit")
 
@@ -880,11 +894,13 @@ class TodayPregenService:
         *,
         expected_canon_hash: str | None = None,
         expected_formula_version: str | None = None,
+        expected_calculation_version: str | None = None,
     ) -> PregenUserResult:
         # START_FUNCTION_CONTRACT: F-M-TODAY-PREGEN-SERVICE._process_user
         # purpose: Run one user's deterministic and selective narrative stages.
         # inputs: cohort member, fixed run time, bounded concurrency semaphore,
-        #   and optional expected canon_hash/formula_version for deterministic hit checks.
+        #   and optional expected canon_hash/formula_version/calculation_version
+        #   for deterministic hit checks.
         # returns: one sanitized typed result; never aborts sibling users.
         # side_effects: per-user session, snapshot/lease/provider operations, log.
         # emitted_logs: day.pregen_user_finished.
@@ -906,6 +922,7 @@ class TodayPregenService:
                                 db,
                                 expected_canon_hash=expected_canon_hash,
                                 expected_formula_version=expected_formula_version,
+                                expected_calculation_version=expected_calculation_version,
                             ),
                             timeout=self.settings.day_pregen_deterministic_deadline_seconds,
                         )
@@ -1038,6 +1055,7 @@ class TodayPregenService:
 
         expected_canon_hash = self.canon_hash_fn() if selection.members else None
         expected_formula_version = self.formula_version_fn() if selection.members else None
+        expected_calculation_version = self.calculation_version_fn() if selection.members else None
         semaphore = asyncio.Semaphore(self.settings.day_pregen_concurrency)
         results = await asyncio.gather(
             *(
@@ -1047,6 +1065,7 @@ class TodayPregenService:
                     semaphore,
                     expected_canon_hash=expected_canon_hash,
                     expected_formula_version=expected_formula_version,
+                    expected_calculation_version=expected_calculation_version,
                 )
                 for member in selection.members
             )

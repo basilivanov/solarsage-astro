@@ -522,6 +522,17 @@ def _event_time(unit: Mapping[str, Any], birth_mode: str, timezone: ZoneInfo) ->
                 _local_time(active_until, timezone, "event_time_exact_window"),
             )
         if peak is None:
+            if type(exact_at) is date or type(active_from) is date or type(active_until) is date:
+                return {
+                    "mode": "date",
+                    "peak": None,
+                    "start": None,
+                    "end": None,
+                    "peakAt": None,
+                    "startAt": None,
+                    "endAt": None,
+                    "partOfDay": None,
+                }
             raise _NarrativeInputError("event_time_exact_missing")
         local_start = _local_time(active_from, timezone, "event_time_exact_window") if isinstance(active_from, datetime) else None
         local_end = _local_time(active_until, timezone, "event_time_exact_window") if isinstance(active_until, datetime) else None
@@ -544,6 +555,17 @@ def _event_time(unit: Mapping[str, Any], birth_mode: str, timezone: ZoneInfo) ->
                 _local_time(active_until, timezone, "event_time_bucket_window"),
             )
         if peak is None:
+            if type(exact_at) is date or type(active_from) is date or type(active_until) is date:
+                return {
+                    "mode": "date",
+                    "peak": None,
+                    "start": None,
+                    "end": None,
+                    "peakAt": None,
+                    "startAt": None,
+                    "endAt": None,
+                    "partOfDay": None,
+                }
             raise _NarrativeInputError("event_time_bucket_missing")
         return {
             "mode": "partofday",

@@ -749,4 +749,68 @@ def test_additional_validation_guards_fail_closed() -> None:
         )
 
 
+def test_non_exact_disagreeing_control_dates_not_selected_as_fresh_peak_today() -> None:
+    oct_date = date(2026, 10, 6)
+    # Build pipeline explicitly at oct_date so _is_fresh and main_event selection match exact date behavior.
+    disagreeing_fact = fact(
+        source_key="Transit_SUN",
+        target_key="Natal_MOON",
+        aspect_type="SQUARE",
+        orb=0.4,
+        phase="exact",
+        applying=True,
+        exact_at=None,
+        active_from=date(2026, 10, 6),
+        active_until=date(2026, 10, 10),
+        birth_time_mode="bucket",
+        temporal_role="supporting",
+        polarity="tense",
+    )
+    disagreeing_ledger = build_canonical_ledger([disagreeing_fact], CANON)
+    disagreeing_grouping = build_canonical_groups(disagreeing_ledger, CANON)
+    disagreeing_tone = compute_canonical_tone(
+        disagreeing_ledger,
+        disagreeing_grouping,
+        oct_date,
+        "UTC",
+        tuple(u.canonical_event_id for u in disagreeing_ledger.units),
+        CANON,
+    )
+    disagreeing_selection = select_canonical_presentation(
+        disagreeing_ledger, disagreeing_grouping, disagreeing_tone, oct_date, "UTC", CANON
+    )
+    assert disagreeing_selection.main_event is None
+
+    unanimous_fact = fact(
+        source_key="Transit_SUN",
+        target_key="Natal_MOON",
+        aspect_type="SQUARE",
+        orb=0.2,
+        phase="exact",
+        applying=False,
+        exact_at=date(2026, 10, 6),
+        active_from=date(2026, 10, 5),
+        active_until=date(2026, 10, 7),
+        birth_time_mode="bucket",
+        temporal_role="anchor_today",
+        polarity="tense",
+    )
+    unanimous_ledger = build_canonical_ledger([unanimous_fact], CANON)
+    unanimous_grouping = build_canonical_groups(unanimous_ledger, CANON)
+    unanimous_tone = compute_canonical_tone(
+        unanimous_ledger,
+        unanimous_grouping,
+        oct_date,
+        "UTC",
+        tuple(u.canonical_event_id for u in unanimous_ledger.units),
+        CANON,
+    )
+    unanimous_selection = select_canonical_presentation(
+        unanimous_ledger, unanimous_grouping, unanimous_tone, oct_date, "UTC", CANON
+    )
+    assert unanimous_selection.main_event is not None
+    assert unanimous_selection.main_event.unit.exact_at == date(2026, 10, 6)
+    assert unanimous_selection.main_event.unit.temporal_role == "anchor_today"
+
+
 # END_BLOCK: VALIDATION

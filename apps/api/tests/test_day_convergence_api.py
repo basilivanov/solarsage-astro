@@ -124,7 +124,7 @@ def _snapshot(user_id, *, target_date: date = TARGET_DATE, profile_hash: str = P
         input_hash="i" * 64,
         canon_hash="c" * 64,
         formula_version="today-convergence-3",
-        calculation_version="ss-calc-2.0.0",
+        calculation_version=CALCULATION_VERSION,
         ephemeris_artifact_id="ephemeris-1",
         birth_time_mode="exact",
         birth_time_range={"start": "14:30", "end": "14:30"},
@@ -869,6 +869,94 @@ async def test_today_with_historical_v2_snapshot_supersedes_to_v3(
     calculate.assert_awaited_once()
     supersede.assert_awaited_once()
     assert supersede.await_args.args[2] == historical.id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("day_offset", [0, 1])
+async def test_stale_calculation_version_snapshot_is_superseded_on_today_and_future(
+    async_client, db_session, make_initdata, monkeypatch, day_offset: int
+) -> None:
+    target_date = TARGET_DATE + timedelta(days=day_offset)
+    user = await _login_onboarded_user(
+        async_client,
+        db_session,
+        make_initdata,
+        user_id=60122 + day_offset,
+    )
+    stale = _snapshot(user.id, target_date=target_date)
+    stale.calculation_version = "ss-calc-2.0.0-old"
+    fresh = _snapshot(user.id, target_date=target_date)
+    _install_access(monkeypatch, "full")
+    _install_profile_hash(monkeypatch)
+    _install_local_today(monkeypatch, TARGET_DATE)
+    _install_current_snapshot(monkeypatch, stale)
+    _install_lease(monkeypatch, fresh)
+    supersede = AsyncMock(
+        return_value=TodaySnapshotPublication(snapshot=fresh, outcome="published")
+    )
+    monkeypatch.setattr("app.api.day.TodaySnapshotService.publish_superseding", supersede)
+    built = object.__new__(TodayConvergenceCalculationBuilt)
+    calculate = AsyncMock(return_value=built)
+    monkeypatch.setattr("app.api.day.calculate_today_convergence", calculate)
+    monkeypatch.setattr(
+        "app.api.day.build_today_convergence_snapshot_document",
+        lambda profile, result: object(),
+    )
+    generate = AsyncMock(
+        return_value=TodayNarrativeSuccess(content_json={}, output_tokens=1, latency_ms=1)
+    )
+    monkeypatch.setattr("app.api.day.generate_today_narrative", generate)
+
+    response = await async_client.get(f"/api/day/{target_date.isoformat()}")
+    payload = response.json()
+
+    assert response.status_code == 200, response.text
+    assert payload["snapshotId"] == str(fresh.id)
+    assert payload["calculationVersion"] == CALCULATION_VERSION
+    calculate.assert_awaited_once()
+    supersede.assert_awaited_once()
+    assert supersede.await_args.args[2] == stale.id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("access_mode", ["full", "preview"])
+async def test_past_date_with_outdated_calculation_version_is_preserved_without_recalc(
+    async_client, db_session, make_initdata, monkeypatch, access_mode: str
+) -> None:
+    user = await _login_onboarded_user(
+        async_client,
+        db_session,
+        make_initdata,
+        user_id=60124 if access_mode == "full" else 60125,
+    )
+    historical = _snapshot(user.id)
+    historical.calculation_version = "ss-calc-2.0.0-old"
+    _install_access(monkeypatch, access_mode)
+    _install_profile_hash(monkeypatch)
+    _install_local_today(monkeypatch, TARGET_DATE + timedelta(days=1))
+    _install_current_snapshot(monkeypatch, historical)
+    lease = _install_lease(monkeypatch, historical, initial_status="ready")
+    calculate = AsyncMock(side_effect=AssertionError("past outdated calc snapshot recalculated"))
+    supersede = AsyncMock(side_effect=AssertionError("past outdated calc snapshot superseded"))
+    monkeypatch.setattr("app.api.day.calculate_today_convergence", calculate)
+    monkeypatch.setattr("app.api.day.TodaySnapshotService.publish_superseding", supersede)
+
+    response = await async_client.get(f"/api/day/{TARGET_DATE.isoformat()}")
+    payload = response.json()
+
+    assert response.status_code == 200, response.text
+    assert payload["state"] == "convergence_today"
+    assert payload["snapshotId"] == str(historical.id)
+    assert payload["calculationVersion"] == "ss-calc-2.0.0-old"
+    if access_mode == "full":
+        assert payload["contentState"] == "ready"
+        assert payload["convergences"][0]["sphere"] == "work"
+        lease["acquire_mock"].assert_not_awaited()
+    else:
+        assert payload["contentState"] == "not_needed"
+        assert payload["previewTeaser"]["spheres"] == ["work"]
+    calculate.assert_not_awaited()
+    supersede.assert_not_awaited()
 # END_BLOCK: STALE_CANON_REGRESSION
 
 

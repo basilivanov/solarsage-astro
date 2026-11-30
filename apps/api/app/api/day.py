@@ -41,8 +41,9 @@
 #   - A matching current profile hash never calls the deterministic runtime.
 #   - Preview requests never acquire or launch a narrative lease.
 #   - A past local date without a matching snapshot never calculates or publishes;
-#     a past snapshot differing only by additive canon_hash is preserved and safely
-#     projected, degrading to state=unavailable on TodayConvergenceProjectionError.
+#     a past snapshot differing only by additive canon_hash or prior calculation_version
+#     is preserved and safely projected, degrading to state=unavailable on
+#     TodayConvergenceProjectionError.
 #   - A typed snapshot-document contract failure degrades to state=unavailable
 #     and never publishes a partial document.
 #   - Background narrative work always completes ready or unavailable.
@@ -85,6 +86,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.dependencies import require_session
 from app.core.logging import bind_log_context, log_block, log_event
+from app.core.versions import CALCULATION_VERSION
 from app.db.models import User
 from app.db.session import get_session
 from app.schemas.today_convergence import TodayConvergenceBirthTime, TodayConvergencePayload
@@ -425,8 +427,8 @@ async def _serve_day(
     retry_requested: bool,
 ) -> tuple[TodayConvergencePayload, datetime | None]:
     # START_FUNCTION_CONTRACT: F-M-API-DAY._serve_day
-    # purpose: Orchestrate access, snapshot lookup with profile/canon/formula staleness, past-date boundary,
-    #   calculation, publication, and projection.
+    # purpose: Orchestrate access, snapshot lookup with profile/canon/formula/calculation staleness,
+    #   past-date boundary, calculation, publication, and projection.
     # inputs: date_str, request, authenticated user, DB session, background task collector, and retry flag.
     # returns: TodayConvergencePayload plus an optional retry timestamp for narrative cooldown responses.
     # side_effects: access read; optional calculation, snapshot publication, narrative lease, background generation,
@@ -462,6 +464,7 @@ async def _serve_day(
         or snapshot.profile_hash != profile_hash
         or snapshot.canon_hash != canon_hash
         or snapshot.formula_version != formula_version
+        or snapshot.calculation_version != CALCULATION_VERSION
     )
     if snapshot_needs_recalc:
         try:
@@ -473,8 +476,8 @@ async def _serve_day(
             ) from None
         # For past dates (< local_today):
         # - Missing snapshot, profile_hash mismatch, or unsupported formula_version -> unavailable (never recalculate).
-        # - Historical today-convergence-2 and canon_hash-only mismatch -> preserve and project historical snapshot
-        #   safely below, degrading to unavailable only if projection fails.
+        # - Historical today-convergence-2 and canon_hash / calculation_version-only mismatch -> preserve and project
+        #   historical snapshot safely below, degrading to unavailable only if projection fails.
         past_date = target_date < local_today
         compatible_past_formula_versions = frozenset({formula_version, "today-convergence-2"})
         if past_date and (
@@ -553,7 +556,11 @@ async def _serve_day(
 
         # Validate deterministic snapshot compatibility BEFORE acquiring or launching a
         # narrative lease so legacy incompatible snapshots never trigger LLM work.
-        if snapshot.canon_hash != canon_hash or snapshot.formula_version != formula_version:
+        if (
+            snapshot.canon_hash != canon_hash
+            or snapshot.formula_version != formula_version
+            or snapshot.calculation_version != CALCULATION_VERSION
+        ):
             project_snapshot_payload(snapshot, None, access_state)
 
         payload, retry_at = await _project_full_day(

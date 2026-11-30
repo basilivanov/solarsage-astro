@@ -39,6 +39,7 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.versions import CALCULATION_VERSION
 from app.db.models import EveningCheckin, TodaySnapshot, User, UserProfile
 import app.services.checkin_service as checkin_service_module
 
@@ -81,7 +82,7 @@ def _recap_snapshot(
         input_hash=snapshot_id.hex.ljust(64, "0"),
         canon_hash="canon-hash",
         formula_version="today-convergence-3",
-        calculation_version="ss-calc-2.0.0",
+        calculation_version=CALCULATION_VERSION,
         ephemeris_artifact_id="ephemeris-1",
         birth_time_mode="exact",
         birth_time_range={"start": "12:00", "end": "12:00"},

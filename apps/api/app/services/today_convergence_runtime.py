@@ -48,7 +48,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, time, timezone
+from datetime import date
 from math import isfinite
 from numbers import Number
 from typing import Any, Literal, Protocol, TypeAlias
@@ -270,7 +270,6 @@ async def _figure_completion_facts(
         return ()
     natal_meta = _body_metadata([*natal_planets, *natal_specials])
     transit_meta = _body_metadata([*transit_planets, *transit_specials])
-    exact_utc = datetime.combine(target_date, time(12, 0), tzinfo=ZoneInfo(target_timezone)).astimezone(timezone.utc)
     seen_pairs: set[tuple[str, str]] = set()
     facts: list[RawPhysicalFact] = []
     for fig in figures:
@@ -324,10 +323,10 @@ async def _figure_completion_facts(
                 orb=round(trigger_orb, 4),
                 event_class="figure_completion",
                 house=target_house,
-                exact_at=exact_utc if is_peak else None,
+                exact_at=target_date if is_peak else None,
                 phase="exact" if is_peak else "supporting",
-                active_from=exact_utc,
-                active_until=exact_utc,
+                active_from=target_date,
+                active_until=target_date,
                 data_quality="valid",
                 birth_time_mode=resolution.mode,
                 birth_time_robustness="robust",
