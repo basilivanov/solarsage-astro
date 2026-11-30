@@ -95,6 +95,13 @@ _FEMININE_TARGET_POINTS: frozenset[str] = frozenset({
     "SELENA",
 })
 
+_FEMININE_SOURCE_POINTS: frozenset[str] = frozenset({
+    "MOON",
+    "VENUS",
+    "LILITH",
+    "SELENA",
+})
+
 
 def _normalize_point_key(raw: object) -> str:
     clean = strip_prefix(str(raw or "").strip()).upper()
@@ -233,7 +240,13 @@ def build_event_title(factor: Any) -> tuple[str, str | None]:
         elif asp_raw in ("trine", "sextile", "semi_sextile"):
             human = f"{src_nom} в гармонии с {poss_inst} {tgt_inst}"
         elif asp_raw == "conjunction":
-            human = f"{src_nom} сошлась с {poss_inst} {tgt_inst}"
+            if src_clean in _FEMININE_SOURCE_POINTS:
+                conj_verb = "сошлась"
+            elif src_clean == "SUN":
+                conj_verb = "сошлось"
+            else:
+                conj_verb = "сошёлся"
+            human = f"{src_nom} {conj_verb} с {poss_inst} {tgt_inst}"
         else:
             human = f"{src_nom} {asp_ru} {tgt_nom}"
 

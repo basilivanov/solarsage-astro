@@ -111,7 +111,7 @@ def test_real_angle_aspect_units_get_localized_public_titles(
         ("SELENA", "MOON", "trine", "Селена в гармонии с твоим Луной"),
         ("Transit_NorthNode", "Natal_Mars", "sextile", "Северный узел в гармонии с твоим Марсом"),
         ("NORTH_NODE", "SUN", "opposition", "Северный узел напротив твоего Солнца"),
-        ("Transit_SouthNode", "Natal_Venus", "conjunction", "Южный узел сошлась с твоим Венерой"),
+        ("Transit_SouthNode", "Natal_Venus", "conjunction", "Южный узел сошёлся с твоим Венерой"),
     ],
 )
 def test_fictional_points_and_nodes_produce_russian_titles(
@@ -244,4 +244,40 @@ def test_fictional_points_and_nodes_produce_russian_titles(
 )
 def test_v3_event_classes_produce_natural_russian_titles(unit: dict, expected: str) -> None:
     title = build_today_convergence_event_title(unit)
+    assert title == expected
+
+
+@pytest.mark.parametrize(
+    ("source_key", "target_key", "expected"),
+    [
+        ("MOON", "JUPITER", "Луна сошлась с твоим Юпитером"),
+        ("VENUS", "SATURN", "Венера сошлась с твоим Сатурном"),
+        ("LILITH", "MARS", "Лилит сошлась с твоим Марсом"),
+        ("SELENA", "SUN", "Селена сошлась с твоим Солнцем"),
+        ("SUN", "MARS", "Солнце сошлось с твоим Марсом"),
+        ("MERCURY", "LILITH", "Меркурий сошёлся с твоей Лилит"),
+        ("MARS", "JUPITER", "Марс сошёлся с твоим Юпитером"),
+        ("JUPITER", "SUN", "Юпитер сошёлся с твоим Солнцем"),
+        ("SATURN", "MERCURY", "Сатурн сошёлся с твоим Меркурием"),
+        ("URANUS", "PLUTO", "Уран сошёлся с твоим Плутоном"),
+        ("NEPTUNE", "MARS", "Нептун сошёлся с твоим Марсом"),
+        ("PLUTO", "SATURN", "Плутон сошёлся с твоим Сатурном"),
+        ("NORTH_NODE", "JUPITER", "Северный узел сошёлся с твоим Юпитером"),
+        ("SOUTH_NODE", "MARS", "Южный узел сошёлся с твоим Марсом"),
+    ],
+)
+def test_conjunction_verb_agrees_with_source_planet_gender(
+    source_key: str,
+    target_key: str,
+    expected: str,
+) -> None:
+    title = build_today_convergence_event_title(
+        {
+            "source_key": source_key,
+            "target_key": target_key,
+            "target_type": "natal_planet",
+            "aspect_type": "conjunction",
+        }
+    )
+
     assert title == expected

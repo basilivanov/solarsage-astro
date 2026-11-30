@@ -72,7 +72,7 @@ def test_aspect_title_phrasings_and_declensions():
         "aspect_type": "conjunction",
     }
     human, tech = build_event_title(f_conj)
-    assert human == "Меркурий сошлась с твоим Марсом" or "Меркурий" in human
+    assert human == "Меркурий сошёлся с твоим Марсом"
     assert tech == "Меркурий соединение Марс"
 
 
@@ -296,7 +296,7 @@ def test_minor_aspect_labels_never_leak_machine_keys():
             "Transit_Mars",
             "Natal_Selena",
             "conjunction",
-            "Марс сошлась с твоей Селеной",
+            "Марс сошёлся с твоей Селеной",
             "Марс соединение Селена",
         ),
         (
