@@ -68,11 +68,11 @@ from datetime import UTC, datetime
 
 import httpx
 from fastapi import HTTPException
-from sqlalchemy import select, and_, delete
+from sqlalchemy import select, and_, delete, or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.solarsage_client import get_solarsage_client
-from app.db.models import NatalChartCache, UserProfile
+from app.db.models import NatalChartCache, NatalReport, UserProfile
 from app.schemas.natal import (
     ElementsBalance,
     ModalitiesBalance,
@@ -92,7 +92,7 @@ from app.core.logging import log_event, log_block
 
 # ── Versioning constants ──────────────────────────────────────────
 ENGINE_VERSION = "1"
-CALCULATION_VERSION = "1"
+CALCULATION_VERSION = "2"
 HOUSE_SYSTEM_DEFAULT = "placidus"
 
 # ── Required profile fields for natal context ────────────────────
@@ -401,9 +401,28 @@ class NatalContextService:
         context = self._build_context_data(validated, natal_scores)
 
         # 6. Persist to cache
-        #    Defensive cleanup: remove any invalidated rows with the same key
-        #    so the partial unique index (WHERE invalidated_at IS NULL) can't
-        #    be violated by a race between invalidate and rebuild.
+        #    First mark any active cache rows from older versions/house systems
+        #    as invalidated WITHOUT deleting them so existing paid
+        #    NatalReport.natal_context_id FKs stay intact.
+        await self.db.execute(
+            update(NatalChartCache)
+            .where(
+                and_(
+                    NatalChartCache.user_id == profile.user_id,
+                    NatalChartCache.profile_hash == profile_hash,
+                    NatalChartCache.invalidated_at.is_(None),
+                    or_(
+                        NatalChartCache.engine_version != ENGINE_VERSION,
+                        NatalChartCache.calculation_version != CALCULATION_VERSION,
+                        NatalChartCache.house_system != HOUSE_SYSTEM_DEFAULT,
+                    ),
+                )
+            )
+            .values(invalidated_at=datetime.now(UTC))
+        )
+
+        #    Defensive cleanup: remove unreferenced invalidated rows for the
+        #    CURRENT version tuple only so the partial unique index can't collide.
         await self._cleanup_invalidated_rows(profile.user_id, profile_hash)
 
         raw_chart_json = json.dumps(validated_chart_dict, ensure_ascii=False)
@@ -582,19 +601,23 @@ class NatalContextService:
     async def _cleanup_invalidated_rows(
         self, user_id: uuid.UUID, profile_hash: str
     ) -> None:
-        """Delete invalidated cache rows for this user+hash to prevent
-        unique-index conflicts on rebuild.
-
-        Belt-and-suspenders with the partial unique index: even if the
-        partial index somehow fails (e.g. SQLite < 3.8), this ensures
-        the INSERT won't collide with an invalidated row.
+        """Delete unreferenced invalidated cache rows for this user+hash+current
+        versions to prevent unique-index conflicts on rebuild without
+        cascade-deleting existing NatalReport rows.
         """
+        referenced_cache_ids = select(NatalReport.natal_context_id).where(
+            NatalReport.user_id == user_id
+        )
         await self.db.execute(
             delete(NatalChartCache).where(
                 and_(
                     NatalChartCache.user_id == user_id,
                     NatalChartCache.profile_hash == profile_hash,
+                    NatalChartCache.engine_version == ENGINE_VERSION,
+                    NatalChartCache.calculation_version == CALCULATION_VERSION,
+                    NatalChartCache.house_system == HOUSE_SYSTEM_DEFAULT,
                     NatalChartCache.invalidated_at.is_not(None),
+                    ~NatalChartCache.id.in_(referenced_cache_ids),
                 )
             )
         )

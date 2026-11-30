@@ -35,7 +35,7 @@ from app.core.config import settings
 from app.db.models import NatalChartCache, Purchase, User, UserProfile
 from app.db.session import Base
 from app.services.natal_report_service import NatalReportService
-from app.services.natal_context_service import NatalContextData, NatalChartPlanet, NatalChartHouse, NatalChartAngle
+from app.services.natal_context_service import CALCULATION_VERSION, NatalContextData, NatalChartPlanet, NatalChartHouse, NatalChartAngle
 
 PROFILE_HASH = "gatehash-1"
 
@@ -85,6 +85,7 @@ async def _prepare():
     session.add(
         NatalChartCache(
             user_id=user_id, profile_hash=PROFILE_HASH,
+            calculation_version=CALCULATION_VERSION,
             raw_chart_json="{}", normalized_context_json="{}",
         )
     )

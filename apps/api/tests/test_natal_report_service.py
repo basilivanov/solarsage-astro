@@ -52,6 +52,7 @@ from app.schemas.natal import (
     ProsConsItem,
     QuoteBlock,
 )
+from app.services.natal_context_service import CALCULATION_VERSION
 from app.services.natal_report_service import (
     NatalReportService,
     REQUIRED_SECTIONS,
@@ -766,6 +767,7 @@ class TestNoPlaceholderSections:
             profile_hash = "testhash123"
             cache_entry = NatalChartCache(
                 user_id=user_id, profile_hash=profile_hash,
+                calculation_version=CALCULATION_VERSION,
                 raw_chart_json="{}", normalized_context_json="{}",
             )
             session.add(cache_entry)
@@ -843,6 +845,7 @@ class TestNoPlaceholderSections:
             profile_hash = "testhash456"
             cache_entry = NatalChartCache(
                 user_id=user_id, profile_hash=profile_hash,
+                calculation_version=CALCULATION_VERSION,
                 raw_chart_json="{}", normalized_context_json="{}",
             )
             session.add(cache_entry)
@@ -918,6 +921,7 @@ class TestNoPlaceholderSections:
             profile_hash = "testhash789"
             cache_entry = NatalChartCache(
                 user_id=user_id, profile_hash=profile_hash,
+                calculation_version=CALCULATION_VERSION,
                 raw_chart_json="{}", normalized_context_json="{}",
             )
             session.add(cache_entry)
@@ -1076,6 +1080,10 @@ class TestCheckHallucinatedPlanets:
             "Северный узел ведёт тебя вперёд.",
             "Южный узел показывает прошлый опыт.",
             "Влияние Северного узла особенно заметно в карьере.",
+            "Лунные узлы меняют твой вектор развития.",
+            "Положение лунного узла требует внимания.",
+            "Раху в 10 доме тянет к реализации.",
+            "Кету в 4 доме напоминает о корнях.",
         ):
             sections = _make_all_valid_sections()
             sections[0] = NatalReportSectionRead(
@@ -1101,13 +1109,35 @@ class TestCheckHallucinatedPlanets:
                 type="paragraph",
                 text=(
                     "Чёрная Луна и Белая Луна работают в балансе. "
-                    "Вектор Северного узла и опыт Южного узла задают направление."
+                    "Вектор Северного узла и опыт Южного узла задают направление. "
+                    "Лунные узлы, Раху и Кету помогают увидеть ось развития."
                 ),
             )],
         )
         NatalReportService._validate_sections(sections, context_with_special_points)
 
-        # Ensure normal Russian words containing 'селен' ("Вселенная", "население") never false-positive
+        # Single node (NorthNode only) also authorizes generic lunar nodes / Rahu / Ketu wording
+        single_node_ctx = NatalContextData(
+            planets=[
+                NatalChartPlanet(name="Sun", sign="Capricorn", degree=16.9, house=11, longitude=286.9, retrograde=False)
+            ],
+            special_points=[
+                NatalChartSpecialPoint(name="NorthNode", sign="Sagittarius", degree=21.4, longitude=261.4, house=10),
+            ],
+        )
+        sections_single_node = _make_all_valid_sections()
+        sections_single_node[0] = NatalReportSectionRead(
+            id="portrait",
+            title="Портрет",
+            blocks=[ParagraphBlock(
+                type="paragraph",
+                text="Лунные узлы, Раху и Кету отражают ось роста в этой карте.",
+            )],
+        )
+        NatalReportService._validate_sections(sections_single_node, single_node_ctx)
+
+        # Ensure normal Russian words containing 'селен' ("Вселенная", "население") or
+        # substrings matching Rahu/Ketu ("краху", "страху", "букету", "пакету") never false-positive
         sample_without_selena = NatalContextData(
             planets=[
                 NatalChartPlanet(name="Sun", sign="Capricorn", degree=16.9, house=11, longitude=286.9, retrograde=False)
@@ -1120,7 +1150,10 @@ class TestCheckHallucinatedPlanets:
             title="Портрет",
             blocks=[ParagraphBlock(
                 type="paragraph",
-                text="Вселенная откликается на твои шаги, а население города заряжает энергией.",
+                text=(
+                    "Вселенная откликается на твои шаги, а население города заряжает энергией. "
+                    "Сомнения не приведут к краху и страху, а внимание к букету деталей даёт опору; лунный свет мягок."
+                ),
             )],
         )
         NatalReportService._validate_sections(sections_normal, sample_without_selena)
@@ -1192,6 +1225,7 @@ class TestFullReportAvailability:
             current_hash = "currenthash123"
             current_cache = NatalChartCache(
                 user_id=user_id, profile_hash=current_hash,
+                calculation_version=CALCULATION_VERSION,
                 raw_chart_json='{"planets":[{"name":"Sun","sign":"Capricorn","degree":16.9,"longitude":286.9}],"houses":[{"number":1,"sign":"Aries","degree":0.0,"longitude":0}],"special_points":[],"house_system":"Placidus"}',
                 normalized_context_json="{}",
             )
@@ -1263,6 +1297,7 @@ class TestFullReportAvailability:
             current_hash = "currenthash456"
             current_cache = NatalChartCache(
                 user_id=user_id, profile_hash=current_hash,
+                calculation_version=CALCULATION_VERSION,
                 raw_chart_json='{"planets":[{"name":"Sun","sign":"Capricorn","degree":16.9,"longitude":286.9}],"houses":[{"number":1,"sign":"Aries","degree":0.0,"longitude":0}],"special_points":[],"house_system":"Placidus"}',
                 normalized_context_json="{}",
             )
@@ -1306,6 +1341,182 @@ class TestFullReportAvailability:
             assert preview.full_report_available is True, (
                 "full_report_available must be True when a READY report exists for current context"
             )
+
+        await engine.dispose()
+
+    @pytest.mark.asyncio
+    async def test_find_cache_entry_filters_version_and_handles_multiple_active_rows(self):
+        """_find_cache_entry filters by current ENGINE/CALCULATION/HOUSE_SYSTEM and uses .first() cleanly."""
+        from datetime import UTC, datetime, timedelta
+        from sqlalchemy import text
+        from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+        from app.db.session import Base
+        from app.db.models import User, NatalChartCache
+        from app.services.natal_report_service import NatalReportService
+
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:", future=True)
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+            # Drop the partial unique index in this synthetic DB so two identical
+            # active rows can coexist (e.g. legacy schema without unique index)
+            # and prove _find_cache_entry never raises MultipleResultsFound.
+            await conn.execute(text("DROP INDEX ix_natal_chart_cache_active"))
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with factory() as session:
+            user_id = uuid.uuid4()
+            session.add(User(id=user_id, tg_user_id=hash(str(user_id)) % (10**18)))
+            await session.commit()
+
+            profile_hash = "duphash"
+            service = NatalReportService(session)
+
+            # Only v1 active row exists -> must NOT match v2 filter
+            session.add(NatalChartCache(
+                user_id=user_id,
+                profile_hash=profile_hash,
+                calculation_version="1",
+                raw_chart_json="{}",
+                normalized_context_json="{}",
+            ))
+            await session.commit()
+            assert await service._find_cache_entry(user_id, profile_hash) is None
+
+            now = datetime.now(UTC)
+            older_v2 = NatalChartCache(
+                user_id=user_id,
+                profile_hash=profile_hash,
+                calculation_version=CALCULATION_VERSION,
+                raw_chart_json="{}",
+                normalized_context_json="{}",
+                created_at=now - timedelta(hours=1),
+            )
+            newer_v2 = NatalChartCache(
+                user_id=user_id,
+                profile_hash=profile_hash,
+                calculation_version=CALCULATION_VERSION,
+                raw_chart_json="{}",
+                normalized_context_json="{}",
+                created_at=now,
+            )
+            # Newer active row with different house_system must be filtered out
+            other_sys = NatalChartCache(
+                user_id=user_id,
+                profile_hash=profile_hash,
+                calculation_version=CALCULATION_VERSION,
+                house_system="whole_sign",
+                raw_chart_json="{}",
+                normalized_context_json="{}",
+                created_at=now + timedelta(hours=1),
+            )
+            session.add_all([older_v2, newer_v2, other_sys])
+            await session.commit()
+
+            found = await service._find_cache_entry(user_id, profile_hash)
+            assert found is not None
+            assert found.id == newer_v2.id
+
+        await engine.dispose()
+
+    @pytest.mark.asyncio
+    async def test_preserves_ready_report_and_preview_across_v1_to_v2_upgrade(self, monkeypatch):
+        """Paid READY report on invalidated v1 cache stays accessible after v2 rebuild."""
+        from datetime import UTC, date as Date, datetime, time
+        from decimal import Decimal
+        from unittest.mock import AsyncMock, MagicMock, patch
+        from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+        from app.core.config import settings
+        from app.db.session import Base
+        from app.db.models import NatalChartCache, NatalReport, User, UserProfile
+        from app.services.natal_report_service import (
+            NatalReportService,
+            PROMPT_VERSION,
+            REPORT_SCHEMA_VERSION,
+        )
+        from app.services.natal_service import NatalService
+
+        monkeypatch.setattr(settings, "yookassa_enabled", True)
+
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:", future=True)
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with factory() as session:
+            user_id = uuid.uuid4()
+            session.add(User(id=user_id, tg_user_id=hash(str(user_id)) % (10**18)))
+            session.add(UserProfile(
+                user_id=user_id, first_name="Test", gender="female",
+                birthday=Date(1993, 1, 7), birth_time=time(10, 33),
+                birth_city="Chirchiq", birth_lat=Decimal("41.46890"),
+                birth_lon=Decimal("69.58220"), birth_tz="Asia/Tashkent",
+                is_onboarded=True,
+            ))
+            await session.commit()
+
+            profile_hash = "upgradehash123"
+            v1_cache = NatalChartCache(
+                user_id=user_id,
+                profile_hash=profile_hash,
+                calculation_version="1",
+                raw_chart_json="{}",
+                normalized_context_json="{}",
+                invalidated_at=datetime.now(UTC),
+            )
+            session.add(v1_cache)
+            await session.commit()
+            await session.refresh(v1_cache)
+
+            v1_report = NatalReport(
+                user_id=user_id,
+                natal_context_id=v1_cache.id,
+                status="READY",
+                access_state="UNLOCKED",
+                prompt_version=PROMPT_VERSION,
+                report_schema_version=REPORT_SCHEMA_VERSION,
+                sections_json='[{"id":"portrait","title":"P","blocks":[]}]',
+            )
+            session.add(v1_report)
+
+            v2_cache = NatalChartCache(
+                user_id=user_id,
+                profile_hash=profile_hash,
+                calculation_version=CALCULATION_VERSION,
+                raw_chart_json="{}",
+                normalized_context_json="{}",
+                invalidated_at=None,
+            )
+            session.add(v2_cache)
+            await session.commit()
+
+            mock_context = NatalContextData(
+                planets=[
+                    NatalChartPlanet(name="Sun", sign="Capricorn", degree=16.9, house=11, longitude=286.9, retrograde=False),
+                ],
+                houses=[
+                    NatalChartHouse(number=i, sign="Aries", degree=0.0, longitude=float((i - 1) * 30))
+                    for i in range(1, 13)
+                ],
+                aspects=[],
+                angles=[NatalChartAngle(name="ASC", sign="Pisces", degree=11.9, longitude=341.9)],
+            )
+
+            with patch("app.services.natal_report_service.NatalContextService") as MockReportCtx, \
+                 patch("app.services.natal_context_service.NatalContextService") as MockPreviewCtx:
+                mock_ctx_instance = AsyncMock()
+                mock_ctx_instance.get_or_build_natal_context.return_value = mock_context
+                for mock_cls in (MockReportCtx, MockPreviewCtx):
+                    mock_cls.return_value = mock_ctx_instance
+                    mock_cls.compute_profile_hash = MagicMock(return_value=profile_hash)
+
+                # generate_report returns the existing paid v1 report idempotent without 402
+                gen_resp = await NatalReportService(session).generate_report(user_id)
+                assert gen_resp.report_id == str(v1_report.id)
+                assert gen_resp.status == "READY"
+                assert gen_resp.sections_available is True
+
+                # get_preview still shows full_report_available=True and purchasable=False
+                preview = await NatalService(session).get_preview(user_id)
+                assert preview.full_report_available is True
+                assert preview.full_report_purchasable is False
 
         await engine.dispose()
 

@@ -34,9 +34,9 @@ import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.db.session import Base
-from app.db.models import NatalChartCache, UserProfile, User
+from app.db.models import NatalChartCache, NatalReport, UserProfile, User
 from app.schemas.natal import NatalContextData, SolarSageNatalResponse
-from app.services.natal_context_service import NatalContextService
+from app.services.natal_context_service import CALCULATION_VERSION, NatalContextService
 
 
 # ── In-memory DB fixture for these tests ──────────────────────────
@@ -630,3 +630,78 @@ class TestHousesAnglesAndFiguresFix:
         assert sp_houses["SouthNode"] == 5
         assert sp_houses["Vertex"] == 7
         assert any(f.type == "grand_cross" and "Lilith" in f.special_points_included for f in context.aspect_figures)
+
+
+# ══════════════════════════════════════════════════════════════════════
+# 8. Calculation version bump (v1 -> v2) preserves paid NatalReports
+# ══════════════════════════════════════════════════════════════════════
+
+
+class TestCalculationVersionUpgrade:
+    """Bumping CALCULATION_VERSION rebuilds to v2 and invalidates v1 without deletion."""
+
+    def test_calculation_version_is_2(self):
+        assert CALCULATION_VERSION == "2"
+
+    @pytest.mark.asyncio
+    async def test_v1_cache_upgrades_to_v2_and_preserves_report(self, db: AsyncSession, user_with_profile):
+        from sqlalchemy import select
+
+        user, profile = user_with_profile
+        profile_hash = NatalContextService.compute_profile_hash(profile)
+
+        v1_cache = NatalChartCache(
+            user_id=user.id,
+            profile_hash=profile_hash,
+            engine_version="1",
+            calculation_version="1",
+            house_system="placidus",
+            raw_chart_json="{}",
+            normalized_context_json="{}",
+            invalidated_at=None,
+        )
+        db.add(v1_cache)
+        await db.commit()
+        await db.refresh(v1_cache)
+
+        paid_report = NatalReport(
+            user_id=user.id,
+            natal_context_id=v1_cache.id,
+            status="READY",
+            access_state="UNLOCKED",
+            prompt_version="1",
+            report_schema_version="natal/v1",
+            sections_json='[{"id":"portrait","title":"Психологический портрет","blocks":[]}]',
+        )
+        db.add(paid_report)
+        await db.commit()
+
+        service = NatalContextService(db)
+        with patch("app.services.natal_context_service.get_solarsage_client") as mock_factory:
+            mock_client = AsyncMock()
+            mock_client.get_natal.return_value = MOCK_SIDECAR_NATAL
+            mock_factory.return_value = mock_client
+            rebuilt = await service.get_or_build_natal_context(user.id)
+
+        mock_client.get_natal.assert_called_once()
+        assert len(rebuilt.planets) > 0
+
+        caches = (
+            await db.execute(
+                select(NatalChartCache).where(NatalChartCache.user_id == user.id)
+            )
+        ).scalars().all()
+        assert len(caches) == 2
+        v1_after = next(c for c in caches if c.calculation_version == "1")
+        v2_after = next(c for c in caches if c.calculation_version == CALCULATION_VERSION)
+        assert v1_after.id == v1_cache.id
+        assert v1_after.invalidated_at is not None
+        assert v2_after.invalidated_at is None
+
+        reports = (
+            await db.execute(select(NatalReport).where(NatalReport.user_id == user.id))
+        ).scalars().all()
+        assert len(reports) == 1
+        assert reports[0].id == paid_report.id
+        assert reports[0].natal_context_id == v1_cache.id
+        assert reports[0].status == "READY"

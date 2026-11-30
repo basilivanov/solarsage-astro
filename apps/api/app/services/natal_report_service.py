@@ -82,7 +82,12 @@ from app.schemas.natal import (
     HighlightsBlock,
     BulletsBlock,
 )
-from app.services.natal_context_service import NatalContextService
+from app.services.natal_context_service import (
+    CALCULATION_VERSION,
+    ENGINE_VERSION,
+    HOUSE_SYSTEM_DEFAULT,
+    NatalContextService,
+)
 from app.core.logging import log_event, log_block
 
 # ── Required section IDs for this wave ────────────────────────────
@@ -232,7 +237,7 @@ _SPECIAL_POINT_PATTERNS = [
     ("южный узел", "southnode"),
 ]
 
-_SPECIAL_POINT_REGEX_PATTERNS = [
+_SPECIAL_POINT_REGEX_PATTERNS: list[tuple[re.Pattern[str], str, str | tuple[str, ...]]] = [
     (re.compile(r"\bхирон(?:а|у|ом|е)?\b", re.IGNORECASE), "хирон", "chiron"),
     (re.compile(r"\bселен(?:а|ы|е|у|ой|ою)\b", re.IGNORECASE), "селена", "selena"),
     (re.compile(r"\bбел(?:ая|ой|ую|ою)\s+лун(?:а|ы|е|у|ой|ою)\b", re.IGNORECASE), "белая луна", "selena"),
@@ -240,6 +245,9 @@ _SPECIAL_POINT_REGEX_PATTERNS = [
     (re.compile(r"\bч[её]рн(?:ая|ой|ую|ою)\s+лун(?:а|ы|е|у|ой|ою)\b", re.IGNORECASE), "чёрная луна", "lilith"),
     (re.compile(r"\bсеверн(?:ый|ого|ому|ым|ом)\s+уз(?:ел|ла|лу|лом|ле)\b", re.IGNORECASE), "северный узел", "northnode"),
     (re.compile(r"\bюжн(?:ый|ого|ому|ым|ом)\s+уз(?:ел|ла|лу|лом|ле)\b", re.IGNORECASE), "южный узел", "southnode"),
+    (re.compile(r"\bлунн\w*\s+уз(?:ел|л\w*)\b", re.IGNORECASE), "лунные узлы", ("northnode", "southnode")),
+    (re.compile(r"\bраху\b", re.IGNORECASE), "раху", ("northnode", "southnode")),
+    (re.compile(r"\bкету\b", re.IGNORECASE), "кету", ("northnode", "southnode")),
 ]
 
 _SPECIAL_POINT_ALIASES = {
@@ -310,7 +318,8 @@ def _check_hallucinated_planets(
             )
 
     for regex, ru_label, en_name in _SPECIAL_POINT_REGEX_PATTERNS:
-        if regex.search(text) and en_name not in normalized_allowed:
+        allowed_keys = (en_name,) if isinstance(en_name, str) else en_name
+        if regex.search(text) and not any(key in normalized_allowed for key in allowed_keys):
             raise ValueError(
                 f"Hallucinated special point '{ru_label}' found in section {section_id}. "
                 f"This point is not in the chart's deterministic special_points."
@@ -395,7 +404,11 @@ class NatalReportService:
 
         # 3. Check for existing report (idempotency)
         if not force_regenerate:
-            existing = await self._find_active_report(user_id, cache_entry.id)
+            existing = await self._find_active_report(
+                user_id,
+                cache_entry.id,
+                profile_hash=profile_hash,
+            )
             if existing is not None:
                 return NatalGenerateResponse(
                     report_id=str(existing.id),
@@ -1113,22 +1126,34 @@ JSON:"""
         self, user_id: uuid.UUID, profile_hash: str
     ) -> NatalChartCache | None:
         result = await self.db.execute(
-            select(NatalChartCache).where(
+            select(NatalChartCache)
+            .where(
                 and_(
                     NatalChartCache.user_id == user_id,
                     NatalChartCache.profile_hash == profile_hash,
+                    NatalChartCache.engine_version == ENGINE_VERSION,
+                    NatalChartCache.calculation_version == CALCULATION_VERSION,
+                    NatalChartCache.house_system == HOUSE_SYSTEM_DEFAULT,
                     NatalChartCache.invalidated_at.is_(None),
                 )
             )
+            .order_by(NatalChartCache.created_at.desc())
         )
-        return result.scalar_one_or_none()
+        return result.scalars().first()
 
     async def _find_active_report(
-        self, user_id: uuid.UUID, natal_context_id: uuid.UUID
+        self,
+        user_id: uuid.UUID,
+        natal_context_id: uuid.UUID,
+        *,
+        profile_hash: str | None = None,
     ) -> NatalReport | None:
-        """Find existing READY or GENERATING report for same context+prompt+schema."""
+        """Find existing READY or GENERATING report for same context+prompt+schema,
+        falling back across cache calculation upgrades on matching (user_id, profile_hash)
+        so existing paid reports remain available."""
         result = await self.db.execute(
-            select(NatalReport).where(
+            select(NatalReport)
+            .where(
                 and_(
                     NatalReport.user_id == user_id,
                     NatalReport.natal_context_id == natal_context_id,
@@ -1137,8 +1162,28 @@ JSON:"""
                     NatalReport.status.in_(["READY", "GENERATING"]),
                 )
             )
+            .order_by(NatalReport.created_at.desc())
         )
-        return result.scalar_one_or_none()
+        report = result.scalars().first()
+        if report is not None or not profile_hash:
+            return report
+
+        fallback_result = await self.db.execute(
+            select(NatalReport)
+            .join(NatalChartCache, NatalReport.natal_context_id == NatalChartCache.id)
+            .where(
+                and_(
+                    NatalReport.user_id == user_id,
+                    NatalChartCache.user_id == user_id,
+                    NatalChartCache.profile_hash == profile_hash,
+                    NatalReport.prompt_version == PROMPT_VERSION,
+                    NatalReport.report_schema_version == REPORT_SCHEMA_VERSION,
+                    NatalReport.status.in_(["READY", "GENERATING"]),
+                )
+            )
+            .order_by(NatalReport.created_at.desc())
+        )
+        return fallback_result.scalars().first()
 
     async def _count_failed_attempts(
         self, user_id: uuid.UUID, natal_context_id: uuid.UUID

@@ -38,6 +38,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.db.models import NatalChartCache, User, UserProfile
 from app.db.session import Base
 from app.schemas.natal import NatalChartAngle, NatalChartHouse, NatalChartPlanet, NatalContextData
+from app.services.natal_context_service import CALCULATION_VERSION
 from app.services.natal_report_service import _NATAL_SECTION_JSON_SCHEMA, NatalReportService
 
 def _provider_block(block_type: str, **fields) -> dict:
@@ -93,6 +94,7 @@ async def _run_generation(llm_side_effect):
         profile_hash = "testhash123"
         session.add(NatalChartCache(
             user_id=user_id, profile_hash=profile_hash,
+            calculation_version=CALCULATION_VERSION,
             raw_chart_json="{}", normalized_context_json="{}",
         ))
         await session.commit()

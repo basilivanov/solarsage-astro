@@ -25,7 +25,11 @@
 # side_effects: none (pure deterministic computation)
 # emitted_logs: none
 # invariants:
-#   - Every emitted figure has real_planet_count >= 2 (planets in Sun..Pluto).
+#   - Every emitted figure has real_planet_count >= 2 (planets in Sun..Pluto);
+#     stelliums require real_planet_count >= 3, and overlapping/touching
+#     <= 10.0 deg windows merge into a single cohesive cluster.
+#   - Degenerate NorthNode-SouthNode opposition edge is excluded from graphs
+#     so nodal polarity alone never synthesizes fake figures.
 #   - Fictional points (Lilith, Selena, NorthNode, SouthNode) use tighter orbs:
 #     <= 3.0 deg for major aspects, <= 2.0 deg for sextile/quincunx.
 #   - Transit-to-natal edges use <= 2.5 deg (real) and <= 1.5 deg (fictional/angle).
@@ -226,6 +230,7 @@ _BODY_ALIASES: dict[str, str] = {
 
 STELLIUM_MAX_SPAN_DEG = 10.0
 MIN_REAL_PLANETS_IN_FIGURE = 2
+STELLIUM_MIN_REAL_PLANETS = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -471,6 +476,8 @@ def _build_natal_aspect_graph(
     n = len(bodies)
     for i in range(n):
         for j in range(i + 1, n):
+            if {bodies[i].canonical_name, bodies[j].canonical_name} == {"NorthNode", "SouthNode"}:
+                continue
             matched = _match_aspect(bodies[i], bodies[j], is_transit_pair=False)
             if matched is None:
                 continue
@@ -478,6 +485,27 @@ def _build_natal_aspect_graph(
             graph[aspect_type][i][j] = orb
             graph[aspect_type][j][i] = orb
     return graph
+
+
+def _circular_cluster_span_and_midpoint(longitudes: Sequence[float]) -> tuple[float, float]:
+    sorted_lons = sorted(lon % 360.0 for lon in longitudes)
+    k = len(sorted_lons)
+    if k <= 1:
+        return 0.0, sorted_lons[0] if sorted_lons else 0.0
+
+    max_gap = -1.0
+    max_gap_idx = 0
+    for idx in range(k):
+        next_lon = sorted_lons[idx + 1] if idx + 1 < k else sorted_lons[0] + 360.0
+        gap = next_lon - sorted_lons[idx]
+        if gap > max_gap:
+            max_gap = gap
+            max_gap_idx = idx
+
+    span = max(0.0, 360.0 - max_gap)
+    start_lon = sorted_lons[(max_gap_idx + 1) % k]
+    midpoint_lon = (start_lon + span / 2.0) % 360.0
+    return span, midpoint_lon
 
 
 def _collect_stelliums(bodies: Sequence[_ChartBody]) -> list[NatalAspectFigure]:
@@ -495,7 +523,7 @@ def _collect_stelliums(bodies: Sequence[_ChartBody]) -> list[NatalAspectFigure]:
         (body.longitude + 360.0, orig_idx) for orig_idx, body in indexed_sorted
     ]
 
-    candidate_windows: dict[frozenset[int], tuple[float, float]] = {}
+    candidate_windows: set[frozenset[int]] = set()
     for start in range(n):
         start_lon = extended[start][0]
         end = start
@@ -505,29 +533,42 @@ def _collect_stelliums(bodies: Sequence[_ChartBody]) -> list[NatalAspectFigure]:
         if len(member_indices) < 3:
             continue
         real_count = sum(1 for idx in member_indices if bodies[idx].is_real_planet)
-        if real_count < MIN_REAL_PLANETS_IN_FIGURE:
+        if real_count < STELLIUM_MIN_REAL_PLANETS:
             continue
-        span = extended[end][0] - start_lon
-        midpoint_lon = (start_lon + span / 2.0) % 360.0
-        existing = candidate_windows.get(member_indices)
-        if existing is None or span < existing[0]:
-            candidate_windows[member_indices] = (span, midpoint_lon)
+        candidate_windows.add(member_indices)
 
     if not candidate_windows:
         return []
 
-    all_sets = list(candidate_windows.keys())
-    maximal_sets = [
-        cluster
-        for cluster in all_sets
-        if not any(cluster < other for other in all_sets)
-    ]
+    # Merge overlapping or touching (sharing at least one body) <= 10 deg
+    # candidate windows into single cohesive stellium clusters.
+    ordered_windows = sorted(candidate_windows, key=lambda s: tuple(sorted(s)))
+    visited: list[bool] = [False] * len(ordered_windows)
+    merged_clusters: list[frozenset[int]] = []
+    for i in range(len(ordered_windows)):
+        if visited[i]:
+            continue
+        visited[i] = True
+        queue = [i]
+        merged: set[int] = set(ordered_windows[i])
+        while queue:
+            cur_window = ordered_windows[queue.pop()]
+            for j in range(len(ordered_windows)):
+                if not visited[j] and (cur_window & ordered_windows[j]):
+                    visited[j] = True
+                    merged.update(ordered_windows[j])
+                    queue.append(j)
+        merged_clusters.append(frozenset(merged))
+
+    merged_clusters.sort(key=lambda s: tuple(sorted(s)))
 
     figures: list[NatalAspectFigure] = []
-    for cluster in maximal_sets:
-        span, midpoint_lon = candidate_windows[cluster]
+    for cluster in merged_clusters:
         ordered_indices = sorted(cluster)
         member_nodes = [bodies[idx] for idx in ordered_indices]
+        span, midpoint_lon = _circular_cluster_span_and_midpoint(
+            [node.longitude for node in member_nodes]
+        )
 
         sign_counts = Counter(node.sign for node in member_nodes)
         max_count = max(sign_counts.values())
@@ -545,8 +586,15 @@ def _collect_stelliums(bodies: Sequence[_ChartBody]) -> list[NatalAspectFigure]:
                 u = ordered_indices[pos_i]
                 v = ordered_indices[pos_j]
                 pair_orb = circular_angle(bodies[u].longitude, bodies[v].longitude)
-                edge_orbs.append(("conjunction", pair_orb))
-                edge_objects.append(_build_edge(bodies, u, v, "conjunction", pair_orb))
+                matched = _match_aspect(bodies[u], bodies[v], is_transit_pair=False)
+                if matched is not None and matched[0] == "conjunction":
+                    edge_type = "conjunction"
+                    edge_orb = matched[1]
+                else:
+                    edge_type = "stellium_cluster"
+                    edge_orb = pair_orb
+                edge_orbs.append((edge_type, edge_orb))
+                edge_objects.append(_build_edge(bodies, u, v, edge_type, edge_orb))
 
         figures.append(
             _assemble_figure(
@@ -929,10 +977,16 @@ def detect_transit_completed_figures(
             aspect_type: {} for aspect_type in ASPECT_ANGLES
         }
         for idx, natal_body in enumerate(natal_bodies):
-            matched = _match_aspect(transit_body, natal_body, is_transit_pair=True)
-            if matched is not None:
-                asp_type, orb = matched
-                t_aspects[asp_type][idx] = orb
+            if {transit_body.canonical_name, natal_body.canonical_name} == {"NorthNode", "SouthNode"}:
+                matched = _match_aspect(transit_body, natal_body, is_transit_pair=True)
+                if matched is None or matched[0] == "opposition":
+                    continue
+            else:
+                matched = _match_aspect(transit_body, natal_body, is_transit_pair=True)
+                if matched is None:
+                    continue
+            asp_type, orb = matched
+            t_aspects[asp_type][idx] = orb
 
         t_opp = t_aspects["opposition"]
         t_sq = t_aspects["square"]

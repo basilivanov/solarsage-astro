@@ -77,6 +77,7 @@
 #   - apps/api/tests/test_day_no_birthday_fallback.py
 #   - apps/api/tests/test_day_endpoints.py
 #   - apps/api/tests/test_today_important.py
+#   - apps/api/tests/test_today_service_figures.py
 # END_MODULE_MAP: M-DAY-SERVICE
 
 from __future__ import annotations
@@ -95,6 +96,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.schemas.access import ContentAccessState
+from app.schemas.activation import ActivationEvidence, ActivationLayer, ActivationPolarity
 from app.schemas.day import RelativeDayStatusRead
 from app.schemas.today import (
     DayChart,
@@ -142,6 +144,11 @@ from app.core.versions import (
 from app.services.natal_context_service import NatalContextService
 from app.services.canon_service import get_canon_versions
 from app.services.activation_layer_service import ActivationLayerService
+from app.services.aspect_figures_service import (
+    REAL_PLANET_SET,
+    detect_transit_completed_figures,
+    normalize_body_name,
+)
 from app.services.today_horizon_integration_service import TodayHorizonIntegrationService
 from app.services.today_selection_context import TodaySelectionContext
 from app.core.logging import log_event, log_block
@@ -178,6 +185,157 @@ ASPECT_LABELS_RU = {
 
 SOFT_ASPECTS = {"sextile", "trine"}
 TENSE_ASPECTS = {"square", "opposition"}
+
+_FIGURE_POLARITY_MAP: dict[str, ActivationPolarity] = {
+    "grand_cross": "tense",
+    "t_square": "tense",
+    "yod": "tense",
+    "grand_trine": "supportive",
+    "kite": "supportive",
+    "bisextile": "supportive",
+    "mystic_rectangle": "mixed",
+    "stellium": "mixed",
+}
+
+
+def _resolve_figure_target_key(fig) -> str | None:
+    """Resolve canonical uppercase natal real-planet target key for an aspect figure."""
+    has_transit_prefix = any(str(b).startswith("Transit_") for b in fig.bodies)
+    natal_labels = [
+        b
+        for b in fig.bodies
+        if not str(b).startswith("Transit_") and (has_transit_prefix or b != fig.trigger_body)
+    ]
+
+    if fig.apex and fig.apex in natal_labels:
+        norm_apex = normalize_body_name(fig.apex)
+        if norm_apex in REAL_PLANET_SET:
+            return norm_apex.upper()
+
+    for label in natal_labels:
+        norm_body = normalize_body_name(label)
+        if norm_body in REAL_PLANET_SET:
+            return norm_body.upper()
+
+    for label in fig.bodies:
+        norm_body = normalize_body_name(label)
+        if norm_body in REAL_PLANET_SET:
+            return norm_body.upper()
+
+    fallback = normalize_body_name(fig.trigger_body or (natal_labels[0] if natal_labels else None))
+    return fallback.upper() if fallback else None
+
+
+def _append_transit_figure_activations(
+    activation_layer: ActivationLayer | Any,
+    natal_context: Any,
+    transits: dict[str, Any],
+) -> list[ActivationEvidence]:
+    # START_FUNCTION_CONTRACT: F-M-DAY-SERVICE._append_transit_figure_activations
+    # purpose: Detect transit-completed aspect figures from natal context and daily
+    #          transits and append them to activation_layer as figure_completion
+    #          ActivationEvidence entries before scoring and horizon pipelines.
+    # inputs: activation_layer, natal_context (NatalContextData | dict), transits (dict)
+    # returns: list[ActivationEvidence] of newly added figure completion entries
+    # side_effects: appends ActivationEvidence to activation_layer.activations and by_planet
+    # emitted_logs: none
+    # error_behavior: returns empty list cleanly when body lists are missing or empty.
+    # END_FUNCTION_CONTRACT: F-M-DAY-SERVICE._append_transit_figure_activations
+    if activation_layer is None or not hasattr(activation_layer, "activations"):
+        return []
+    if not isinstance(activation_layer.activations, list):
+        return []
+
+    raw_natal_planets = (
+        natal_context.get("planets", ())
+        if isinstance(natal_context, dict)
+        else getattr(natal_context, "planets", ())
+    )
+    raw_natal_sp = (
+        natal_context.get("special_points", ())
+        if isinstance(natal_context, dict)
+        else getattr(natal_context, "special_points", ())
+    )
+    natal_planets = raw_natal_planets if isinstance(raw_natal_planets, (list, tuple)) else ()
+    natal_special_points = raw_natal_sp if isinstance(raw_natal_sp, (list, tuple)) else ()
+
+    raw_transit_planets = transits.get("planets", ()) if isinstance(transits, dict) else ()
+    raw_transit_sp = transits.get("special_points", ()) if isinstance(transits, dict) else ()
+    transit_planets = raw_transit_planets if isinstance(raw_transit_planets, (list, tuple)) else ()
+    transit_special_points = raw_transit_sp if isinstance(raw_transit_sp, (list, tuple)) else ()
+
+    figures = detect_transit_completed_figures(
+        natal_planets=natal_planets,
+        natal_special_points=natal_special_points,
+        transit_planets=transit_planets,
+        transit_special_points=transit_special_points,
+    )
+    if not figures:
+        return []
+
+    existing_ids = {
+        getattr(ev, "id", None) or (ev.get("id") if isinstance(ev, dict) else None)
+        for ev in activation_layer.activations
+    }
+    added: list[ActivationEvidence] = []
+    by_planet = getattr(activation_layer, "by_planet", None)
+
+    for fig in figures:
+        act_id = f"fig__{fig.id}"
+        if act_id in existing_ids:
+            continue
+        target_key = _resolve_figure_target_key(fig)
+        if not target_key:
+            continue
+
+        norm_trigger = normalize_body_name(fig.trigger_body) if fig.trigger_body else None
+        source_planet = norm_trigger.upper() if norm_trigger else None
+        avg_orb = float(fig.avg_orb)
+        strength = round(max(0.55, min(1.0, 1.0 - min(avg_orb, 2.5) * 0.16)), 4)
+        polarity = _FIGURE_POLARITY_MAP.get(fig.type, "mixed")
+        evidence_text = (
+            f"Transit {fig.trigger_body or 'planet'} completes {fig.type} "
+            f"({', '.join(fig.bodies)}), avg_orb {avg_orb:.2f}°"
+        )
+
+        ev = ActivationEvidence(
+            id=act_id,
+            technique="figure_completion",
+            technique_family="transit",
+            target_type="planet",
+            target_key=target_key,
+            kind="aspect_figure",
+            active=True,
+            source_planet=source_planet,
+            source_frame="transit",
+            target_planet=target_key,
+            target_frame="natal",
+            aspect=None,
+            orb=round(avg_orb, 4),
+            phase="applying",
+            strength=strength,
+            polarity=polarity,
+            evidence=evidence_text,
+            debug={
+                "figure_id": fig.id,
+                "figure_type": fig.type,
+                "title_ru": fig.title_ru,
+                "bodies": list(fig.bodies),
+                "apex": fig.apex,
+                "avg_orb": avg_orb,
+                "real_planet_count": fig.real_planet_count,
+                "special_points_included": list(fig.special_points_included),
+                "element_or_modality": fig.element_or_modality,
+                "trigger_body": fig.trigger_body,
+            },
+        )
+        activation_layer.activations.append(ev)
+        existing_ids.add(ev.id)
+        if isinstance(by_planet, dict):
+            by_planet.setdefault(target_key, []).append(ev.id)
+        added.append(ev)
+
+    return added
 
 
 # START_BLOCK: REAL_CALCULATION
@@ -370,6 +528,7 @@ class TodayService:
             house_system=natal_context_dict.get("house_system", "PLACIDUS"),
             sidecar_activation_layer=sidecar_layer,
         )
+        _append_transit_figure_activations(activation_layer, natal_context, transits)
 
         # W5: V2 dual-run via DayScoringRuntimeService
         runtime = DayScoringRuntimeService()

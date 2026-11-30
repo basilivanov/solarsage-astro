@@ -268,7 +268,7 @@ class TestFictionalPointsAndAntiNoise:
         assert figs[0].real_planet_count == 2
         assert figs[0].special_points_included == ["Lilith", "Selena"]
 
-    def test_2_opposing_planets_squaring_nodal_axis_forms_grand_cross(self):
+    def test_2_opposing_planets_squaring_nodal_axis_does_not_form_fake_grand_cross(self):
         planets = [
             _body("Sun", 45.0),
             _body("Mars", 225.0),
@@ -278,9 +278,99 @@ class TestFictionalPointsAndAntiNoise:
             _body("SOUTH_NODE", 315.0),
         ]
         figs = detect_natal_figures(planets, special_points)
-        assert [f.type for f in figs] == ["grand_cross"]
-        assert figs[0].real_planet_count == 2
-        assert figs[0].special_points_included == ["NorthNode", "SouthNode"]
+        # Degenerate NorthNode-SouthNode 180° axis must NEVER synthesize a Grand Cross;
+        # each node individually forms its own real T-Square with Sun-Mars.
+        assert not any(f.type == "grand_cross" for f in figs)
+        assert [f.type for f in figs] == ["t_square", "t_square"]
+        assert sorted(f.apex for f in figs) == ["NorthNode", "SouthNode"]
+        assert all(f.real_planet_count == 2 for f in figs)
+
+    def test_single_node_can_still_form_grand_cross_with_real_planets(self):
+        planets = [
+            _body("Sun", 45.0),
+            _body("Mars", 225.0),
+            _body("Venus", 315.0),
+        ]
+        special_points = [
+            _body("North Node", 135.0),
+            _body("SOUTH_NODE", 315.0),
+        ]
+        figs = detect_natal_figures(planets, special_points)
+        grand_crosses = [f for f in figs if f.type == "grand_cross"]
+        assert len(grand_crosses) == 1
+        assert grand_crosses[0].bodies == ["Mars", "NorthNode", "Sun", "Venus"]
+        assert grand_crosses[0].real_planet_count == 3
+        assert grand_crosses[0].special_points_included == ["NorthNode"]
+
+    def test_stellium_requires_at_least_3_real_planets(self):
+        # 2 real planets + Lilith + Selena within 3° MUST NOT emit a Stellium
+        figs = detect_natal_figures(
+            [_body("Sun", 10.0), _body("Moon", 11.0)],
+            [_body("Lilith", 12.0), _body("Selena", 13.0)],
+        )
+        assert not any(f.type == "stellium" for f in figs)
+
+        # 3 real planets + Lilith within 3° DOES emit a valid Stellium
+        valid = detect_natal_figures(
+            [_body("Sun", 10.0), _body("Moon", 11.0), _body("Mercury", 12.0)],
+            [_body("Lilith", 13.0)],
+        )
+        stelliums = [f for f in valid if f.type == "stellium"]
+        assert len(stelliums) == 1
+        assert stelliums[0].real_planet_count == 3
+
+    def test_stellium_merges_overlapping_windows(self):
+        # Planets spaced every 5° (0°, 5°, 10°, 15°): [0,5,10] and [5,10,15] overlap -> 1 merged cluster
+        planets = [
+            _body("Sun", 0.0),
+            _body("Mercury", 5.0),
+            _body("Venus", 10.0),
+            _body("Mars", 15.0),
+        ]
+        figs = detect_natal_figures(planets)
+        stelliums = [f for f in figs if f.type == "stellium"]
+        assert len(stelliums) == 1
+        st = stelliums[0]
+        assert st.bodies == ["Mars", "Mercury", "Sun", "Venus"]
+        assert st.span_deg == 15.0
+
+        # Same overlapping-merge guarantee across 0°/360° wrap-around (350°, 355°, 0°, 5°)
+        wrap_planets = [
+            _body("Sun", 350.0),
+            _body("Mercury", 355.0),
+            _body("Venus", 0.0),
+            _body("Mars", 5.0),
+        ]
+        wrap_figs = detect_natal_figures(wrap_planets)
+        wrap_stelliums = [f for f in wrap_figs if f.type == "stellium"]
+        assert len(wrap_stelliums) == 1
+        assert wrap_stelliums[0].span_deg == 15.0
+
+    def test_stellium_edges_distinguish_conjunction_from_stellium_cluster(self):
+        # Real planets at 0°, 5°, 9.5°: 0-5 and 5-9.5 are conjunctions (<= 8°),
+        # while 0-9.5 exceeds conjunction orb (> 8°) -> must be labeled stellium_cluster.
+        figs_real = detect_natal_figures(
+            [_body("Sun", 0.0), _body("Mercury", 5.0), _body("Venus", 9.5)]
+        )
+        assert len(figs_real) == 1
+        edge_types_real = {(e.planet_a, e.planet_b): e.aspect_type for e in figs_real[0].edges}
+        assert edge_types_real[("Mercury", "Sun")] == "conjunction"
+        assert edge_types_real[("Mercury", "Venus")] == "conjunction"
+        assert edge_types_real[("Sun", "Venus")] == "stellium_cluster"
+
+        # Fictional point max orb is 3°: Lilith at 8.5° has > 3° orb to Sun(0), Moon(2), Mercury(4)
+        figs_fictional = detect_natal_figures(
+            [_body("Sun", 0.0), _body("Moon", 2.0), _body("Mercury", 4.0)],
+            [_body("Lilith", 8.5)],
+        )
+        # Note window [0, 2, 4, 8.5] has span 8.5° <= 10° and merges with [2, 4, 8.5]
+        stelliums = [f for f in figs_fictional if f.type == "stellium"]
+        assert len(stelliums) == 1
+        edge_types_fic = {(e.planet_a, e.planet_b): e.aspect_type for e in stelliums[0].edges}
+        assert edge_types_fic[("Mercury", "Moon")] == "conjunction"
+        assert edge_types_fic[("Lilith", "Mercury")] == "stellium_cluster"
+        assert edge_types_fic[("Lilith", "Moon")] == "stellium_cluster"
+        assert edge_types_fic[("Lilith", "Sun")] == "stellium_cluster"
 
     def test_selena_completes_kite_and_yod(self):
         # Grand Trine Sun(10), Jupiter(130), Mars(250) + Selena(191.0) apex -> Kite
@@ -523,3 +613,15 @@ class TestTransitCompletedFigures:
             [_body("Lilith", 100.0)],
         )
         assert figs == []
+
+    def test_transit_nodal_return_opposition_does_not_fabricate_grand_cross(self):
+        # Natal opposing planets Sun(45)/Mars(225) squaring natal nodes (135/315),
+        # plus Transit NorthNode at 135° opposing natal SouthNode(315°), must NOT
+        # synthesize a degenerate Grand Cross across the nodal axis.
+        figs = detect_transit_completed_figures(
+            [_body("Sun", 45.0), _body("Mars", 225.0)],
+            [_body("NorthNode", 135.0), _body("SouthNode", 315.0)],
+            [],
+            [_body("NorthNode", 135.0), _body("SouthNode", 315.0)],
+        )
+        assert not any(f.type == "grand_cross" for f in figs)

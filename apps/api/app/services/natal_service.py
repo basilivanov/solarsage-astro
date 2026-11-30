@@ -411,7 +411,12 @@ class NatalService:
         W-NATAL-FULL: Uses NatalContextService as single source of truth.
         No direct SolarSage calls. No transit calls for preview.
         """
-        from app.services.natal_context_service import NatalContextService
+        from app.services.natal_context_service import (
+            CALCULATION_VERSION,
+            ENGINE_VERSION,
+            HOUSE_SYSTEM_DEFAULT,
+            NatalContextService,
+        )
         from app.db.models import NatalChartCache
 
         context_service = NatalContextService(self.db)
@@ -429,16 +434,21 @@ class NatalService:
         birth_time = profile.birth_time.strftime("%H:%M") if profile and profile.birth_time else ""
         birth_city = profile.birth_city if profile else None
 
-        # Find the cache entry for raw_chart_json (needed for highlights/stats)
         profile_hash = NatalContextService.compute_profile_hash(profile) if profile else ""
+        # Resolve current-version cache entry defensively without scalar_one_or_none crashes.
         cache_result = await self.db.execute(
-            select(NatalChartCache).where(
+            select(NatalChartCache)
+            .where(
                 NatalChartCache.user_id == user_id,
                 NatalChartCache.profile_hash == profile_hash,
+                NatalChartCache.engine_version == ENGINE_VERSION,
+                NatalChartCache.calculation_version == CALCULATION_VERSION,
+                NatalChartCache.house_system == HOUSE_SYSTEM_DEFAULT,
                 NatalChartCache.invalidated_at.is_(None),
             )
+            .order_by(NatalChartCache.created_at.desc())
         )
-        cache_entry = cache_result.scalar_one_or_none()
+        cache_entry = cache_result.scalars().first()
         # Preview components are built strictly from the natal context below;
         # the cache row only gates regeneration, its payload is not read here.
 
@@ -470,15 +480,35 @@ class NatalService:
         sales_bullets = _build_sales_bullets(gender)
 
         # W-NATAL-FULL Wave 4: Check if user has a READY report tied to
-        # the CURRENT active natal context (not any old context).
-        # This prevents an old READY report from a previous birth-data
-        # configuration from appearing as available for the current preview.
+        # the CURRENT profile_hash (across cache calculation_version bumps),
+        # never from a different birth-data profile_hash.
         full_report_available = False
-        if cache_entry is not None:
+        if profile_hash:
             from app.db.models import NatalReport
             from app.services.natal_report_service import PROMPT_VERSION, REPORT_SCHEMA_VERSION
             report_result = await self.db.execute(
-                select(NatalReport).where(
+                select(NatalReport)
+                .join(NatalChartCache, NatalReport.natal_context_id == NatalChartCache.id)
+                .where(
+                    and_(
+                        NatalReport.user_id == user_id,
+                        NatalChartCache.user_id == user_id,
+                        NatalChartCache.profile_hash == profile_hash,
+                        NatalReport.status == "READY",
+                        NatalReport.prompt_version == PROMPT_VERSION,
+                        NatalReport.report_schema_version == REPORT_SCHEMA_VERSION,
+                    )
+                )
+                .order_by(NatalReport.created_at.desc())
+            )
+            if report_result.scalars().first() is not None:
+                full_report_available = True
+        elif cache_entry is not None:
+            from app.db.models import NatalReport
+            from app.services.natal_report_service import PROMPT_VERSION, REPORT_SCHEMA_VERSION
+            report_result = await self.db.execute(
+                select(NatalReport)
+                .where(
                     and_(
                         NatalReport.user_id == user_id,
                         NatalReport.natal_context_id == cache_entry.id,
@@ -487,8 +517,9 @@ class NatalService:
                         NatalReport.report_schema_version == REPORT_SCHEMA_VERSION,
                     )
                 )
+                .order_by(NatalReport.created_at.desc())
             )
-            if report_result.scalar_one_or_none() is not None:
+            if report_result.scalars().first() is not None:
                 full_report_available = True
 
         # Price comes from the canonical product catalog (products table),
