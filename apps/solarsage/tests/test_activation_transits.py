@@ -1,8 +1,8 @@
-"""Tests for sidecar W3.1 transit activation extraction.
+"""Tests for sidecar transit activation extraction, rich debug metadata, and polarity.
 
 Tests that the sidecar builder produces real transit activations with
-correct evidence formats, index structures, and deterministic behavior
-for all four supported techniques."""
+correct evidence formats, index structures, debug metadata, conjunction
+polarity rules, and deterministic behavior."""
 from fastapi.testclient import TestClient
 import pytest
 
@@ -68,14 +68,16 @@ def _basil_layer() -> dict:
 
 
 def test_endpoint_returns_real_w3_1_transit_activations():
-    """Endpoint returns real W3.1 transit activations for a deterministic request."""
+    """Endpoint returns real transit_to_natal and transit_to_angle activations."""
     resp = client.post("/v1/activation-layer", json=MOSCOW_FIXTURE_REQUEST)
     assert resp.status_code == 200
     layer = resp.json()["activation_layer"]
     assert len(layer["activations"]) > 0
     techniques = {a["technique"] for a in layer["activations"]}
     assert "transit_to_natal" in techniques
-    assert "transit_planet_in_house" in techniques
+    assert "transit_to_angle" in techniques
+    assert "transit_planet_in_house" not in techniques
+    assert "transit_to_lot" not in techniques
 
 
 def test_default_activation_order_deterministic():
@@ -154,29 +156,6 @@ def test_basil_moon_opposition_pluto():
     exact_jd = _utc_z_to_jd(act["exact_at"])
     moon_lon = swe.calc_ut(exact_jd, PLANETS["Moon"], swe.FLG_SWIEPH | swe.FLG_SPEED)[0][0]
     assert abs(signed_delta(moon_lon, timing["selected_exact_longitude"])) <= 1e-3
-
-
-def test_transit_planet_in_house_populates_by_house():
-    """transit_planet_in_house activations exist and populate by_house."""
-    resp = client.post("/v1/activation-layer", json=MOSCOW_FIXTURE_REQUEST)
-    assert resp.status_code == 200
-    layer = resp.json()["activation_layer"]
-
-    tih = [a for a in layer["activations"] if a["technique"] == "transit_planet_in_house"]
-    assert len(tih) >= 1, "Expected at least one transit_planet_in_house"
-
-    by_house = layer.get("by_house", {})
-    assert len(by_house) >= 1, "by_house must be populated"
-
-    tih_ids = {a["id"] for a in tih}
-    all_house_refs = set()
-    for refs in by_house.values():
-        all_house_refs.update(refs)
-    assert tih_ids.issubset(all_house_refs), "All tih ids must appear in by_house"
-    for act in tih:
-        assert act["active_from"] is None
-        assert act["exact_at"] is None
-        assert act["active_until"] is None
 
 
 def test_orb_profile_missing_fails_closed():
@@ -315,38 +294,15 @@ def test_request_scoped_solver_and_call_budget(monkeypatch):
         birth_tz="Europe/Moscow", target_date="2026-07-08", target_time="12:00",
         target_tz="Europe/Moscow", house_system="PLACIDUS", techniques=[],
     )
-    transit_count = sum(1 for a in layer.activations if a.technique in ("transit_to_natal", "transit_to_angle", "transit_to_lot"))
+    transit_count = sum(1 for a in layer.activations if a.technique in ("transit_to_natal", "transit_to_angle"))
     target_jd = calculate_julian_day("2026-07-08", "12:00", "Europe/Moscow")
     assert len(solver_instances) == 1
-    assert transit_count >= 100
+    assert transit_count >= 70
     assert not any(abs(jd - (target_jd + 0.1)) < 1e-8 for jd in calculate_positions_calls)
     assert len(calculate_positions_calls) <= 3
     cache = solver_instances[0].cache
     assert cache.misses == len(cache.cache)
     assert cache.misses < 10000  # observed lazy grid 7253; >25% deterministic headroom.
-
-
-def test_basil_by_lot_populated():
-    """Basil audit fixture has by_lot populated with all seven lots."""
-    resp = client.post("/v1/activation-layer", json=BASIL_AUDIT_REQUEST)
-    assert resp.status_code == 200
-    layer = resp.json()["activation_layer"]
-
-    by_lot = layer.get("by_lot", {})
-    assert len(by_lot) >= 1, "by_lot must be populated for Basil fixture"
-
-    # Verify all by_lot refs point to valid activation ids
-    valid_ids = {a["id"] for a in layer["activations"]}
-    all_lot_refs = set()
-    for refs in by_lot.values():
-        all_lot_refs.update(refs)
-    assert all_lot_refs.issubset(valid_ids), "All by_lot refs must point to valid activation ids"
-
-    # Check that ALL seven expected lot keys are present in by_lot
-    lot_keys = set(by_lot.keys())
-    expected_lots = {"FORTUNE", "SPIRIT", "EROS", "MARRIAGE", "NECESSITY", "VICTORY", "NEMESIS"}
-    missing = expected_lots - lot_keys
-    assert not missing, f"Missing expected Basil audit lots in by_lot: {sorted(missing)}"
 
 
 def test_angle_activations_via_builder():
@@ -369,24 +325,26 @@ def test_angle_activations_via_builder():
 
 
 def test_empty_techniques_no_fake_unsupported():
-    """Empty/unsupported techniques do not generate fake unsupported W3+ techniques."""
+    """Empty techniques only generate supported v2 techniques."""
     for req in (MOSCOW_FIXTURE_REQUEST, BASIL_AUDIT_REQUEST):
         resp = client.post("/v1/activation-layer", json=req)
         assert resp.status_code == 200
         layer = resp.json()["activation_layer"]
         for a in layer["activations"]:
             assert a["technique"] in (
-                "transit_to_natal", "transit_to_angle", "transit_to_lot", "transit_planet_in_house",
-                "annual_profection", "monthly_profection",
-                "firdar_major", "firdar_minor",
-                "solar_return", "lunar_return",
-                "solar_arc", "secondary_progression",
+                "transit_to_natal",
+                "transit_to_angle",
+                "planetary_station",
+                "annual_profection",
+                "firdar_major",
+                "firdar_minor",
+                "solar_return",
                 "eclipse_window",
             ), f"Unexpected technique: {a['technique']}"
 
 
 def test_all_evidence_strings_include_frames():
-    """All evidence strings include frame references (transit, natal, angle, lot)."""
+    """All evidence strings include frame references."""
     for req in (MOSCOW_FIXTURE_REQUEST, BASIL_AUDIT_REQUEST):
         resp = client.post("/v1/activation-layer", json=req)
         assert resp.status_code == 200
@@ -395,58 +353,37 @@ def test_all_evidence_strings_include_frames():
         for a in layer["activations"]:
             ev = a.get("evidence", "").lower()
             tech = a["technique"]
-            if tech in ("transit_to_natal", "transit_planet_in_house"):
+            if tech in ("transit_to_natal", "transit_to_angle"):
                 assert "transit" in ev and "natal" in ev, \
                     f"Evidence missing frames: {a['evidence']}"
-            elif tech == "transit_to_angle":
-                assert "transit" in ev and "natal" in ev, \
-                    f"Evidence missing frames: {a['evidence']}"
-            elif tech == "transit_to_lot":
-                assert "transit" in ev and "lot" in ev, \
-                    f"Evidence missing frames: {a['evidence']}"
+            elif tech == "planetary_station":
+                assert "transit" in ev and "stationary" in ev, \
+                    f"Evidence missing station context: {a['evidence']}"
             elif tech == "annual_profection":
                 assert "annual profection" in ev, \
                     f"Evidence missing 'annual profection': {a['evidence']}"
-            elif tech == "monthly_profection":
-                assert "monthly profection" in ev, \
-                    f"Evidence missing 'monthly profection': {a['evidence']}"
             elif tech in ("firdar_major", "firdar_minor"):
                 assert "firdar lord" in ev, \
                     f"Evidence missing 'firdar lord': {a['evidence']}"
-            elif tech in ("solar_return", "lunar_return"):
+            elif tech == "solar_return":
                 assert "return" in ev, \
                     f"Evidence missing 'return': {a['evidence']}"
-            elif tech in ("solar_arc", "secondary_progression"):
-                assert "solar arc" in ev or "progressed" in ev or "Solar Arc" in ev, \
-                    f"Evidence missing progression context: {a['evidence']}"
             elif tech == "eclipse_window":
                 assert "eclipse" in ev, \
                     f"Evidence missing eclipse: {a['evidence']}"
 
 
 def test_s15_transit_targets_carry_natal_house():
-    """S15/F1: transit_to_natal/angle/lot activations expose the natal target house.
-
-    The API sphere resolver is house-first; without per-activation house the
-    house path was dead and quiet days rendered empty.
-    """
+    """S15/F1: transit_to_natal and transit_to_angle activations expose the natal target house."""
     layer = _basil_layer()
     activations = layer["activations"]
 
     t2n = [a for a in activations if a["technique"] == "transit_to_natal"]
     assert t2n, "fixture must produce transit_to_natal activations"
-    houses = layer.get("houses") or []
     assert all(isinstance(a.get("house"), int) and 1 <= a["house"] <= 12 for a in t2n)
 
-    # Cross-check a sample against the layer's own house cusps via lot debug.
-    t2l = [a for a in activations if a["technique"] == "transit_to_lot"]
-    assert t2l, "fixture must produce transit_to_lot activations"
-    for a in t2l:
-        lot_debug = a.get("debug", {}).get("lot")
-        assert lot_debug is not None
-        assert a.get("house") == lot_debug["house"], "lot activation house must equal lot natal house"
-
     t2a = [a for a in activations if a["technique"] == "transit_to_angle"]
+    assert t2a, "fixture must produce transit_to_angle activations"
     expected_angle_house = {"ASC": 1, "MC": 10, "DSC": 7}
     for a in t2a:
         assert a.get("house") == expected_angle_house.get(a.get("angle")), (
@@ -478,3 +415,74 @@ def test_s15_transit_house_matches_natal_longitude():
         assert a["house"] == ab._find_house(target_lon, houses), (
             f"{a['id']}: house {a['house']} != natal house of target longitude"
         )
+
+
+def test_transit_debug_metadata_populated():
+    """transit_to_natal and transit_to_angle include rich target/source debug metadata."""
+    from solarsage.utils.ephemeris import SIGNS
+
+    layer = _basil_layer()
+    transit_acts = [
+        a for a in layer["activations"]
+        if a["technique"] in ("transit_to_natal", "transit_to_angle")
+    ]
+    assert transit_acts
+    for a in transit_acts:
+        d = a["debug"]
+        assert isinstance(d["source_retrograde"], bool)
+        assert d["target_sign"] in SIGNS
+        assert d["target_house"] == a["house"]
+        assert isinstance(d["target_ruled_houses"], list)
+        assert d["chart_ruler"] == "MOON"  # Basil 1980-10-30 19:50 MSK has Cancer ASC
+        assert isinstance(d["applying"], bool)
+        assert d["applying"] == a["applying"]
+        if a["technique"] == "transit_to_natal":
+            assert isinstance(d["target_retrograde"], bool)
+        else:
+            assert d["target_retrograde"] is None
+            assert d["target_ruled_houses"] == []
+
+    # Basil WHOLE_SIGN Cancer H1 -> Moon rules H1
+    moon_target = next(
+        a for a in transit_acts
+        if a["technique"] == "transit_to_natal" and a["target_key"] == "MOON"
+    )
+    assert moon_target["debug"]["target_ruled_houses"] == [1]
+
+
+def test_conjunction_polarity_classification():
+    """Conjunction polarity depends deterministically on planetary benefic/malefic pair."""
+    from solarsage.services.activation_builder import _classify_polarity
+
+    # Benefics with non-malefic -> supportive
+    assert _classify_polarity("conjunction", "VENUS", "SUN") == "supportive"
+    assert _classify_polarity("conjunction", "JUPITER", "MOON") == "supportive"
+    assert _classify_polarity("conjunction", "JUPITER", "ASC") == "supportive"
+    assert _classify_polarity("conjunction", "SELENA", "SUN") == "supportive"
+
+    # Malefics with personal / angle / malefic -> tense
+    assert _classify_polarity("conjunction", "SATURN", "MOON") == "tense"
+    assert _classify_polarity("conjunction", "MARS", "ASC") == "tense"
+    assert _classify_polarity("conjunction", "SATURN", "SATURN") == "tense"
+    assert _classify_polarity("conjunction", "PLUTO", "VENUS") == "tense"
+    assert _classify_polarity("conjunction", "LILITH", "SUN") == "tense"
+
+    # Neutral or mixed-nature outer combinations -> mixed
+    assert _classify_polarity("conjunction", "SUN", "MOON") == "mixed"
+    assert _classify_polarity("conjunction", "MERCURY", "ASC") == "mixed"
+    assert _classify_polarity("conjunction", "SATURN", "URANUS") == "mixed"
+    assert _classify_polarity("conjunction", "JUPITER", "SATURN") == "mixed"
+    assert _classify_polarity("conjunction", "LILITH", "NEPTUNE") == "mixed"
+
+    # Non-conjunction aspects preserve fixed rules
+    assert _classify_polarity("trine", "SATURN", "MOON") == "supportive"
+    assert _classify_polarity("sextile", "MARS", "SUN") == "supportive"
+    assert _classify_polarity("square", "VENUS", "JUPITER") == "tense"
+    assert _classify_polarity("quincunx", "SUN", "MOON") == "neutral"
+
+    # End-to-end check on real Basil layer
+    layer = _basil_layer()
+    by_id = {a["id"]: a for a in layer["activations"]}
+    assert by_id["t2n__JUPITER__CONJUNCTION__MOON"]["polarity"] == "supportive"
+    assert by_id["t2a__JUPITER__CONJUNCTION__ASC"]["polarity"] == "supportive"
+    assert by_id["t2a__MERCURY__CONJUNCTION__ASC"]["polarity"] == "mixed"

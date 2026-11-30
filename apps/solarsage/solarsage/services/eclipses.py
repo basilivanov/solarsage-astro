@@ -2,13 +2,13 @@
 # AI_HEADER: MODULE_SIDECAR_ECLIPSES — Eclipse window activation calculation.
 # ROLE: Finds nearest solar/lunar eclipses within a configured window around
 #       the target date and generates conjunction activations for natal
-#       planets, angles, and lots within orb.
+#       planets and angles within high-precision orb (<= 2.0°).
 # ############################################################################
 
 # START_MODULE_CONTRACT: M-SIDECAR-ECLIPSES
 # purpose: Find nearest solar/lunar eclipses within days_before/days_after
 #          of the target JD. Generate conjunction ActivationEvidence for
-#          natal targets within orb_to_natal.
+#          natal planets and angles within orb <= 2.0°.
 # owns:
 #   - apps/solarsage/solarsage/services/eclipses.py
 # inputs: birth data, target data, house_system, canon config
@@ -34,7 +34,7 @@ from __future__ import annotations
 import os
 import pathlib
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime
 from functools import lru_cache
 from typing import Any
 
@@ -46,7 +46,7 @@ import yaml
 from solarsage.utils.ephemeris import (
     calculate_julian_day,
     calculate_houses_cusps,
-    calculate_solar_altitude,
+    julian_day_to_utc_iso,
 )
 
 # ── Eclipse type mapping ─────────────────────────────────────────────────────
@@ -120,15 +120,7 @@ def _load_canon_config() -> dict[str, Any]:
 
 
 def _jd_to_utc_iso(jd: float) -> str:
-    year, month, day, hour = swe.revjul(jd)
-    minute = (hour - int(hour)) * 60
-    second = (minute - int(minute)) * 60
-    dt = datetime(
-        int(year), int(month), int(day),
-        int(hour), int(minute), int(second),
-        tzinfo=timezone.utc,
-    )
-    return dt.isoformat()
+    return julian_day_to_utc_iso(jd)
 
 
 def _angular_distance(lon1: float, lon2: float) -> float:
@@ -136,20 +128,6 @@ def _angular_distance(lon1: float, lon2: float) -> float:
     if raw > 180.0:
         raw = 360.0 - raw
     return raw
-
-
-def _find_house(longitude: float, houses: list[dict[str, Any]]) -> int:
-    hlist = sorted(houses, key=lambda h: h.get("cusp", 0.0))
-    for i, house in enumerate(hlist):
-        cusp = house.get("cusp", 0.0)
-        next_i = (i + 1) % 12
-        next_cusp = hlist[next_i].get("cusp", 0.0)
-        if next_cusp < cusp:
-            next_cusp += 360.0
-        adj_lon = longitude + (360.0 if (next_cusp > 360.0 and longitude < cusp) else 0.0)
-        if cusp <= adj_lon < next_cusp:
-            return house["number"]
-    return hlist[-1]["number"]
 
 
 # START_BLOCK: ECLIPSE_SEARCH
@@ -262,30 +240,9 @@ def find_eclipses(
     if "MC" in natal_angles:
         natal_angles["IC"] = (natal_angles["MC"] + 180.0) % 360.0
 
-    # Natal lots
-    from solarsage.services.activation_builder import _compute_lots
-    natal_sun = natal_by_name.get("Sun", {})
-    natal_sun_lon = natal_sun.get("longitude", 0.0)
-    is_day = calculate_solar_altitude(natal_jd, birth_lat, birth_lon) > 0.0
-    asc_lon = natal_angles.get("ASC", 0.0)
-    dsc_lon = natal_angles.get("DSC", (asc_lon + 180.0) % 360.0)
-    lots = _compute_lots(
-        asc_lon=asc_lon,
-        sun_lon=natal_sun_lon,
-        moon_lon=natal_by_name.get("Moon", {}).get("longitude", 0.0),
-        mercury_lon=natal_by_name.get("Mercury", {}).get("longitude", 0.0),
-        venus_lon=natal_by_name.get("Venus", {}).get("longitude", 0.0),
-        jupiter_lon=natal_by_name.get("Jupiter", {}).get("longitude", 0.0),
-        saturn_lon=natal_by_name.get("Saturn", {}).get("longitude", 0.0),
-        dsc_lon=dsc_lon,
-        is_day=is_day,
-    )
-    for lot in lots:
-        lot["house"] = _find_house(lot["longitude"], natal_houses_raw)
-
     candidates = _find_eclipse_candidates(target_jd, config)
     activations: list[dict] = []
-    orb_to_natal = config["orb_to_natal"]
+    orb_to_natal = min(config["orb_to_natal"], 2.0)
     base_strength = config["strength"]
     days_before = config["days_before"]
     days_after = config["days_after"]
@@ -309,6 +266,9 @@ def find_eclipses(
         ecl_kind = cand["kind"]
         ecl_type = cand["type"]
         ecl_jd = cand["jd"]
+        active_from_iso = julian_day_to_utc_iso(ecl_jd - 7.0)
+        exact_at_iso = julian_day_to_utc_iso(ecl_jd)
+        active_until_iso = julian_day_to_utc_iso(ecl_jd + 7.0)
         days_delta = cand["days_delta"]
         abs_delta = cand["abs_delta"]
         window_limit = days_after if days_delta >= 0 else days_before
@@ -334,11 +294,15 @@ def find_eclipses(
                 "target_type": "planet",
                 "target_key": tkey,
                 "kind": f"{ecl_kind}_eclipse_window",
+                "source_planet": "ECLIPSE",
                 "source_frame": "eclipse",
                 "target_frame": "natal",
                 "target_planet": tkey,
                 "aspect": "conjunction",
                 "orb": round(orb, 4),
+                "active_from": active_from_iso,
+                "exact_at": exact_at_iso,
+                "active_until": active_until_iso,
                 "phase": "period",
                 "polarity": "mixed",
                 "strength": strength,
@@ -377,11 +341,15 @@ def find_eclipses(
                 "target_type": "angle",
                 "target_key": aname,
                 "kind": f"{ecl_kind}_eclipse_window",
+                "source_planet": "ECLIPSE",
                 "source_frame": "eclipse",
                 "target_frame": "angle",
                 "angle": aname,
                 "aspect": "conjunction",
                 "orb": round(orb, 4),
+                "active_from": active_from_iso,
+                "exact_at": exact_at_iso,
+                "active_until": active_until_iso,
                 "phase": "period",
                 "polarity": "mixed",
                 "strength": strength,
@@ -398,51 +366,6 @@ def find_eclipses(
                     "days_delta": round(days_delta, 4),
                     "eclipse_longitude": round(ecl_lon, 4),
                     "target_longitude": round(alon, 4),
-                    "angular_distance": round(orb, 4),
-                    "orb": round(orb, 4),
-                    "orb_factor": round(orb_factor, 4),
-                    "window_factor": round(window_factor, 4),
-                },
-            })
-
-        # Natal lots
-        for lot in lots:
-            llon = lot["longitude"]
-            orb = _angular_distance(ecl_lon, llon)
-            if orb > orb_to_natal:
-                continue
-            orb_factor = max(0, 1 - orb / orb_to_natal)
-            strength = round(min(1.0, base_strength * orb_factor * window_factor), 4)
-            lname = lot["name"]
-            aid = f"eclipse_window__{kind_prefix}__{ecl_type.upper()}__{cand['date_str']}__CONJUNCTION__NATAL_LOT_{lname}"
-            activations.append({
-                "id": aid,
-                "technique": "eclipse_window",
-                "technique_family": "eclipse",
-                "target_type": "lot",
-                "target_key": lname,
-                "kind": f"{ecl_kind}_eclipse_window",
-                "source_frame": "eclipse",
-                "target_frame": "lot",
-                "lot": lname,
-                "aspect": "conjunction",
-                "orb": round(orb, 4),
-                "phase": "period",
-                "polarity": "mixed",
-                "strength": strength,
-                "evidence": f"{ecl_kind.capitalize()} {ecl_type} eclipse conjunct lot {lname}, orb {round(orb, 4)}°, eclipse {cand['date_str'].replace('_', '-')}",
-                "debug": {
-                    **debug_base,
-                    "eclipse_kind": ecl_kind,
-                    "eclipse_type": ecl_type,
-                    "eclipse_retflag": cand["retflag"],
-                    "eclipse_jd": round(ecl_jd, 4),
-                    "eclipse_utc_iso": cand["utc_iso"],
-                    "eclipse_date": cand["date_str"],
-                    "target_jd": round(target_jd, 4),
-                    "days_delta": round(days_delta, 4),
-                    "eclipse_longitude": round(ecl_lon, 4),
-                    "target_longitude": round(llon, 4),
                     "angular_distance": round(orb, 4),
                     "orb": round(orb, 4),
                     "orb_factor": round(orb_factor, 4),

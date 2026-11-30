@@ -31,6 +31,7 @@ from dataclasses import replace
 
 import pytest
 
+from solarsage.core.versions import ACTIVATION_LAYER_VERSION, CALCULATION_VERSION
 from solarsage.schemas.activation import ActivationEvidence, ActivationLayer
 from solarsage.services import calculation_core
 from solarsage.services import activation_builder as builder
@@ -50,8 +51,8 @@ def _layer() -> ActivationLayer:
         "debug": {},
     }
     return ActivationLayer(
-        calculation_version="ss-calc-1.3.0",
-        activation_layer_version="activation-layer-1.0.0",
+        calculation_version=CALCULATION_VERSION,
+        activation_layer_version=ACTIVATION_LAYER_VERSION,
         target_date="2026-07-31",
         target_time="12:00",
         target_tz="Europe/Moscow",
@@ -74,12 +75,19 @@ def _layer() -> ActivationLayer:
                 **common,
             ),
             ActivationEvidence(
-                id="lot",
-                technique="transit_to_lot",
-                target_type="lot",
-                target_key="FORTUNE",
-                lot="FORTUNE",
-                **common,
+                id="station",
+                technique="planetary_station",
+                technique_family="transit",
+                source_planet="MERCURY",
+                target_type="planet",
+                target_key="MERCURY",
+                target_planet="MERCURY",
+                kind="station_retrograde",
+                phase="exact",
+                strength=1.0,
+                polarity="tense",
+                evidence="test station",
+                debug={},
             ),
         ],
         by_planet={},
@@ -108,7 +116,7 @@ def test_calculation_core_enriches_only_planet_target_speed(monkeypatch: pytest.
         is_day=True,
         sect_polar_condition=None,
         angles={"ASC": 100.0},
-        lots=({"name": "FORTUNE", "longitude": 100.0, "house": 1, "formula": "test"},),
+        lots=(),
     )
     calls: list[dict] = []
 
@@ -126,7 +134,7 @@ def test_calculation_core_enriches_only_planet_target_speed(monkeypatch: pytest.
         target_date="2026-07-31",
         target_time="12:00",
         target_tz="Europe/Moscow",
-        techniques=["transit_to_natal", "transit_to_angle", "transit_to_lot"],
+        techniques=["transit_to_natal", "transit_to_angle", "planetary_station"],
         natal_context=natal_context,
     )
 
@@ -135,7 +143,7 @@ def test_calculation_core_enriches_only_planet_target_speed(monkeypatch: pytest.
     by_id = {activation.id: activation for activation in result.activations}
     assert by_id["planet"].debug["target_speed_deg_per_hour"] == pytest.approx(0.1)
     assert "target_speed_deg_per_hour" not in by_id["angle"].debug
-    assert "target_speed_deg_per_hour" not in by_id["lot"].debug
+    assert "target_speed_deg_per_hour" not in by_id["station"].debug
     for speed in (None, float("nan")):
         missing_speed_context = replace(
             natal_context,

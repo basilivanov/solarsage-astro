@@ -120,7 +120,7 @@ def test_convergence_timing_scope_preserves_relevant_timing_and_raw_facts() -> N
         "target_time": "12:00",
         "target_tz": "Europe/Moscow",
         "house_system": "PLACIDUS",
-        "techniques": ["transit_to_natal", "transit_to_angle", "transit_to_lot"],
+        "techniques": ["transit_to_natal", "transit_to_angle"],
     }
     full = calculate_activation_layer(**kwargs)
     scoped = calculate_activation_layer(**kwargs, timing_scope="convergence_eligible")

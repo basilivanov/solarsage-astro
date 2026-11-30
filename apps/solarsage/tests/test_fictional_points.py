@@ -401,7 +401,7 @@ def test_activation_builder_excludes_fictional_points_when_absent_from_orb_profi
         target_time="12:00",
         target_tz="Europe/Moscow",
         house_system="PLACIDUS",
-        techniques=["transit_to_natal", "transit_to_angle", "transit_to_lot", "transit_planet_in_house"],
+        techniques=["transit_to_natal", "transit_to_angle"],
     )
     fictional_names = {"Lilith", "Selena", "NorthNode", "SouthNode"}
     fictional_keys = {"LILITH", "SELENA", "NORTH_NODE", "SOUTH_NODE"}

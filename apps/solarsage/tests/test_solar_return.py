@@ -215,9 +215,7 @@ def test_solar_return_only_when_requested():
     })
     assert resp.status_code == 200
     techniques = {a["technique"] for a in resp.json()["activation_layer"]["activations"]}
-    assert "solar_return" in techniques
-    assert "lunar_return" not in techniques
-    assert "firdar_major" not in techniques
+    assert techniques == {"solar_return"}
 
 
 def test_solar_return_deterministic():
@@ -395,12 +393,110 @@ def test_strength_missing_solar_return_key():
         _get_return_strength(rules, "solar_return_angle_in_natal_house")
 
 
-def test_strength_missing_lunar_return_key():
-    """Missing lunar_return_moon_house raises KeyError."""
-    from solarsage.services.activation_builder import _get_return_strength
-    from solarsage.services.activation_builder import _load_activation_rules
-    rules = _load_activation_rules()
-    period_base = rules.get("activation_strength", {}).get("return_base", {})
-    del period_base["lunar_return_moon_house"]
-    with pytest.raises(KeyError, match="lunar_return_moon_house"):
-        _get_return_strength(rules, "lunar_return_moon_house")
+# ── Returns service edge / refinement / error paths ──────────────────────
+
+
+def test_find_solar_return_jd_wraparound_and_refinement(monkeypatch):
+    """Covers 360-degree residual wraparound and second-pass refinement in find_solar_return_jd."""
+    import swisseph as swe
+    from solarsage.services import returns as returns_module
+
+    # 1. Exact wraparound residual <= 0.001 without refinement (359.9999 vs 0.0005 -> 0.0006 <= 0.001)
+    monkeypatch.setattr(returns_module, "cross_ut_checked", lambda fn, target, start, flags: 2461000.5)
+    monkeypatch.setattr(returns_module, "calc_ut_checked", lambda jd, body, flags: ((0.0005, 0.0, 1.0, 1.0), 0))
+    jd = returns_module.find_solar_return_jd(
+        natal_sun_longitude=359.9999,
+        birth_month=3,
+        birth_day=20,
+        target_year=2026,
+    )
+    assert jd == 2461000.5
+
+    # 2. Refinement branch reduces residual below 0.001 and returns refined_jd
+    cross_calls = {"n": 0}
+
+    def fake_cross_refine(fn, target, start, flags):
+        cross_calls["n"] += 1
+        return 2461000.5 if cross_calls["n"] == 1 else 2461000.52
+
+    monkeypatch.setattr(returns_module, "cross_ut_checked", fake_cross_refine)
+    monkeypatch.setattr(
+        returns_module,
+        "calc_ut_checked",
+        lambda jd, body, flags: ((0.0020 if jd < 2461000.51 else 359.9998, 0.0, 1.0, 1.0), 0),
+    )
+    refined = returns_module.find_solar_return_jd(
+        natal_sun_longitude=359.9999,
+        birth_month=3,
+        birth_day=20,
+        target_year=2026,
+    )
+    assert refined == 2461000.52
+
+    # 3. Refinement still leaves residual > 0.001, or refinement raises swe.Error -> ValueError
+    monkeypatch.setattr(returns_module, "cross_ut_checked", lambda fn, target, start, flags: 2461000.5)
+    monkeypatch.setattr(returns_module, "calc_ut_checked", lambda jd, body, flags: ((10.0, 0.0, 1.0, 1.0), 0))
+    with pytest.raises(ValueError, match="exceeds required 0.001"):
+        returns_module.find_solar_return_jd(
+            natal_sun_longitude=10.05,
+            birth_month=3,
+            birth_day=20,
+            target_year=2026,
+        )
+
+    refine_err_calls = {"n": 0}
+
+    def fake_cross_refine_err(fn, target, start, flags):
+        refine_err_calls["n"] += 1
+        if refine_err_calls["n"] == 1:
+            return 2461000.5
+        raise swe.Error("refine fail")
+
+    monkeypatch.setattr(returns_module, "cross_ut_checked", fake_cross_refine_err)
+    with pytest.raises(ValueError, match="exceeds required 0.001"):
+        returns_module.find_solar_return_jd(
+            natal_sun_longitude=10.05,
+            birth_month=3,
+            birth_day=20,
+            target_year=2026,
+        )
+
+    # 4. cross_ut_checked returning <= 0 -> ValueError
+    monkeypatch.setattr(returns_module, "cross_ut_checked", lambda fn, target, start, flags: 0.0)
+    with pytest.raises(ValueError, match="invalid JD"):
+        returns_module.find_solar_return_jd(
+            natal_sun_longitude=10.0,
+            birth_month=3,
+            birth_day=20,
+            target_year=2026,
+        )
+
+    # 5. cross_ut_checked raising swe.Error -> ValueError
+    def fake_cross_err(*args, **kwargs):
+        raise swe.Error("boom")
+
+    monkeypatch.setattr(returns_module, "cross_ut_checked", fake_cross_err)
+    with pytest.raises(ValueError, match="crossing not found"):
+        returns_module.find_solar_return_jd(
+            natal_sun_longitude=10.0,
+            birth_month=3,
+            birth_day=20,
+            target_year=2026,
+        )
+
+
+def test_calculate_solar_return_missing_natal_sun_raises(monkeypatch):
+    """Missing natal Sun position raises ValueError."""
+    from solarsage.services import returns as returns_module
+
+    monkeypatch.setattr(returns_module, "calculate_positions", lambda jd: [{"name": "Moon", "longitude": 10.0}])
+    with pytest.raises(ValueError, match="Could not find natal Sun position"):
+        returns_module.calculate_solar_return(
+            birth_date="1980-10-30",
+            birth_time="19:50",
+            birth_tz="Europe/Moscow",
+            birth_lat=67.9394,
+            birth_lon=32.8144,
+            target_year=2026,
+            house_system="PLACIDUS",
+        )

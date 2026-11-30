@@ -62,6 +62,34 @@ async def test_natal_endpoint():
 
         # Check houses (12 houses)
         assert len(data["houses"]) == 12
+        for h in data["houses"]:
+            assert h["ruler"] is not None
+            assert h["modern_ruler"] is not None
+        assert data["chart_ruler"] == data["houses"][0]["ruler"]
+
+        # Scorpio / Aquarius / Pisces distinguish traditional vs modern ruler
+        modern_only_by_sign = {
+            "Scorpio": ("MARS", "PLUTO"),
+            "Aquarius": ("SATURN", "URANUS"),
+            "Pisces": ("JUPITER", "NEPTUNE"),
+        }
+        for h in data["houses"]:
+            if h["sign"] in modern_only_by_sign:
+                trad, mod = modern_only_by_sign[h["sign"]]
+                assert h["ruler"] == trad
+                assert h["modern_ruler"] == mod
+            else:
+                assert h["modern_ruler"] == h["ruler"]
+
+        # Planet.ruled_houses covers both traditional domicile and modern co-rulership
+        by_planet = {p["name"].upper(): p for p in data["planets"]}
+        for pname, pdata in by_planet.items():
+            expected_ruled = sorted(
+                h["number"]
+                for h in data["houses"]
+                if h["ruler"] == pname or h["modern_ruler"] == pname
+            )
+            assert pdata["ruled_houses"] == expected_ruled
 
         # Check special points (ASC, MC, etc)
         assert len(data["special_points"]) >= 4
@@ -87,3 +115,8 @@ async def test_natal_high_latitude():
 
         # High latitude should use WHOLE_SIGN
         assert data["house_system"] == "WHOLE_SIGN"
+        assert len(data["houses"]) == 12
+        assert data["chart_ruler"] == data["houses"][0]["ruler"]
+        # Basil ASC ~ Cancer -> Moon chart_ruler, houses cover all 12 signs 1:1
+        by_planet = {p["name"].upper(): p for p in data["planets"]}
+        assert any(by_planet[p]["ruled_houses"] for p in ("URANUS", "NEPTUNE", "PLUTO"))

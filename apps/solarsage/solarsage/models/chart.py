@@ -38,6 +38,7 @@ class NatalChart:
     houses: List[Dict[str, Any]]
     special_points: List[Dict[str, Any]]
     house_system: str
+    chart_ruler: str | None = None
 
 
 @dataclass

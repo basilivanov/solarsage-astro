@@ -20,7 +20,7 @@
 #   - HTTP routes and offline replay call these same functions.
 #   - Returned models serialize identically for identical inputs.
 #   - Target-speed debug uses only finite speed from the exact natal context;
-#     angle, lot, missing, and invalid speeds never receive a fallback.
+#     angle, missing, and invalid speeds never receive a fallback.
 # failure_policy: propagates validation and calculation errors fail-closed.
 # END_MODULE_CONTRACT: M-SIDECAR-CALCULATION-CORE
 
@@ -102,6 +102,7 @@ def calculate_natal_response(
         houses=[House(**item) for item in chart.houses],
         special_points=[SpecialPoint(**item) for item in chart.special_points],
         house_system=chart.house_system,
+        chart_ruler=chart.chart_ruler,
     )
 # END_BLOCK: NATAL
 
@@ -220,7 +221,7 @@ def calculate_activation_layer(
 
 # START_BLOCK: ACTIVATION_GRID
 _BIRTH_TIME_PATTERN = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
-_TIMING_TECHNIQUES = frozenset({"transit_to_natal", "transit_to_angle", "transit_to_lot"})
+_TIMING_TECHNIQUES = frozenset({"transit_to_natal", "transit_to_angle"})
 
 
 def validate_birth_time_grid(birth_times: Sequence[str]) -> tuple[str, ...]:

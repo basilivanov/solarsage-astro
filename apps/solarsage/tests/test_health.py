@@ -29,6 +29,7 @@ pytestmark = pytest.mark.usefixtures("moshier_mode")
 from httpx import AsyncClient, ASGITransport
 
 from solarsage.app import app
+from solarsage.core.versions import CALCULATION_VERSION
 
 
 @pytest.mark.asyncio
@@ -45,7 +46,8 @@ async def test_health_endpoint():
         assert "version" in data
         assert "ephemeris_path" in data
         assert "calculation_version" in data
-        assert data["calculation_version"] == "ss-calc-1.3.0"
+        assert data["calculation_version"] == CALCULATION_VERSION
+        assert data["calculation_version"] == "ss-calc-2.0.0"
         assert "release_sha" in data
         assert isinstance(data["release_sha"], str) and data["release_sha"]
 

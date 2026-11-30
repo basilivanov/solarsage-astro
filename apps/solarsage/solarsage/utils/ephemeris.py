@@ -26,6 +26,8 @@
 # START_MODULE_MAP: M-SOLARSAGE-EPHEMERIS-UTILS
 # public_entrypoints:
 #   - get_sign
+#   - get_sign_ruler
+#   - get_sign_modern_ruler
 #   - calculate_julian_day
 #   - calculate_positions
 #   - calculate_fictional_points
@@ -84,6 +86,28 @@ SIGNS = [
     "Libra", "Scorpio", "Sagittarius", "Capricorn", "Aquarius", "Pisces"
 ]
 
+SIGN_RULERS: dict[str, str] = {
+    "Aries": "MARS",
+    "Taurus": "VENUS",
+    "Gemini": "MERCURY",
+    "Cancer": "MOON",
+    "Leo": "SUN",
+    "Virgo": "MERCURY",
+    "Libra": "VENUS",
+    "Scorpio": "MARS",
+    "Sagittarius": "JUPITER",
+    "Capricorn": "SATURN",
+    "Aquarius": "SATURN",
+    "Pisces": "JUPITER",
+}
+
+SIGN_MODERN_RULERS: dict[str, str] = {
+    **SIGN_RULERS,
+    "Scorpio": "PLUTO",
+    "Aquarius": "URANUS",
+    "Pisces": "NEPTUNE",
+}
+
 
 # START_BLOCK: EPHEMERIS_HELPERS
 def get_sign(longitude: float) -> str:
@@ -93,6 +117,20 @@ def get_sign(longitude: float) -> str:
     W-SOLARSAGE-SVC: Centralized sign calculation.
     """
     return SIGNS[int(_normalize_longitude(longitude) / 30.0) % 12]
+
+
+def get_sign_ruler(sign: str) -> str:
+    """Return traditional domicile ruler for a zodiac sign."""
+    if sign not in SIGN_RULERS:
+        raise ValueError(f"Unknown sign: '{sign}'. Valid signs: {', '.join(SIGN_RULERS)}")
+    return SIGN_RULERS[sign]
+
+
+def get_sign_modern_ruler(sign: str) -> str:
+    """Return modern ruler for a zodiac sign."""
+    if sign not in SIGN_MODERN_RULERS:
+        raise ValueError(f"Unknown sign: '{sign}'. Valid signs: {', '.join(SIGN_MODERN_RULERS)}")
+    return SIGN_MODERN_RULERS[sign]
 
 
 def calculate_julian_day(date_str: str, time_str: str, tz_str: str) -> float:
@@ -338,10 +376,13 @@ def calculate_houses_cusps(
     # Houses (12 cusps)
     houses = []
     for i, cusp in enumerate(cusps, start=1):
+        sign = get_sign(cusp)
         houses.append({
             "number": i,
             "cusp": cusp,
-            "sign": get_sign(cusp),
+            "sign": sign,
+            "ruler": get_sign_ruler(sign),
+            "modern_ruler": get_sign_modern_ruler(sign),
         })
 
     # Special points (ASC, MC, DSC, IC, ARMC, Vertex)

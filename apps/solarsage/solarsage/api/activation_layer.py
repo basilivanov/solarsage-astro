@@ -126,8 +126,8 @@ class ActivationLayerGridResponse(BaseModel):
 async def post_activation_layer(request: ActivationLayerRequest) -> ActivationLayerResponse:
     """Calculate activation layer for a given birth chart and target date.
 
-    W3.4: solar_return and lunar_return support with optional current_location
-    for return chart location.
+    Supports transit, planetary_station, annual_profection, firdar, solar_return
+    (with optional current_location), and eclipse_window.
     """
     try:
         layer = calculate_activation_layer(

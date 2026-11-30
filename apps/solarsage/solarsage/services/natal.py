@@ -16,7 +16,9 @@
 # side_effects: none (pure ephemeris computation).
 # emitted_logs: none.
 # invariants:
-#   - positions holds strictly the 10 physical planets, each with integer house 1..12.
+#   - positions holds strictly the 10 physical planets, each with integer house 1..12
+#     and sorted ruled_houses (traditional domicile + modern co-rulership).
+#   - houses hold traditional ruler and modern_ruler; chart_ruler is house 1 ruler.
 #   - angle special points (ASC, MC, DSC, IC, ARMC) keep house=None;
 #     non-angle special points (Vertex, Lilith, Selena, NorthNode, SouthNode)
 #     receive integer house 1..12.
@@ -90,12 +92,21 @@ class NatalService:
             jd, latitude, longitude, house_system=house_system
         )
 
-        # Populate natal house (1..12) on all 10 physical planets
+        # Populate natal house (1..12) and ruled houses on all 10 physical planets
         enriched_positions: list[dict[str, Any]] = []
         for pos in positions:
             item = dict(pos)
             item["house"] = find_house_for_longitude(item["longitude"], houses)
+            planet_upper = item["name"].strip().upper()
+            item["ruled_houses"] = sorted(
+                int(house["number"])
+                for house in houses
+                if house.get("ruler") == planet_upper or house.get("modern_ruler") == planet_upper
+            )
             enriched_positions.append(item)
+
+        first_house = next((house for house in houses if int(house["number"]) == 1), None)
+        chart_ruler = first_house.get("ruler") if first_house else None
 
         # Append fictional points and populate house on non-angle special points
         fictional_points = calculate_fictional_points(jd)
@@ -119,5 +130,6 @@ class NatalService:
             houses=houses,
             special_points=special_points,
             house_system=resolved_house_system,
+            chart_ruler=chart_ruler,
         )
 # END_BLOCK: NATAL_SERVICE

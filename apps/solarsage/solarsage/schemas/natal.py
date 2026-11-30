@@ -15,8 +15,9 @@
 # side_effects: none (pure schemas).
 # emitted_logs: none.
 # invariants:
-#   - Planet.house, SpecialPoint.house, SpecialPoint.speed, and
-#     SpecialPoint.retrograde remain optional for backwards compatibility.
+#   - Planet.house, Planet.ruled_houses, House.ruler, House.modern_ruler,
+#     NatalResponse.chart_ruler, SpecialPoint.house, SpecialPoint.speed, and
+#     SpecialPoint.retrograde remain backwards compatible.
 # failure_policy: pydantic.ValidationError on invalid inputs.
 # END_MODULE_CONTRACT: M-SIDECAR-SCHEMA-NATAL
 
@@ -56,6 +57,7 @@ class Planet(BaseModel):
     sign: str         # zodiac sign
     retrograde: bool
     house: int | None = None
+    ruled_houses: list[int] = Field(default_factory=list)
 
 
 class House(BaseModel):
@@ -63,6 +65,8 @@ class House(BaseModel):
     number: int
     cusp: float  # degrees
     sign: str
+    ruler: str | None = None
+    modern_ruler: str | None = None
 
 
 class SpecialPoint(BaseModel):
@@ -81,4 +85,5 @@ class NatalResponse(BaseModel):
     houses: list[House]
     special_points: list[SpecialPoint]
     house_system: str  # e.g., "PLACIDUS", "WHOLE_SIGN"
+    chart_ruler: str | None = None
 # END_BLOCK: NATAL_SCHEMAS

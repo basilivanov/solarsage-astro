@@ -1,5 +1,5 @@
 {
-  "activation_layer_version": "al-1.1",
+  "activation_layer_version": "al-2.0",
   "activations": [
     {
       "active": true,
@@ -80,9 +80,9 @@
       "t2n__MOON__OPPOSITION__PLUTO"
     ]
   },
-  "calculation_version": "ss-calc-1.2.0",
+  "calculation_version": "ss-calc-2.0.0",
   "house_system": "WHOLE_SIGN",
-  "schema_version": "activation-layer.v1",
+  "schema_version": "activation-layer.v2",
   "target_date": "2026-07-08",
   "target_time": "12:00",
   "target_tz": "Europe/Moscow",

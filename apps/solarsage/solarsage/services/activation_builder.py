@@ -1,30 +1,35 @@
 # ############################################################################
 # AI_HEADER: MODULE_SIDECAR_ACTIVATION_BUILDER — sidecar activation layer builder.
-# ROLE: W3.1+ transit, profection, firdar, return, progression, and eclipse
-#       activation extraction.
-#       Supports transit_to_natal, transit_to_angle, transit_to_lot,
-#       transit_planet_in_house, annual_profection, monthly_profection,
-#       firdar_major, firdar_minor, solar_return, lunar_return, solar_arc,
-#       secondary_progression, and eclipse_window.
+# ROLE: High-precision transit (aspects + stations), profection, firdar, return,
+#       and eclipse activation extraction (al-2.0 / ss-calc-2.0.0).
+#       Supports transit_to_natal, transit_to_angle, planetary_station,
+#       annual_profection, firdar_major, firdar_minor, solar_return, and
+#       eclipse_window.
 # ############################################################################
 
 # START_MODULE_CONTRACT: M-SIDECAR-ACTIVATION-BUILDER
 # purpose: Build deterministic activation layers and reusable natal/target
-#   calculation contexts across transit, profection, firdar, return,
-#   progression, and eclipse techniques.
+#   calculation contexts across the 8 active high-signal techniques (transit
+#   aspects, planetary stations, annual profection, firdar, solar return,
+#   and eclipse window).
 # owns:
 #   - apps/solarsage/solarsage/services/activation_builder.py
 # inputs: birth/target event coordinates, house system, requested techniques,
 #   optional current location, timing_scope, and precomputed contexts/solver.
 # outputs: ActivationLayer Pydantic model with deterministic activations and indexes.
-# dependencies: pyyaml, solarsage.services.{firdar,progressions,returns,eclipses,transit_timing},
+# dependencies: pyyaml, swisseph, solarsage.core.ephemeris_runtime,
+#   solarsage.services.{firdar,returns,eclipses,transit_timing},
 #   solarsage.schemas.activation, solarsage.utils.ephemeris.
 # side_effects: Swiss Ephemeris evaluations and process-local canon YAML caches.
 # emitted_logs: none.
 # invariants:
+#   - Only the 8 active high-signal techniques are supported; deferred/legacy
+#     techniques emit unsupported_technique_deferred warnings and are skipped.
 #   - Fictional points (Lilith, Selena, NorthNode; SouthNode is omitted as a mirror
 #     axis in transit_to_natal) enter transit_to_natal only when configured in
 #     orb_profile_default, using major aspects only and never fictional-to-fictional pairs.
+#   - Planetary stations are detected within +-2 local days via single-body
+#     calc_ut_checked without inflating calculate_positions call budget.
 #   - 10 physical planets behavior and call-budget invariants stay unchanged.
 # failure_policy: fails closed on invalid contexts/orbs; timing failures emit typed warnings.
 # END_MODULE_CONTRACT: M-SIDECAR-ACTIVATION-BUILDER
@@ -41,13 +46,17 @@
 #   - build_activation_layer
 #   - safe_replace_year
 # semantic_blocks:
-#   - CANON_AND_MATH: YAML loaders, orb resolution, house/lot geometry, and builders.
+#   - CANON_AND_MATH: YAML loaders, orb/polarity resolution, house geometry, and date helpers.
 #   - PRECOMPUTED_CONTEXTS: invariant natal and target calculation context builders.
 #   - FICTIONAL_TIMING: request-scoped timing solver for Lilith, Selena, and Lunar Nodes.
 #   - TECHNIQUE_BUILDERS: per-technique activation extraction helpers.
 #   - LAYER_ORCHESTRATION: top-level build_activation_layer entrypoint.
 # owned_tests:
 #   - apps/solarsage/tests/test_activation_transits.py
+#   - apps/solarsage/tests/test_planetary_station.py
+#   - apps/solarsage/tests/test_profections.py
+#   - apps/solarsage/tests/test_solar_return.py
+#   - apps/solarsage/tests/test_eclipse_window.py
 #   - apps/solarsage/tests/test_activation_grid.py
 #   - apps/solarsage/tests/test_activation_target_speed.py
 #   - apps/solarsage/tests/test_fictional_points.py
@@ -55,23 +64,23 @@
 
 from __future__ import annotations
 
-import calendar
 import os
 import pathlib
 from copy import deepcopy
 from dataclasses import dataclass, field
-from datetime import date as Date, timedelta
+from datetime import date as Date, datetime, timedelta, timezone
 from functools import lru_cache
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
+import swisseph as swe
 import yaml
 
+from solarsage.core.ephemeris_runtime import calc_ut_checked
 from solarsage.core.versions import ACTIVATION_LAYER_VERSION, CALCULATION_VERSION
 from solarsage.services import firdar as firdar_service
 from solarsage.services.returns import (
-    calculate_lunar_return,
     calculate_solar_return,
-    find_next_lunar_return_jd,
     find_solar_return_jd,
 )
 from solarsage.services.transit_timing import (
@@ -82,6 +91,7 @@ from solarsage.services.transit_timing import (
 )
 from solarsage.schemas.activation import ActivationLayer, ActivationEvidence
 from solarsage.utils.ephemeris import (
+    PLANETS,
     calculate_fictional_points,
     calculate_julian_day,
     calculate_positions,
@@ -89,6 +99,8 @@ from solarsage.utils.ephemeris import (
     calculate_houses_cusps,
     find_house_for_longitude,
     get_sign,
+    get_sign_modern_ruler,
+    get_sign_ruler,
     julian_day_to_utc_iso,
 )
 
@@ -150,13 +162,36 @@ def _is_fictional_orb_enabled(rules: dict[str, Any], canonical_key: str) -> bool
     return _fictional_profile_orb(profile, canonical_key) is not None
 
 
+_BENEFICS = frozenset({"VENUS", "JUPITER", "SELENA"})
+_MALEFICS = frozenset({"MARS", "SATURN", "PLUTO", "LILITH"})
+_PERSONAL_OR_ANGLES = frozenset({
+    "SUN", "MOON", "MERCURY", "VENUS", "MARS",
+    "ASC", "MC", "DSC", "IC",
+})
+
+
 # Polarity classification
-def _classify_polarity(aspect_name: str) -> str:
+def _classify_polarity(
+    aspect_name: str,
+    source_planet: str | None = None,
+    target_key: str | None = None,
+) -> str:
     if aspect_name in ("trine", "sextile"):
         return "supportive"
     if aspect_name in ("square", "opposition", "semi_square", "sesqui_quadrate"):
         return "tense"
     if aspect_name == "conjunction":
+        if source_planet and target_key:
+            src_key = _canonical_body_key(source_planet)
+            tgt_key = _canonical_body_key(target_key)
+            if (src_key in _BENEFICS and tgt_key not in _MALEFICS) or (
+                tgt_key in _BENEFICS and src_key not in _MALEFICS
+            ):
+                return "supportive"
+            if (src_key in _MALEFICS and tgt_key in (_PERSONAL_OR_ANGLES | _MALEFICS)) or (
+                tgt_key in _MALEFICS and src_key in (_PERSONAL_OR_ANGLES | _MALEFICS)
+            ):
+                return "tense"
         return "mixed"
     return "neutral"
 
@@ -231,12 +266,7 @@ def _get_aspect_weight(rules: dict, aspect_name: str) -> float:
     return float(weights.get(aspect_name.upper(), 0.5))
 
 
-# ── Angle helpers ────────────────────────────────────────────────────────────
-
-def _normalize_longitude(lon: float) -> float:
-    """Normalize to 0..360."""
-    return lon % 360.0
-
+# ── Angle & house helpers ────────────────────────────────────────────────────
 
 def _angular_distance(lon1: float, lon2: float) -> float:
     """Shortest angular distance between two longitudes, normalized to 0..180."""
@@ -244,13 +274,6 @@ def _angular_distance(lon1: float, lon2: float) -> float:
     if raw > 180.0:
         raw = 360.0 - raw
     return raw
-
-
-# ── Lot calculations ─────────────────────────────────────────────────────────
-
-
-def _normalize_degrees(val: float) -> float:
-    return val % 360.0
 
 
 def _find_house(longitude: float, houses: list[dict[str, Any]]) -> int:
@@ -262,209 +285,25 @@ def _find_house(longitude: float, houses: list[dict[str, Any]]) -> int:
     return hlist[-1]["number"]
 
 
-def _compute_lots(
-    asc_lon: float,
-    sun_lon: float,
-    moon_lon: float,
-    mercury_lon: float,
-    venus_lon: float,
-    jupiter_lon: float,
-    saturn_lon: float,
-    dsc_lon: float,
-    is_day: bool,
-) -> list[dict[str, Any]]:
-    """Compute the seven requested lots with debug fields."""
-    # ── Helper for two-operand Hermetic lots ──
-    def lot(a: float, b: float, c: float) -> float:
-        return _normalize_degrees(a + b - c)
-
-    spirit_day = lot(asc_lon, sun_lon, moon_lon)
-    spirit_night = lot(asc_lon, moon_lon, sun_lon)
-    fortune_day = lot(asc_lon, moon_lon, sun_lon)
-    fortune_night = lot(asc_lon, sun_lon, moon_lon)
-
-    if is_day:
-        fortune_lon = fortune_day
-        spirit_lon = spirit_day
-    else:
-        fortune_lon = fortune_night
-        spirit_lon = spirit_night
-
-    return [
-        {
-            "name": "FORTUNE",
-            "longitude": fortune_lon,
-            "formula": "fortune_day_asc_moon_sun" if is_day else "fortune_night_asc_sun_moon",
-        },
-        {
-            "name": "SPIRIT",
-            "longitude": spirit_lon,
-            "formula": "spirit_day_asc_sun_moon" if is_day else "spirit_night_asc_moon_sun",
-        },
-        {
-            "name": "EROS",
-            "longitude": _normalize_degrees(asc_lon + venus_lon - spirit_lon) if is_day
-                         else _normalize_degrees(asc_lon + spirit_lon - venus_lon),
-            "formula": "eros_day_asc_venus_spirit" if is_day else "eros_night_asc_spirit_venus",
-        },
-        {
-            "name": "NECESSITY",
-            "longitude": _normalize_degrees(asc_lon + fortune_lon - mercury_lon) if is_day
-                         else _normalize_degrees(asc_lon + mercury_lon - fortune_lon),
-            "formula": "necessity_day_asc_fortune_mercury" if is_day else "necessity_night_asc_mercury_fortune",
-        },
-        {
-            "name": "VICTORY",
-            "longitude": _normalize_degrees(asc_lon + jupiter_lon - spirit_lon) if is_day
-                         else _normalize_degrees(asc_lon + spirit_lon - jupiter_lon),
-            "formula": "victory_day_asc_jupiter_spirit" if is_day else "victory_night_asc_spirit_jupiter",
-        },
-        {
-            "name": "NEMESIS",
-            "longitude": _normalize_degrees(asc_lon + fortune_lon - saturn_lon) if is_day
-                         else _normalize_degrees(asc_lon + saturn_lon - fortune_lon),
-            "formula": "nemesis_day_asc_fortune_saturn" if is_day else "nemesis_night_asc_saturn_fortune",
-        },
-        {
-            # MARRIAGE: non-reversing formula ASC + DSC - Venus
-            "name": "MARRIAGE",
-            "longitude": _normalize_degrees(asc_lon + dsc_lon - venus_lon),
-            "formula": "marriage_asc_dsc_venus_non_reversing",
-        },
-    ]
-
-
-# ── Build a single transit->target aspect activation ─────────────────────────
-
 def _build_aspect_id(prefix: str, source: str, aspect: str, target: str) -> str:
     """Deterministic stable ID."""
     return f"{prefix}__{source.upper()}__{aspect.upper()}__{target.upper()}"
 
 
-def _build_planet_in_house_id(planet: str, house: int) -> str:
-    return f"tih__{planet.upper()}__{house}"
-
-
-def _build_aspect_activation(
-    *,
-    technique: str,
-    family: str,
-    source_planet: str,
-    source_longitude: float,
-    target_key: str,
-    target_type: str,
-    target_frame: str,
-    target_longitude: float,
-    aspect_name: str,
-    orb: float,
-    applying: bool | None,
-    phase: str,
-    strength: float,
-    polarity: str,
-    active_from: str | None = None,
-    exact_at: str | None = None,
-    active_until: str | None = None,
-    evidence: str,
-    debug: dict[str, Any] | None = None,
-    angle: str | None = None,
-    lot: str | None = None,
-    house: int | None = None,
-) -> ActivationEvidence:
-    aid = _build_aspect_id(
-        {"transit_to_natal": "t2n", "transit_to_angle": "t2a", "transit_to_lot": "t2l"}.get(technique, "t2x"),
-        source_planet, aspect_name, target_key,
-    )
-    return ActivationEvidence(
-        id=aid,
-        technique=technique,
-        technique_family=family,
-        target_type=target_type,
-        target_key=target_key,
-        kind=aspect_name,
-        source_planet=source_planet,
-        source_frame="transit",
-        target_frame=target_frame,
-        target_planet=target_key if target_type == "planet" else None,
-        aspect=aspect_name,
-        orb=round(orb, 4),
-        applying=applying,
-        active_from=active_from,
-        exact_at=exact_at,
-        active_until=active_until,
-        phase=phase,
-        strength=round(strength, 4),
-        polarity=polarity,
-        evidence=evidence,
-        debug=debug or {},
-        angle=angle,
-        lot=lot,
-        house=house,
-    )
-
-
-def _build_house_activation(
-    *,
-    source_planet: str,
-    house: int,
-    target_longitude: float,
-    evidence: str,
-    debug: dict[str, Any] | None = None,
-) -> ActivationEvidence:
-    aid = _build_planet_in_house_id(source_planet, house)
-    return ActivationEvidence(
-        id=aid,
-        technique="transit_planet_in_house",
-        technique_family="transit",
-        target_type="house",
-        target_key=str(house),
-        kind="planet_in_house",
-        source_planet=source_planet,
-        source_frame="transit",
-        target_frame="natal",
-        house=house,
-        strength=1.0,
-        polarity="neutral",
-        evidence=evidence,
-        debug=debug or {},
-    )
-
-
 # ── Main builder ─────────────────────────────────────────────────────────────
 
 # Ordered tuple for deterministic default ordering (PYTHONHASHSEED-independent).
-W3_1_SUPPORTED_ORDER = (
+SUPPORTED_ORDER = (
     "transit_to_natal",
     "transit_to_angle",
-    "transit_planet_in_house",
-    "transit_to_lot",
-)
-W3_2_SUPPORTED_ORDER = (
+    "planetary_station",
     "annual_profection",
-    "monthly_profection",
-)
-W3_3_SUPPORTED_ORDER = (
     "firdar_major",
     "firdar_minor",
-)
-W3_4_SUPPORTED_ORDER = (
     "solar_return",
-    "lunar_return",
-)
-W3_5_SUPPORTED_ORDER = (
-    "solar_arc",
-    "secondary_progression",
-)
-W3_6_SUPPORTED_ORDER = (
     "eclipse_window",
 )
-SUPPORTED_ORDER = W3_1_SUPPORTED_ORDER + W3_2_SUPPORTED_ORDER + W3_3_SUPPORTED_ORDER + W3_4_SUPPORTED_ORDER + W3_5_SUPPORTED_ORDER + W3_6_SUPPORTED_ORDER
-W3_1_SUPPORTED = set(W3_1_SUPPORTED_ORDER)
-W3_2_SUPPORTED = set(W3_2_SUPPORTED_ORDER)
-W3_3_SUPPORTED = set(W3_3_SUPPORTED_ORDER)
-W3_4_SUPPORTED = set(W3_4_SUPPORTED_ORDER)
-W3_5_SUPPORTED = set(W3_5_SUPPORTED_ORDER)
-W3_6_SUPPORTED = set(W3_6_SUPPORTED_ORDER)
-SUPPORTED = W3_1_SUPPORTED | W3_2_SUPPORTED | W3_3_SUPPORTED | W3_4_SUPPORTED | W3_5_SUPPORTED | W3_6_SUPPORTED
+SUPPORTED = set(SUPPORTED_ORDER)
 ALL_TECHNIQUES = list(SUPPORTED_ORDER)
 
 
@@ -493,33 +332,13 @@ _DISPLAY_NAMES: dict[str, str] = {
 
 
 def _display_name(key: str) -> str:
-    """Return display name for a target key (planet, angle, or lot)."""
+    """Return display name for a target key (planet or angle)."""
     return _DISPLAY_NAMES.get(key.upper(), key)
-
-
-# ── Sign rulers (traditional) for profections ────────────────────────────────
-
-SIGN_RULERS: dict[str, str] = {
-    "Aries": "MARS",
-    "Taurus": "VENUS",
-    "Gemini": "MERCURY",
-    "Cancer": "MOON",
-    "Leo": "SUN",
-    "Virgo": "MERCURY",
-    "Libra": "VENUS",
-    "Scorpio": "MARS",
-    "Sagittarius": "JUPITER",
-    "Capricorn": "SATURN",
-    "Aquarius": "SATURN",
-    "Pisces": "JUPITER",
-}
 
 
 def _ruler_of_sign(sign: str) -> str:
     """Return traditional ruler for a sign name. Raises ValueError for unknown signs."""
-    if sign not in SIGN_RULERS:
-        raise ValueError(f"Unknown sign: '{sign}'. Valid signs: {', '.join(SIGN_RULERS)}")
-    return SIGN_RULERS[sign]
+    return get_sign_ruler(sign)
 
 
 # ── Profection helpers ───────────────────────────────────────────────────────
@@ -585,23 +404,16 @@ def _completed_years(birth_local: Date, target_local: Date) -> int:
     return max(0, age)
 
 
-def _add_months_with_clamp(d: Date, months: int) -> Date:
-    """Add months to a date, clamping day to month max."""
-    total_month = d.month - 1 + months
-    year = d.year + total_month // 12
-    month = total_month % 12 + 1
-    max_day = calendar.monthrange(year, month)[1]
-    day = min(d.day, max_day)
-    return Date(year, month, day)
-
-
 def _local_date(date_str: str, tz_str: str) -> Date:
     """Convert a date-only string to a date. Time is irrelevant for local date."""
-    # For profections, we use the date as given (birth date or target date in target_tz).
-    # The target_time is already the middle of the day (12:00), not midnight boundary.
-    # For simplicity and to match TZ expectations, we parse the YYYY-MM-DD directly
-    # and treat it as the local calendar date.
     return Date.fromisoformat(date_str)
+
+
+def _jd_to_local_date(jd: float, tz_str: str) -> Date:
+    """Convert a Julian Day UT to a calendar date in the target timezone."""
+    unix_seconds = (jd - 2440587.5) * 86400.0
+    dt_utc = datetime.fromtimestamp(unix_seconds, tz=timezone.utc)
+    return dt_utc.astimezone(ZoneInfo(tz_str)).date()
 
 
 # END_BLOCK: CANON_AND_MATH
@@ -628,7 +440,7 @@ class NatalCalculationContext:
     is_day: bool
     sect_polar_condition: str | None
     angles: dict[str, float]
-    lots: tuple[dict[str, Any], ...]
+    lots: tuple[dict[str, Any], ...] = ()
     natal_fictional_points: tuple[dict[str, Any], ...] = ()
     natal_fictional_by_key: dict[str, dict[str, Any]] = field(default_factory=dict)
 
@@ -715,21 +527,6 @@ def prepare_natal_context(
         "IC": (mc_lon + 180.0) % 360.0,
     }
 
-    lots = _compute_lots(
-        asc_lon=asc_lon,
-        sun_lon=natal_sun.get("longitude", 0.0),
-        moon_lon=natal_by_name.get("Moon", {}).get("longitude", 0.0),
-        mercury_lon=natal_by_name.get("Mercury", {}).get("longitude", 0.0),
-        venus_lon=natal_by_name.get("Venus", {}).get("longitude", 0.0),
-        jupiter_lon=natal_by_name.get("Jupiter", {}).get("longitude", 0.0),
-        saturn_lon=natal_by_name.get("Saturn", {}).get("longitude", 0.0),
-        dsc_lon=angles["DSC"],
-        is_day=is_day,
-    )
-    for lot in lots:
-        lot["house"] = _find_house(lot["longitude"], houses)
-        lot["sign"] = get_sign(lot["longitude"])
-
     fictional_raw = calculate_fictional_points(natal_jd)
     natal_fictional_list: list[dict[str, Any]] = []
     natal_fictional_by_key: dict[str, dict[str, Any]] = {}
@@ -757,7 +554,7 @@ def prepare_natal_context(
         is_day=is_day,
         sect_polar_condition=sect_polar_condition,
         angles=angles,
-        lots=tuple(lots),
+        lots=(),
         natal_fictional_points=tuple(natal_fictional_list),
         natal_fictional_by_key=natal_fictional_by_key,
     )
@@ -1066,25 +863,131 @@ class _FictionalTimingSolver:
 
 
 # START_BLOCK: TECHNIQUE_BUILDERS
-def _append_transit_planet_in_house_activations(
+_STATION_PLANETS: tuple[str, ...] = (
+    "Mercury",
+    "Venus",
+    "Mars",
+    "Jupiter",
+    "Saturn",
+    "Uranus",
+    "Neptune",
+    "Pluto",
+)
+
+
+def _append_planetary_station_activations(
     *,
-    transit_by_name: dict[str, dict[str, Any]],
+    target_date: str,
+    target_tz: str,
+    target_jd: float,
     natal_houses_raw: list[dict[str, Any]],
     activations: list[ActivationEvidence],
-    by_house: dict[str, list[str]],
+    by_planet: dict[str, list[str]],
 ) -> None:
-    for tname, tpos in transit_by_name.items():
-        tlon = tpos["longitude"]
-        house_num = _find_house(tlon, natal_houses_raw)
-        ev = _build_house_activation(
-            source_planet=tname,
-            house=house_num,
-            target_longitude=tlon,
-            evidence=f"Transit {tname} in natal house {house_num}, strength 1.00",
-            debug={"longitude": tlon, "house": house_num},
-        )
-        activations.append(ev)
-        by_house.setdefault(str(house_num), []).append(ev.id)
+    target_local = _local_date(target_date, target_tz)
+    flags = swe.FLG_SWIEPH | swe.FLG_SPEED
+    grid_jds = [target_jd - 3.0 + step * 0.25 for step in range(25)]
+    sample_cache: dict[tuple[int, float], tuple[float, float]] = {}
+
+    def sample(body_id: int, jd: float) -> tuple[float, float]:
+        key = (body_id, round(jd, 10))
+        cached = sample_cache.get(key)
+        if cached is None:
+            res = calc_ut_checked(jd, body_id, flags)
+            cached = (float(res[0][0]) % 360.0, float(res[0][3]))
+            sample_cache[key] = cached
+        return cached
+
+    for pname in _STATION_PLANETS:
+        body_id = PLANETS[pname]
+        samples = [(jd, *sample(body_id, jd)) for jd in grid_jds]
+        stations: list[tuple[float, str, str]] = []
+
+        for idx, (jd1, _lon1, sp1) in enumerate(samples):
+            if abs(sp1) <= 1e-9:
+                _, sp_before = sample(body_id, jd1 - 0.1)
+                _, sp_after = sample(body_id, jd1 + 0.1)
+                if sp_before > 0.0 > sp_after:
+                    stations.append((jd1, "station_retrograde", "retrograde"))
+                elif sp_before < 0.0 < sp_after:
+                    stations.append((jd1, "station_direct", "direct"))
+            if idx == len(samples) - 1:
+                continue
+            jd2, _lon2, sp2 = samples[idx + 1]
+            if sp1 * sp2 < 0.0:
+                direction = "retrograde" if sp1 > 0.0 else "direct"
+                kind = "station_retrograde" if direction == "retrograde" else "station_direct"
+                lo, hi = jd1, jd2
+                sp_lo = sp1
+                for _ in range(64):
+                    if (hi - lo) * 86400.0 <= 1.0:
+                        break
+                    mid = 0.5 * (lo + hi)
+                    _, sp_mid = sample(body_id, mid)
+                    if abs(sp_mid) <= 1e-12:
+                        lo = hi = mid
+                        break
+                    if sp_lo * sp_mid < 0.0:
+                        hi = mid
+                    else:
+                        lo = mid
+                        sp_lo = sp_mid
+                stations.append((0.5 * (lo + hi), kind, direction))
+
+        deduped: list[tuple[float, str, str]] = []
+        for st_jd, kind, direction in sorted(stations, key=lambda item: item[0]):
+            if not deduped or abs(st_jd - deduped[-1][0]) * 86400.0 > 120.0:
+                deduped.append((st_jd, kind, direction))
+
+        planet_upper = pname.upper()
+        for station_jd, kind, direction in deduped:
+            station_local = _jd_to_local_date(station_jd, target_tz)
+            if abs((station_local - target_local).days) > 2:
+                continue
+
+            station_lon, _ = sample(body_id, station_jd)
+            station_sign = get_sign(station_lon)
+            days_delta = station_jd - target_jd
+            if station_local == target_local:
+                phase: Literal["applying", "exact", "separating"] = "exact"
+            elif target_jd < station_jd:
+                phase = "applying"
+            else:
+                phase = "separating"
+
+            house = _find_house(station_lon, natal_houses_raw) if natal_houses_raw else None
+            polarity = "tense" if kind == "station_retrograde" else "supportive"
+            strength = round(max(0.2, 1.0 - abs(days_delta) / 2.5), 4)
+            aid = f"planetary_station__{planet_upper}__{kind.upper()}"
+            ev = ActivationEvidence(
+                id=aid,
+                technique="planetary_station",
+                technique_family="transit",
+                target_type="planet",
+                target_key=planet_upper,
+                kind=kind,
+                source_planet=planet_upper,
+                source_frame="transit",
+                target_frame="natal",
+                target_planet=planet_upper,
+                applying=(phase == "applying"),
+                active_from=julian_day_to_utc_iso(station_jd - 2.0),
+                exact_at=julian_day_to_utc_iso(station_jd),
+                active_until=julian_day_to_utc_iso(station_jd + 2.0),
+                phase=phase,
+                house=house,
+                strength=strength,
+                polarity=polarity,
+                evidence=f"Transit {pname} stationary {direction} in {station_sign} ({julian_day_to_utc_iso(station_jd)})",
+                debug={
+                    "station_direction": direction,
+                    "station_longitude": round(station_lon, 4),
+                    "station_sign": station_sign,
+                    "days_delta": round(days_delta, 4),
+                },
+            )
+            activations.append(ev)
+            by_planet.setdefault(planet_upper, []).append(aid)
 
 
 def _append_transit_aspect_activations(
@@ -1095,7 +998,8 @@ def _append_transit_aspect_activations(
     natal_fictional_by_key: dict[str, dict[str, Any]],
     natal_houses_raw: list[dict[str, Any]],
     angles: dict[str, float],
-    lots: list[dict[str, Any]],
+    ruled_houses_by_planet: dict[str, list[int]],
+    chart_ruler: str | None,
     transit_by_name: dict[str, dict[str, Any]],
     transit_fictional_by_key: dict[str, dict[str, Any]],
     target_jd: float,
@@ -1104,27 +1008,44 @@ def _append_transit_aspect_activations(
     convergence_timing_thresholds: tuple[float, float] | None,
     activations: list[ActivationEvidence],
     by_planet: dict[str, list[str]],
-    by_lot: dict[str, list[str]],
     by_angle: dict[str, list[str]],
     warnings_list: list[str],
 ) -> None:
+    target_meta: dict[str, dict[str, Any]] = {}
     if tech == "transit_to_natal":
-        targets: dict[str, tuple[str, float]] = {
-            nname.upper(): ("planet", npos["longitude"])
-            for nname, npos in natal_by_name.items()
-        }
+        targets: dict[str, tuple[str, float]] = {}
+        for nname, npos in natal_by_name.items():
+            tkey = nname.upper()
+            targets[tkey] = ("planet", npos["longitude"])
+            target_meta[tkey] = {
+                "sign": npos.get("sign") or get_sign(npos["longitude"]),
+                "retrograde": bool(npos.get("retrograde", False)),
+                "ruled_houses": list(ruled_houses_by_planet.get(tkey, [])),
+            }
         for ckey, fpos in natal_fictional_by_key.items():
             if ckey == "SOUTH_NODE":
                 continue
             if _is_fictional_orb_enabled(aspect_rules, ckey):
                 targets[ckey] = ("planet", fpos["longitude"])
+                target_meta[ckey] = {
+                    "sign": fpos.get("sign") or get_sign(fpos["longitude"]),
+                    "retrograde": bool(fpos.get("retrograde", False)),
+                    "ruled_houses": [],
+                }
         target_frame = "natal"
     elif tech == "transit_to_angle":
         targets = {aname: ("angle", alon) for aname, alon in angles.items()}
+        target_meta = {
+            aname: {
+                "sign": get_sign(alon),
+                "retrograde": None,
+                "ruled_houses": [],
+            }
+            for aname, alon in angles.items()
+        }
         target_frame = "angle"
     else:
-        targets = {lot["name"]: ("lot", lot["longitude"]) for lot in lots}
-        target_frame = "lot"
+        raise ValueError(f"Unsupported transit aspect technique: {tech}")
 
     sources: list[tuple[str, dict[str, Any]]] = list(transit_by_name.items())
     if tech == "transit_to_natal":
@@ -1169,7 +1090,11 @@ def _append_transit_aspect_activations(
             aspect_weight = _get_aspect_weight(aspect_rules, best_aspect)
             orb_factor = max(0.0, 1.0 - orb / max_orb)
             strength = round(min(1.0, aspect_weight * orb_factor), 4)
-            polarity = _classify_polarity(best_aspect)
+            polarity = _classify_polarity(
+                best_aspect,
+                source_planet=src_canonical if src_is_fictional else tname,
+                target_key=tkey,
+            )
 
             timing_result = None
             timing_error_code: str | None = None
@@ -1199,7 +1124,7 @@ def _append_transit_aspect_activations(
                         )
             except TransitTimingError as e:
                 aid_for_warning = _build_aspect_id(
-                    {"transit_to_natal": "t2n", "transit_to_angle": "t2a", "transit_to_lot": "t2l"}.get(tech, "t2x"),
+                    "t2n" if tech == "transit_to_natal" else "t2a",
                     src_canonical if src_is_fictional else tname,
                     best_aspect,
                     tkey,
@@ -1254,14 +1179,28 @@ def _append_transit_aspect_activations(
 
             src_display = _display_name(src_canonical) if src_is_fictional else tname
             tgt_display = _display_name(tkey)
-            if tech in ("transit_to_natal", "transit_to_angle"):
-                evidence = f"Transit {src_display} {best_aspect} natal {tgt_display}, orb {orb}°"
-            else:
-                evidence = f"Transit {src_display} {best_aspect} lot {tgt_display}, orb {orb}°"
+            evidence = f"Transit {src_display} {best_aspect} natal {tgt_display}, orb {orb}°"
 
+            extra_kw: dict[str, Any] = {}
+            if ttype == "planet" and natal_houses_raw:
+                extra_kw["house"] = _find_house(tlon_target, list(natal_houses_raw))
+            if ttype == "angle":
+                extra_kw["angle"] = tkey
+                angle_house = {"ASC": 1, "MC": 10, "DSC": 7}.get(tkey)
+                if angle_house is not None:
+                    extra_kw["house"] = angle_house
+
+            meta = target_meta[tkey]
             debug_info: dict[str, Any] = {
                 "source_longitude": round(tlon, 4),
+                "source_retrograde": bool(tpos.get("retrograde", False)),
                 "target_longitude": round(tlon_target, 4),
+                "target_sign": meta["sign"],
+                "target_house": extra_kw.get("house"),
+                "target_ruled_houses": list(meta["ruled_houses"]),
+                "target_retrograde": meta["retrograde"],
+                "chart_ruler": chart_ruler,
+                "applying": bool(applying),
                 "angular_distance": round(adist, 4),
                 "max_orb": round(max_orb, 4),
                 "aspect_angle": ASPECT_ANGLES[best_aspect],
@@ -1292,30 +1231,8 @@ def _append_transit_aspect_activations(
                     "reason": "below_convergence_significance_gate",
                 }
 
-            extra_kw: dict[str, Any] = {}
-            if ttype == "planet" and natal_houses_raw:
-                extra_kw["house"] = _find_house(tlon_target, list(natal_houses_raw))
-            if ttype == "angle":
-                extra_kw["angle"] = tkey
-                angle_house = {"ASC": 1, "MC": 10, "DSC": 7}.get(tkey)
-                if angle_house is not None:
-                    extra_kw["house"] = angle_house
-            if ttype == "lot":
-                extra_kw["lot"] = tkey
-                matching_lots = [lot_item for lot_item in lots if lot_item["name"] == tkey]
-                if matching_lots:
-                    lot_house = matching_lots[0].get("house")
-                    if isinstance(lot_house, int) and 1 <= lot_house <= 12:
-                        extra_kw["house"] = lot_house
-                    debug_info["lot"] = {
-                        "name": matching_lots[0]["name"],
-                        "longitude": round(matching_lots[0]["longitude"], 4),
-                        "house": matching_lots[0]["house"],
-                        "formula": matching_lots[0]["formula"],
-                    }
-
             ev_source_id_token = src_canonical if src_is_fictional else tname
-            ev_prefix = {"transit_to_natal": "t2n", "transit_to_angle": "t2a", "transit_to_lot": "t2l"}.get(tech, "t2x")
+            ev_prefix = "t2n" if tech == "transit_to_natal" else "t2a"
             ev = ActivationEvidence(
                 id=_build_aspect_id(ev_prefix, ev_source_id_token, best_aspect, tkey),
                 technique=tech,
@@ -1346,13 +1263,10 @@ def _append_transit_aspect_activations(
                 by_planet.setdefault(tkey.upper(), []).append(ev.id)
             elif ttype == "angle":
                 by_angle.setdefault(tkey.upper(), []).append(ev.id)
-            elif ttype == "lot":
-                by_lot.setdefault(tkey.upper(), []).append(ev.id)
 
 
 def _append_profection_activations(
     *,
-    tech: str,
     birth_date: str,
     birth_tz: str,
     target_date: str,
@@ -1363,199 +1277,99 @@ def _append_profection_activations(
     by_planet: dict[str, list[str]],
     by_house: dict[str, list[str]],
 ) -> None:
-    if tech == "annual_profection":
-        birth_local = _local_date(birth_date, birth_tz)
-        target_local = _local_date(target_date, target_tz)
-        age = _completed_years(birth_local, target_local)
-        annual_house = (age % 12) + 1
-
-        annual_house_cusp = next((h for h in natal_houses_raw if h["number"] == annual_house), None)
-        annual_house_sign = annual_house_cusp["sign"] if annual_house_cusp else "Aries"
-        annual_house_lon = annual_house_cusp["cusp"] if annual_house_cusp else 0.0
-        lord_of_year = _ruler_of_sign(annual_house_sign)
-
-        activation_rules = _load_activation_rules()
-        annual_strength = _get_period_strength(activation_rules, "annual_profection")
-
-        annual_start = safe_replace_year(birth_local, target_local.year)
-        if annual_start > target_local:
-            annual_start = safe_replace_year(birth_local, target_local.year - 1)
-        annual_next = safe_replace_year(birth_local, annual_start.year + 1)
-        annual_until = annual_next - timedelta(days=1)
-
-        annual_start_iso = annual_start.isoformat()
-        annual_until_iso = annual_until.isoformat()
-
-        house_ev_id = f"annual_profection__HOUSE__{annual_house}"
-        house_ev = ActivationEvidence(
-            id=house_ev_id,
-            technique="annual_profection",
-            technique_family="profection",
-            target_type="house",
-            target_key=str(annual_house),
-            kind="profected_house",
-            source_frame="natal",
-            target_frame="natal",
-            house=annual_house,
-            active_from=annual_start_iso,
-            exact_at=None,
-            active_until=annual_until_iso,
-            phase="period",
-            polarity="neutral",
-            strength=annual_strength,
-            evidence=f"Annual profection activates house {annual_house}",
-            debug={
-                "age": age,
-                "birth_local_date": birth_date,
-                "target_local_date": target_date,
-                "annual_year_start": annual_start_iso,
-                "house": annual_house,
-                "house_cusp_longitude": round(annual_house_lon, 4),
-                "house_cusp_sign": annual_house_sign,
-                "ruler": lord_of_year,
-                "ruler_system": "traditional",
-                "resolved_house_system": resolved_house_system,
-            },
-        )
-        activations.append(house_ev)
-        by_house.setdefault(str(annual_house), []).append(house_ev_id)
-
-        lord_ev_id = f"annual_profection__LORD_OF_YEAR__{lord_of_year}"
-        lord_ev = ActivationEvidence(
-            id=lord_ev_id,
-            technique="annual_profection",
-            technique_family="profection",
-            target_type="planet",
-            target_key=lord_of_year,
-            kind="lord_of_year",
-            source_frame="natal",
-            target_frame="natal",
-            target_planet=lord_of_year,
-            active_from=annual_start_iso,
-            exact_at=None,
-            active_until=annual_until_iso,
-            phase="period",
-            polarity="neutral",
-            strength=annual_strength,
-            evidence=f"{_display_name(lord_of_year)} is lord of year for annual profection house {annual_house}",
-            debug={
-                "age": age,
-                "birth_local_date": birth_date,
-                "target_local_date": target_date,
-                "house": annual_house,
-                "house_cusp_longitude": round(annual_house_lon, 4),
-                "house_cusp_sign": annual_house_sign,
-                "ruler": lord_of_year,
-                "ruler_system": "traditional",
-                "resolved_house_system": resolved_house_system,
-            },
-        )
-        activations.append(lord_ev)
-        by_planet.setdefault(lord_of_year, []).append(lord_ev_id)
-        return
-
     birth_local = _local_date(birth_date, birth_tz)
     target_local = _local_date(target_date, target_tz)
     age = _completed_years(birth_local, target_local)
     annual_house = (age % 12) + 1
 
-    annual_year_start = safe_replace_year(birth_local, target_local.year)
-    if annual_year_start > target_local:
-        annual_year_start = safe_replace_year(birth_local, target_local.year - 1)
-
-    completed_month_steps = 0
-    for step in range(1, 13):
-        anniversary = _add_months_with_clamp(annual_year_start, step)
-        if anniversary <= target_local:
-            completed_month_steps = step
-        else:
-            break
-
-    monthly_house = ((annual_house - 1 + completed_month_steps) % 12) + 1
-    monthly_house_cusp = next((h for h in natal_houses_raw if h["number"] == monthly_house), None)
-    monthly_house_sign = monthly_house_cusp["sign"] if monthly_house_cusp else "Aries"
-    monthly_house_lon = monthly_house_cusp["cusp"] if monthly_house_cusp else 0.0
-    lord_of_month = _ruler_of_sign(monthly_house_sign)
+    annual_house_cusp = next((h for h in natal_houses_raw if h["number"] == annual_house), None)
+    annual_house_sign = annual_house_cusp["sign"] if annual_house_cusp else "Aries"
+    annual_house_lon = annual_house_cusp["cusp"] if annual_house_cusp else 0.0
+    lord_of_year = _ruler_of_sign(annual_house_sign)
 
     activation_rules = _load_activation_rules()
-    monthly_strength = _get_period_strength(activation_rules, "monthly_profection")
+    annual_strength = _get_period_strength(activation_rules, "annual_profection")
 
-    monthly_start = _add_months_with_clamp(annual_year_start, completed_month_steps)
-    monthly_next = _add_months_with_clamp(annual_year_start, completed_month_steps + 1)
-    monthly_until = monthly_next - timedelta(days=1)
+    annual_start = safe_replace_year(birth_local, target_local.year)
+    if annual_start > target_local:
+        annual_start = safe_replace_year(birth_local, target_local.year - 1)
+    annual_next = safe_replace_year(birth_local, annual_start.year + 1)
+    annual_until = annual_next - timedelta(days=1)
 
-    monthly_start_iso = monthly_start.isoformat()
-    monthly_until_iso = monthly_until.isoformat()
+    annual_start_iso = annual_start.isoformat()
+    annual_until_iso = annual_until.isoformat()
 
-    house_ev_id = f"monthly_profection__HOUSE__{monthly_house}"
+    house_ev_id = f"annual_profection__HOUSE__{annual_house}"
     house_ev = ActivationEvidence(
         id=house_ev_id,
-        technique="monthly_profection",
+        technique="annual_profection",
         technique_family="profection",
         target_type="house",
-        target_key=str(monthly_house),
-        kind="monthly_profected_house",
+        target_key=str(annual_house),
+        kind="profected_house",
         source_frame="natal",
         target_frame="natal",
-        house=monthly_house,
-        active_from=monthly_start_iso,
-        exact_at=None,
-        active_until=monthly_until_iso,
+        house=annual_house,
+        active_from=annual_start_iso,
+        exact_at=annual_start_iso,
+        active_until=annual_until_iso,
         phase="period",
         polarity="neutral",
-        strength=monthly_strength,
-        evidence=f"Monthly profection activates house {monthly_house}",
+        strength=annual_strength,
+        evidence=f"Annual profection activates house {annual_house}",
         debug={
             "age": age,
             "birth_local_date": birth_date,
             "target_local_date": target_date,
-            "annual_year_start": annual_year_start.isoformat(),
-            "completed_month_steps": completed_month_steps,
-            "house": monthly_house,
-            "house_cusp_longitude": round(monthly_house_lon, 4),
-            "house_cusp_sign": monthly_house_sign,
-            "ruler": lord_of_month,
+            "annual_year_start": annual_start_iso,
+            "profection_house": annual_house,
+            "lord_of_year": lord_of_year,
+            "house": annual_house,
+            "house_cusp_longitude": round(annual_house_lon, 4),
+            "house_cusp_sign": annual_house_sign,
+            "ruler": lord_of_year,
             "ruler_system": "traditional",
             "resolved_house_system": resolved_house_system,
         },
     )
     activations.append(house_ev)
-    by_house.setdefault(str(monthly_house), []).append(house_ev_id)
+    by_house.setdefault(str(annual_house), []).append(house_ev_id)
 
-    lord_ev_id = f"monthly_profection__LORD_OF_MONTH__{lord_of_month}"
+    lord_ev_id = f"annual_profection__LORD_OF_YEAR__{lord_of_year}"
     lord_ev = ActivationEvidence(
         id=lord_ev_id,
-        technique="monthly_profection",
+        technique="annual_profection",
         technique_family="profection",
         target_type="planet",
-        target_key=lord_of_month,
-        kind="lord_of_month",
+        target_key=lord_of_year,
+        kind="lord_of_year",
         source_frame="natal",
         target_frame="natal",
-        target_planet=lord_of_month,
-        active_from=monthly_start_iso,
-        exact_at=None,
-        active_until=monthly_until_iso,
+        target_planet=lord_of_year,
+        house=annual_house,
+        active_from=annual_start_iso,
+        exact_at=annual_start_iso,
+        active_until=annual_until_iso,
         phase="period",
         polarity="neutral",
-        strength=monthly_strength,
-        evidence=f"{_display_name(lord_of_month)} is lord of month for monthly profection house {monthly_house}",
+        strength=annual_strength,
+        evidence=f"{_display_name(lord_of_year)} is lord of year for annual profection house {annual_house}",
         debug={
             "age": age,
             "birth_local_date": birth_date,
             "target_local_date": target_date,
-            "annual_year_start": annual_year_start.isoformat(),
-            "completed_month_steps": completed_month_steps,
-            "house": monthly_house,
-            "house_cusp_longitude": round(monthly_house_lon, 4),
-            "house_cusp_sign": monthly_house_sign,
-            "ruler": lord_of_month,
+            "profection_house": annual_house,
+            "lord_of_year": lord_of_year,
+            "house": annual_house,
+            "house_cusp_longitude": round(annual_house_lon, 4),
+            "house_cusp_sign": annual_house_sign,
+            "ruler": lord_of_year,
             "ruler_system": "traditional",
             "resolved_house_system": resolved_house_system,
         },
     )
     activations.append(lord_ev)
-    by_planet.setdefault(lord_of_month, []).append(lord_ev_id)
+    by_planet.setdefault(lord_of_year, []).append(lord_ev_id)
 
 
 def _append_firdar_activations(
@@ -1688,18 +1502,15 @@ def _append_firdar_activations(
 
 def _append_return_activations(
     *,
-    tech: str,
     birth_date: str,
     birth_time: str,
     birth_lat: float,
     birth_lon: float,
     birth_tz: str,
     target_date: str,
-    target_time: str,
     target_tz: str,
     house_system: str,
     current_location: dict[str, Any] | None,
-    natal_by_name: dict[str, dict[str, Any]],
     natal_sun: dict[str, Any],
     natal_houses_raw: list[dict[str, Any]],
     target_jd: float,
@@ -1728,239 +1539,65 @@ def _append_return_activations(
 
     location_policy = "current_location_if_known_else_birth_location"
 
-    if tech == "solar_return":
-        target_year = _local_date(target_date, target_tz).year
-        natal_sun_lon_tmp = natal_sun.get("longitude", 0.0)
-        birth_parts = birth_date.split("-")
-        birth_month = int(birth_parts[1])
-        birth_day = int(birth_parts[2])
+    target_year = _local_date(target_date, target_tz).year
+    natal_sun_lon_tmp = natal_sun.get("longitude", 0.0)
+    birth_parts = birth_date.split("-")
+    birth_month = int(birth_parts[1])
+    birth_day = int(birth_parts[2])
 
-        candidate_jd = find_solar_return_jd(
-            natal_sun_longitude=natal_sun_lon_tmp,
-            birth_month=birth_month,
-            birth_day=birth_day,
-            target_year=target_year,
-        )
-        sr_year = target_year - 1 if candidate_jd > target_jd else target_year
+    candidate_jd = find_solar_return_jd(
+        natal_sun_longitude=natal_sun_lon_tmp,
+        birth_month=birth_month,
+        birth_day=birth_day,
+        target_year=target_year,
+    )
+    sr_year = target_year - 1 if candidate_jd > target_jd else target_year
 
-        sr = calculate_solar_return(
-            birth_date=birth_date,
-            birth_time=birth_time,
-            birth_tz=birth_tz,
-            birth_lat=birth_lat,
-            birth_lon=birth_lon,
-            target_year=sr_year,
-            house_system=house_system,
-            return_lat=ret_lat,
-            return_lon=ret_lon,
-            return_tz=ret_tz,
-            natal_sun_longitude=natal_sun_lon_tmp,
-        )
-        next_sr_jd = find_solar_return_jd(
-            natal_sun_longitude=natal_sun_lon_tmp,
-            birth_month=birth_month,
-            birth_day=birth_day,
-            target_year=sr_year + 1,
-        )
-
-        active_from_iso = julian_day_to_utc_iso(sr.return_jd)
-        exact_at_iso = active_from_iso
-        active_until_iso = julian_day_to_utc_iso(next_sr_jd - 1.0 / 86400.0)
-        if not sr.return_jd <= target_jd < next_sr_jd:
-            raise ValueError(f"Solar return window invariant violated: {sr.return_jd} <= {target_jd} < {next_sr_jd}")
-
-        sr_asc_natal_house = _find_house(sr.asc_lon, natal_houses_raw)
-        sr_mc_natal_house = _find_house(sr.mc_lon, natal_houses_raw)
-        sr_asc_sign = get_sign(sr.asc_lon)
-        chart_ruler = _ruler_of_sign(sr_asc_sign)
-
-        sr_moon = next((p for p in sr.chart_planets if p["name"] == "Moon"), None)
-        sr_moon_house = _find_house(sr_moon["longitude"], sr.chart_houses) if sr_moon else 1
-
-        angular_houses = {1, 4, 7, 10}
-        angular_planets = [
-            (p, ph)
-            for p in sr.chart_planets
-            if (ph := _find_house(p["longitude"], sr.chart_houses)) in angular_houses
-        ]
-
-        return_debug_base: dict[str, Any] = {
-            "return_type": "solar",
-            "return_jd": round(sr.return_jd, 8),
-            "return_utc_iso": sr.return_utc_iso,
-            "target_jd": target_jd,
-            "return_location_policy": location_policy,
-            "return_location_source": location_source,
-            "return_location_reason": location_reason,
-            "return_lat": ret_lat,
-            "return_lon": ret_lon,
-            "return_tz": ret_tz,
-            "resolved_house_system": sr.house_system,
-            "next_return_jd": round(next_sr_jd, 8),
-            "next_return_utc_iso": julian_day_to_utc_iso(next_sr_jd),
-            "active_until_utc": active_until_iso,
-        }
-
-        asc_id = f"solar_return__ANGLE_ASC__NATAL_HOUSE_{sr_asc_natal_house}"
-        activations.append(ActivationEvidence(
-            id=asc_id,
-            technique="solar_return",
-            technique_family="return",
-            target_type="house",
-            target_key=str(sr_asc_natal_house),
-            kind="return_angle_in_natal_house",
-            source_frame="solar_return",
-            target_frame="natal",
-            house=sr_asc_natal_house,
-            active_from=active_from_iso,
-            exact_at=exact_at_iso,
-            active_until=active_until_iso,
-            phase="period",
-            polarity="neutral",
-            strength=_get_return_strength(activation_rules, "solar_return_angle_in_natal_house"),
-            evidence=f"Solar Return ASC falls in natal house {sr_asc_natal_house}",
-            debug={**return_debug_base, "return_angle": "ASC", "natal_house": sr_asc_natal_house},
-        ))
-        by_house.setdefault(str(sr_asc_natal_house), []).append(asc_id)
-
-        mc_id = f"solar_return__ANGLE_MC__NATAL_HOUSE_{sr_mc_natal_house}"
-        activations.append(ActivationEvidence(
-            id=mc_id,
-            technique="solar_return",
-            technique_family="return",
-            target_type="house",
-            target_key=str(sr_mc_natal_house),
-            kind="return_angle_in_natal_house",
-            source_frame="solar_return",
-            target_frame="natal",
-            house=sr_mc_natal_house,
-            active_from=active_from_iso,
-            exact_at=exact_at_iso,
-            active_until=active_until_iso,
-            phase="period",
-            polarity="neutral",
-            strength=_get_return_strength(activation_rules, "solar_return_angle_in_natal_house"),
-            evidence=f"Solar Return MC falls in natal house {sr_mc_natal_house}",
-            debug={**return_debug_base, "return_angle": "MC", "natal_house": sr_mc_natal_house},
-        ))
-        by_house.setdefault(str(sr_mc_natal_house), []).append(mc_id)
-
-        ruler_id = f"solar_return__CHART_RULER__{chart_ruler}"
-        activations.append(ActivationEvidence(
-            id=ruler_id,
-            technique="solar_return",
-            technique_family="return",
-            target_type="planet",
-            target_key=chart_ruler,
-            kind="return_chart_ruler",
-            source_frame="solar_return",
-            target_frame="natal",
-            target_planet=chart_ruler,
-            active_from=active_from_iso,
-            exact_at=exact_at_iso,
-            active_until=active_until_iso,
-            phase="period",
-            polarity="neutral",
-            strength=_get_return_strength(activation_rules, "solar_return_chart_ruler"),
-            evidence=f"{_display_name(chart_ruler)} is Solar Return chart ruler",
-            debug={**return_debug_base, "chart_ruler": chart_ruler, "asc_sign": sr_asc_sign},
-        ))
-        by_planet.setdefault(chart_ruler, []).append(ruler_id)
-
-        if sr_moon:
-            moon_id = f"solar_return__MOON_HOUSE__{sr_moon_house}"
-            activations.append(ActivationEvidence(
-                id=moon_id,
-                technique="solar_return",
-                technique_family="return",
-                target_type="house",
-                target_key=str(sr_moon_house),
-                kind="return_moon_house",
-                source_frame="solar_return",
-                target_frame="solar_return",
-                house=sr_moon_house,
-                active_from=active_from_iso,
-                exact_at=exact_at_iso,
-                active_until=active_until_iso,
-                phase="period",
-                polarity="neutral",
-                strength=_get_return_strength(activation_rules, "solar_return_moon_house"),
-                evidence=f"Solar Return Moon is in Solar Return house {sr_moon_house}",
-                debug={**return_debug_base, "moon_house": sr_moon_house},
-            ))
-            by_house.setdefault(str(sr_moon_house), []).append(moon_id)
-
-        for pdata, phouse in angular_planets:
-            pname = pdata["name"]
-            if pname == "Moon":
-                continue
-            ang_id = f"solar_return__ANGULAR_PLANET__{pname.upper()}__HOUSE_{phouse}"
-            activations.append(ActivationEvidence(
-                id=ang_id,
-                technique="solar_return",
-                technique_family="return",
-                target_type="planet",
-                target_key=pname.upper(),
-                kind="return_angular_planet",
-                source_frame="solar_return",
-                target_frame="solar_return",
-                target_planet=pname.upper(),
-                house=phouse,
-                active_from=active_from_iso,
-                exact_at=exact_at_iso,
-                active_until=active_until_iso,
-                phase="period",
-                polarity="neutral",
-                strength=_get_return_strength(activation_rules, "solar_return_angular_planet"),
-                evidence=f"Solar Return {_display_name(pname.upper())} is angular in Solar Return house {phouse}",
-                debug={**return_debug_base, "angular_planet": pname, "angular_house": phouse},
-            ))
-            by_house.setdefault(str(phouse), []).append(ang_id)
-            by_planet.setdefault(pname.upper(), []).append(ang_id)
-        return
-
-    lr = calculate_lunar_return(
+    sr = calculate_solar_return(
         birth_date=birth_date,
         birth_time=birth_time,
         birth_tz=birth_tz,
         birth_lat=birth_lat,
         birth_lon=birth_lon,
-        target_date=target_date,
-        target_time=target_time,
-        target_tz=target_tz,
+        target_year=sr_year,
         house_system=house_system,
         return_lat=ret_lat,
         return_lon=ret_lon,
         return_tz=ret_tz,
-        natal_moon_longitude=natal_by_name.get("Moon", {}).get("longitude", 0.0),
+        natal_sun_longitude=natal_sun_lon_tmp,
     )
-    next_lr_jd = find_next_lunar_return_jd(
-        natal_moon_longitude=lr.natal_moon_lon,
-        after_jd=lr.return_jd,
+    next_sr_jd = find_solar_return_jd(
+        natal_sun_longitude=natal_sun_lon_tmp,
+        birth_month=birth_month,
+        birth_day=birth_day,
+        target_year=sr_year + 1,
     )
 
-    active_from_iso = julian_day_to_utc_iso(lr.return_jd)
+    active_from_iso = julian_day_to_utc_iso(sr.return_jd)
     exact_at_iso = active_from_iso
-    active_until_iso = julian_day_to_utc_iso(next_lr_jd - 1.0 / 86400.0)
-    if not lr.return_jd <= target_jd < next_lr_jd:
-        raise ValueError(f"Lunar return window invariant violated: {lr.return_jd} <= {target_jd} < {next_lr_jd}")
+    active_until_iso = julian_day_to_utc_iso(next_sr_jd - 1.0 / 86400.0)
+    if not sr.return_jd <= target_jd < next_sr_jd:
+        raise ValueError(f"Solar return window invariant violated: {sr.return_jd} <= {target_jd} < {next_sr_jd}")
 
-    lr_asc_natal_house = _find_house(lr.asc_lon, natal_houses_raw)
-    lr_mc_natal_house = _find_house(lr.mc_lon, natal_houses_raw)
-    lr_moon = next((p for p in lr.chart_planets if p["name"] == "Moon"), None)
-    lr_moon_house = _find_house(lr_moon["longitude"], lr.chart_houses) if lr_moon else 1
+    sr_asc_natal_house = _find_house(sr.asc_lon, natal_houses_raw)
+    sr_mc_natal_house = _find_house(sr.mc_lon, natal_houses_raw)
+    sr_asc_sign = get_sign(sr.asc_lon)
+    chart_ruler = _ruler_of_sign(sr_asc_sign)
+
+    sr_moon = next((p for p in sr.chart_planets if p["name"] == "Moon"), None)
+    sr_moon_house = _find_house(sr_moon["longitude"], sr.chart_houses) if sr_moon else 1
 
     angular_houses = {1, 4, 7, 10}
-    lr_angular_planets = [
+    angular_planets = [
         (p, ph)
-        for p in lr.chart_planets
-        if (ph := _find_house(p["longitude"], lr.chart_houses)) in angular_houses
+        for p in sr.chart_planets
+        if (ph := _find_house(p["longitude"], sr.chart_houses)) in angular_houses
     ]
 
-    lr_return_debug: dict[str, Any] = {
-        "return_type": "lunar",
-        "return_jd": round(lr.return_jd, 8),
-        "return_utc_iso": lr.return_utc_iso,
+    return_debug_base: dict[str, Any] = {
+        "return_type": "solar",
+        "return_jd": round(sr.return_jd, 8),
+        "return_utc_iso": sr.return_utc_iso,
         "target_jd": target_jd,
         "return_location_policy": location_policy,
         "return_location_source": location_source,
@@ -1968,93 +1605,115 @@ def _append_return_activations(
         "return_lat": ret_lat,
         "return_lon": ret_lon,
         "return_tz": ret_tz,
-        "resolved_house_system": lr.house_system,
-        "next_return_jd": round(next_lr_jd, 8),
-        "next_return_utc_iso": julian_day_to_utc_iso(next_lr_jd),
+        "resolved_house_system": sr.house_system,
+        "next_return_jd": round(next_sr_jd, 8),
+        "next_return_utc_iso": julian_day_to_utc_iso(next_sr_jd),
         "active_until_utc": active_until_iso,
     }
 
-    if lr_moon:
-        moon_id = f"lunar_return__MOON_HOUSE__{lr_moon_house}"
+    asc_id = f"solar_return__ANGLE_ASC__NATAL_HOUSE_{sr_asc_natal_house}"
+    activations.append(ActivationEvidence(
+        id=asc_id,
+        technique="solar_return",
+        technique_family="return",
+        target_type="house",
+        target_key=str(sr_asc_natal_house),
+        kind="return_angle_in_natal_house",
+        source_frame="solar_return",
+        target_frame="natal",
+        house=sr_asc_natal_house,
+        active_from=active_from_iso,
+        exact_at=exact_at_iso,
+        active_until=active_until_iso,
+        phase="period",
+        polarity="neutral",
+        strength=_get_return_strength(activation_rules, "solar_return_angle_in_natal_house"),
+        evidence=f"Solar Return ASC falls in natal house {sr_asc_natal_house}",
+        debug={**return_debug_base, "return_angle": "ASC", "natal_house": sr_asc_natal_house},
+    ))
+    by_house.setdefault(str(sr_asc_natal_house), []).append(asc_id)
+
+    mc_id = f"solar_return__ANGLE_MC__NATAL_HOUSE_{sr_mc_natal_house}"
+    activations.append(ActivationEvidence(
+        id=mc_id,
+        technique="solar_return",
+        technique_family="return",
+        target_type="house",
+        target_key=str(sr_mc_natal_house),
+        kind="return_angle_in_natal_house",
+        source_frame="solar_return",
+        target_frame="natal",
+        house=sr_mc_natal_house,
+        active_from=active_from_iso,
+        exact_at=exact_at_iso,
+        active_until=active_until_iso,
+        phase="period",
+        polarity="neutral",
+        strength=_get_return_strength(activation_rules, "solar_return_angle_in_natal_house"),
+        evidence=f"Solar Return MC falls in natal house {sr_mc_natal_house}",
+        debug={**return_debug_base, "return_angle": "MC", "natal_house": sr_mc_natal_house},
+    ))
+    by_house.setdefault(str(sr_mc_natal_house), []).append(mc_id)
+
+    ruler_id = f"solar_return__CHART_RULER__{chart_ruler}"
+    activations.append(ActivationEvidence(
+        id=ruler_id,
+        technique="solar_return",
+        technique_family="return",
+        target_type="planet",
+        target_key=chart_ruler,
+        kind="return_chart_ruler",
+        source_frame="solar_return",
+        target_frame="natal",
+        target_planet=chart_ruler,
+        active_from=active_from_iso,
+        exact_at=exact_at_iso,
+        active_until=active_until_iso,
+        phase="period",
+        polarity="neutral",
+        strength=_get_return_strength(activation_rules, "solar_return_chart_ruler"),
+        evidence=f"{_display_name(chart_ruler)} is Solar Return chart ruler",
+        debug={**return_debug_base, "chart_ruler": chart_ruler, "asc_sign": sr_asc_sign},
+    ))
+    by_planet.setdefault(chart_ruler, []).append(ruler_id)
+
+    if sr_moon:
+        moon_id = f"solar_return__MOON_HOUSE__{sr_moon_house}"
         activations.append(ActivationEvidence(
             id=moon_id,
-            technique="lunar_return",
+            technique="solar_return",
             technique_family="return",
             target_type="house",
-            target_key=str(lr_moon_house),
+            target_key=str(sr_moon_house),
             kind="return_moon_house",
-            source_frame="lunar_return",
-            target_frame="lunar_return",
-            house=lr_moon_house,
+            source_frame="solar_return",
+            target_frame="solar_return",
+            house=sr_moon_house,
             active_from=active_from_iso,
             exact_at=exact_at_iso,
             active_until=active_until_iso,
             phase="period",
             polarity="neutral",
-            strength=_get_return_strength(activation_rules, "lunar_return_moon_house"),
-            evidence=f"Lunar Return Moon is in Lunar Return house {lr_moon_house}",
-            debug={**lr_return_debug, "moon_house": lr_moon_house},
+            strength=_get_return_strength(activation_rules, "solar_return_moon_house"),
+            evidence=f"Solar Return Moon is in Solar Return house {sr_moon_house}",
+            debug={**return_debug_base, "moon_house": sr_moon_house},
         ))
-        by_house.setdefault(str(lr_moon_house), []).append(moon_id)
+        by_house.setdefault(str(sr_moon_house), []).append(moon_id)
 
-    asc_id = f"lunar_return__ANGLE_ASC__NATAL_HOUSE_{lr_asc_natal_house}"
-    activations.append(ActivationEvidence(
-        id=asc_id,
-        technique="lunar_return",
-        technique_family="return",
-        target_type="house",
-        target_key=str(lr_asc_natal_house),
-        kind="return_angle_in_natal_house",
-        source_frame="lunar_return",
-        target_frame="natal",
-        house=lr_asc_natal_house,
-        active_from=active_from_iso,
-        exact_at=exact_at_iso,
-        active_until=active_until_iso,
-        phase="period",
-        polarity="neutral",
-        strength=_get_return_strength(activation_rules, "lunar_return_angle_in_natal_house"),
-        evidence=f"Lunar Return ASC falls in natal house {lr_asc_natal_house}",
-        debug={**lr_return_debug, "return_angle": "ASC", "natal_house": lr_asc_natal_house},
-    ))
-    by_house.setdefault(str(lr_asc_natal_house), []).append(asc_id)
-
-    mc_id = f"lunar_return__ANGLE_MC__NATAL_HOUSE_{lr_mc_natal_house}"
-    activations.append(ActivationEvidence(
-        id=mc_id,
-        technique="lunar_return",
-        technique_family="return",
-        target_type="house",
-        target_key=str(lr_mc_natal_house),
-        kind="return_angle_in_natal_house",
-        source_frame="lunar_return",
-        target_frame="natal",
-        house=lr_mc_natal_house,
-        active_from=active_from_iso,
-        exact_at=exact_at_iso,
-        active_until=active_until_iso,
-        phase="period",
-        polarity="neutral",
-        strength=_get_return_strength(activation_rules, "lunar_return_angle_in_natal_house"),
-        evidence=f"Lunar Return MC falls in natal house {lr_mc_natal_house}",
-        debug={**lr_return_debug, "return_angle": "MC", "natal_house": lr_mc_natal_house},
-    ))
-    by_house.setdefault(str(lr_mc_natal_house), []).append(mc_id)
-
-    for pdata, phouse in lr_angular_planets:
+    for pdata, phouse in angular_planets:
         pname = pdata["name"]
         if pname == "Moon":
             continue
-        ang_id = f"lunar_return__ANGULAR_PLANET__{pname.upper()}__HOUSE_{phouse}"
+        ang_id = f"solar_return__ANGULAR_PLANET__{pname.upper()}__HOUSE_{phouse}"
         activations.append(ActivationEvidence(
             id=ang_id,
-            technique="lunar_return",
+            technique="solar_return",
             technique_family="return",
             target_type="planet",
             target_key=pname.upper(),
             kind="return_angular_planet",
-            source_frame="lunar_return",
-            target_frame="lunar_return",
+            source_frame="solar_return",
+            target_frame="solar_return",
             target_planet=pname.upper(),
             house=phouse,
             active_from=active_from_iso,
@@ -2062,282 +1721,12 @@ def _append_return_activations(
             active_until=active_until_iso,
             phase="period",
             polarity="neutral",
-            strength=_get_return_strength(activation_rules, "lunar_return_angular_planet"),
-            evidence=f"Lunar Return {_display_name(pname.upper())} is angular in Lunar Return house {phouse}",
-            debug={**lr_return_debug, "angular_planet": pname, "angular_house": phouse},
+            strength=_get_return_strength(activation_rules, "solar_return_angular_planet"),
+            evidence=f"Solar Return {_display_name(pname.upper())} is angular in Solar Return house {phouse}",
+            debug={**return_debug_base, "angular_planet": pname, "angular_house": phouse},
         ))
         by_house.setdefault(str(phouse), []).append(ang_id)
         by_planet.setdefault(pname.upper(), []).append(ang_id)
-
-
-def _append_solar_arc_activations(
-    *,
-    birth_date: str,
-    birth_time: str,
-    birth_tz: str,
-    birth_lat: float,
-    birth_lon: float,
-    target_date: str,
-    target_time: str,
-    target_tz: str,
-    house_system: str,
-    activations: list[ActivationEvidence],
-    by_planet: dict[str, list[str]],
-    by_lot: dict[str, list[str]],
-    by_angle: dict[str, list[str]],
-) -> None:
-    from solarsage.services.progressions import (
-        calculate_solar_arc_context,
-        solar_arc_aspects,
-        _get_progression_strength,
-    )
-    sa_ctx = calculate_solar_arc_context(
-        birth_date=birth_date, birth_time=birth_time, birth_tz=birth_tz,
-        birth_lat=birth_lat, birth_lon=birth_lon,
-        target_date=target_date, target_time=target_time, target_tz=target_tz,
-        house_system=house_system,
-    )
-    aspects = solar_arc_aspects(sa_ctx)
-    base_strength = _get_progression_strength("solar_arc_aspect")
-
-    for asp in aspects:
-        source_key = asp["source_key"]
-        target_key = asp["target_key"]
-        target_type = asp["target_type"]
-        aspect_name = asp["aspect"]
-        orb = asp["orb"]
-
-        if target_type == "planet":
-            aid = f"solar_arc__{source_key}__{aspect_name.upper()}__NATAL_{target_key}"
-        elif target_type == "angle":
-            aid = f"solar_arc__{source_key}__{aspect_name.upper()}__NATAL_ANGLE_{target_key}"
-        else:
-            aid = f"solar_arc__{source_key}__{aspect_name.upper()}__NATAL_LOT_{target_key}"
-
-        ev = ActivationEvidence(
-            id=aid,
-            technique="solar_arc",
-            technique_family="progression",
-            target_type=target_type,
-            target_key=target_key,
-            kind="solar_arc_aspect",
-            source_frame="solar_arc",
-            target_frame="natal" if target_type == "planet" else target_type,
-            target_planet=target_key if target_type == "planet" else None,
-            angle=target_key if target_type == "angle" else None,
-            lot=target_key if target_type == "lot" else None,
-            aspect=aspect_name,
-            orb=orb,
-            phase="period",
-            polarity=asp["polarity"],
-            strength=asp["strength"],
-            evidence=f"Solar Arc {_display_name(asp['source_key'])} {aspect_name} natal {_display_name(target_key)}, orb {orb}°",
-            debug={
-                "progression_method": "solar_arc",
-                "birth_jd": round(sa_ctx.birth_jd, 4),
-                "target_jd": round(sa_ctx.target_jd, 4),
-                "age_years": round(sa_ctx.age_years, 8),
-                "progressed_jd": round(sa_ctx.progressed_jd, 4),
-                "progressed_utc_iso": sa_ctx.progressed_utc_iso,
-                "max_orb": sa_ctx.max_orb,
-                "resolved_house_system": sa_ctx.resolved_house_system,
-                "solar_arc_delta": round(sa_ctx.solar_arc_delta, 4),
-                "natal_sun_longitude": round(sa_ctx.natal_sun_lon, 4),
-                "progressed_sun_longitude": round(sa_ctx.progressed_sun_lon, 4),
-                "solar_arc_source_longitude": round(asp["source_lon"], 4),
-                "source_longitude": round(asp["source_lon"], 4),
-                "target_longitude": round(asp["target_lon"], 4),
-                "angular_distance": asp["angular_distance"],
-                "aspect_angle": ASPECT_ANGLES.get(aspect_name, 0),
-                "orb": orb,
-                "orb_factor": round(max(0, 1 - orb / sa_ctx.max_orb), 4),
-                "base_strength": base_strength,
-            },
-        )
-        activations.append(ev)
-        if target_type == "planet":
-            by_planet.setdefault(target_key, []).append(aid)
-        elif target_type == "angle":
-            by_angle.setdefault(target_key, []).append(aid)
-        elif target_type == "lot":
-            by_lot.setdefault(target_key, []).append(aid)
-
-
-def _append_secondary_progression_activations(
-    *,
-    birth_date: str,
-    birth_time: str,
-    birth_tz: str,
-    birth_lat: float,
-    birth_lon: float,
-    target_date: str,
-    target_time: str,
-    target_tz: str,
-    house_system: str,
-    activations: list[ActivationEvidence],
-    by_planet: dict[str, list[str]],
-    by_house: dict[str, list[str]],
-    by_lot: dict[str, list[str]],
-    by_angle: dict[str, list[str]],
-) -> None:
-    from solarsage.services.progressions import (
-        calculate_secondary_progression_context,
-        progressed_moon_aspects,
-        progressed_sun_transitions as pst_fn,
-        _get_progression_strength,
-    )
-    sp_ctx = calculate_secondary_progression_context(
-        birth_date=birth_date, birth_time=birth_time, birth_tz=birth_tz,
-        birth_lat=birth_lat, birth_lon=birth_lon,
-        target_date=target_date, target_time=target_time, target_tz=target_tz,
-        house_system=house_system,
-    )
-
-    moon_aspects = progressed_moon_aspects(sp_ctx)
-    moon_base = _get_progression_strength("progressed_moon_aspect")
-    for asp in moon_aspects:
-        target_key = asp["target_key"]
-        target_type = asp["target_type"]
-        aspect_name = asp["aspect"]
-        orb = asp["orb"]
-
-        if target_type == "planet":
-            aid = f"secondary_progression__MOON__{aspect_name.upper()}__NATAL_{target_key}"
-        elif target_type == "angle":
-            aid = f"secondary_progression__MOON__{aspect_name.upper()}__NATAL_ANGLE_{target_key}"
-        else:
-            aid = f"secondary_progression__MOON__{aspect_name.upper()}__NATAL_LOT_{target_key}"
-
-        ev = ActivationEvidence(
-            id=aid,
-            technique="secondary_progression",
-            technique_family="progression",
-            target_type=target_type,
-            target_key=target_key,
-            kind="progressed_moon_aspect",
-            source_frame="progressed",
-            target_frame="natal" if target_type == "planet" else target_type,
-            target_planet=target_key if target_type == "planet" else None,
-            angle=target_key if target_type == "angle" else None,
-            lot=target_key if target_type == "lot" else None,
-            aspect=aspect_name,
-            orb=orb,
-            phase="period",
-            polarity=asp["polarity"],
-            strength=asp["strength"],
-            evidence=f"Progressed Moon {aspect_name} natal {_display_name(target_key)}, orb {orb}°",
-            debug={
-                "progression_method": "secondary_progression",
-                "birth_jd": round(sp_ctx.birth_jd, 4),
-                "target_jd": round(sp_ctx.target_jd, 4),
-                "age_years": round(sp_ctx.age_years, 8),
-                "progressed_jd": round(sp_ctx.progressed_jd, 4),
-                "progressed_utc_iso": sp_ctx.progressed_utc_iso,
-                "max_orb": sp_ctx.max_orb,
-                "resolved_house_system": sp_ctx.resolved_house_system,
-                "source_longitude": round(asp["source_lon"], 4),
-                "target_longitude": round(asp["target_lon"], 4),
-                "angular_distance": asp["angular_distance"],
-                "aspect_angle": ASPECT_ANGLES.get(aspect_name, 0),
-                "orb": orb,
-                "orb_factor": round(max(0, 1 - orb / sp_ctx.max_orb), 4),
-                "base_strength": moon_base,
-            },
-        )
-        activations.append(ev)
-        if target_type == "planet":
-            by_planet.setdefault(target_key, []).append(aid)
-        elif target_type == "angle":
-            by_angle.setdefault(target_key, []).append(aid)
-        elif target_type == "lot":
-            by_lot.setdefault(target_key, []).append(aid)
-
-    transitions = pst_fn(sp_ctx, birth_lat, birth_lon, house_system, sp_ctx.max_orb)
-    for trans in transitions:
-        tt = trans["transition_type"]
-        if tt == "sign":
-            next_s = trans.get("next_sign", "")
-            prev_s = trans.get("previous_sign", "")
-            sig = next_s or prev_s
-            aid = f"secondary_progression__SUN_SIGN_TRANSITION__{sig}"
-            ev = ActivationEvidence(
-                id=aid,
-                technique="secondary_progression",
-                technique_family="progression",
-                target_type="planet",
-                target_key="SUN",
-                kind="progressed_sun_sign_transition",
-                source_frame="progressed",
-                target_frame="natal",
-                target_planet="SUN",
-                phase="period",
-                polarity="neutral",
-                strength=trans["strength"],
-                evidence=f"Progressed Sun near {sig} sign transition, distance {trans['distance_to_boundary']}°",
-                debug={
-                    "progression_method": "secondary_progression",
-                    "birth_jd": round(sp_ctx.birth_jd, 4),
-                    "target_jd": round(sp_ctx.target_jd, 4),
-                    "age_years": round(sp_ctx.age_years, 8),
-                    "progressed_jd": round(sp_ctx.progressed_jd, 4),
-                    "progressed_utc_iso": sp_ctx.progressed_utc_iso,
-                    "max_orb": sp_ctx.max_orb,
-                    "resolved_house_system": sp_ctx.resolved_house_system,
-                    "transition_type": trans.get("transition_type"),
-                    "current_sign": trans.get("current_sign"),
-                    "previous_sign": trans.get("previous_sign"),
-                    "next_sign": trans.get("next_sign"),
-                    "current_house": trans.get("current_house"),
-                    "target_house": trans.get("target_house"),
-                    "boundary_longitude": trans["boundary_longitude"],
-                    "distance_to_boundary": trans["distance_to_boundary"],
-                    "base_strength": trans.get("base_strength"),
-                    "orb_factor": trans.get("orb_factor"),
-                },
-            )
-            activations.append(ev)
-            by_planet.setdefault("SUN", []).append(aid)
-
-        elif tt == "house":
-            th = trans["target_house"]
-            aid = f"secondary_progression__SUN_HOUSE_TRANSITION__{th}"
-            ev = ActivationEvidence(
-                id=aid,
-                technique="secondary_progression",
-                technique_family="progression",
-                target_type="house",
-                target_key=str(th),
-                kind="progressed_sun_house_transition",
-                source_frame="progressed",
-                target_frame="natal",
-                house=th,
-                phase="period",
-                polarity="neutral",
-                strength=trans["strength"],
-                evidence=f"Progressed Sun near natal house {th} cusp, distance {trans['distance_to_boundary']}°",
-                debug={
-                    "progression_method": "secondary_progression",
-                    "birth_jd": round(sp_ctx.birth_jd, 4),
-                    "target_jd": round(sp_ctx.target_jd, 4),
-                    "age_years": round(sp_ctx.age_years, 8),
-                    "progressed_jd": round(sp_ctx.progressed_jd, 4),
-                    "progressed_utc_iso": sp_ctx.progressed_utc_iso,
-                    "max_orb": sp_ctx.max_orb,
-                    "resolved_house_system": sp_ctx.resolved_house_system,
-                    "transition_type": trans.get("transition_type"),
-                    "current_sign": trans.get("current_sign"),
-                    "previous_sign": trans.get("previous_sign"),
-                    "next_sign": trans.get("next_sign"),
-                    "current_house": trans.get("current_house"),
-                    "target_house": trans.get("target_house"),
-                    "boundary_longitude": trans["boundary_longitude"],
-                    "distance_to_boundary": trans["distance_to_boundary"],
-                    "base_strength": trans.get("base_strength"),
-                    "orb_factor": trans.get("orb_factor"),
-                },
-            )
-            activations.append(ev)
-            by_house.setdefault(str(th), []).append(aid)
 
 
 def _append_eclipse_window_activations(
@@ -2353,7 +1742,6 @@ def _append_eclipse_window_activations(
     house_system: str,
     activations: list[ActivationEvidence],
     by_planet: dict[str, list[str]],
-    by_lot: dict[str, list[str]],
     by_angle: dict[str, list[str]],
 ) -> None:
     from solarsage.services.eclipses import find_eclipses
@@ -2371,8 +1759,6 @@ def _append_eclipse_window_activations(
             by_planet.setdefault(ed["target_key"], []).append(ed["id"])
         elif tt == "angle":
             by_angle.setdefault(ed["target_key"], []).append(ed["id"])
-        elif tt == "lot":
-            by_lot.setdefault(ed["target_key"], []).append(ed["id"])
 # END_BLOCK: TECHNIQUE_BUILDERS
 
 
@@ -2397,9 +1783,10 @@ def build_activation_layer(
 ) -> ActivationLayer:
     """Build activation layer for a given birth + target context.
 
-    W3.1-W3.6: transit, profection, firdar, return, progression, and eclipse
-    activations. Unsupported W3+ techniques generate deterministic warnings
-    and are skipped.
+    Supports the 8 active high-signal techniques: transit_to_natal,
+    transit_to_angle, planetary_station, annual_profection, firdar_major,
+    firdar_minor, solar_return, and eclipse_window. Unsupported or legacy
+    techniques generate deterministic warnings and are skipped.
     """
     if timing_scope not in ("all", "convergence_eligible"):
         raise ValueError(f"Unsupported timing_scope: {timing_scope}")
@@ -2470,19 +1857,35 @@ def build_activation_layer(
     is_day = natal_context.is_day
     sect_polar_condition = natal_context.sect_polar_condition
     angles = natal_context.angles
-    lots = [dict(item) for item in natal_context.lots]
     target_jd = target_context.target_jd
     transit_by_name = target_context.transit_by_name
     transit_fictional_by_key = target_context.transit_fictional_by_key
 
+    ruled_houses_by_planet: dict[str, list[int]] = {}
+    chart_ruler: str | None = None
+    if natal_houses_raw:
+        for house_item in sorted(natal_houses_raw, key=lambda item: int(item["number"])):
+            hnum = int(house_item["number"])
+            hsign = house_item.get("sign") or get_sign(float(house_item.get("cusp", house_item.get("longitude", 0.0))))
+            trad_ruler = house_item.get("ruler") or get_sign_ruler(hsign)
+            mod_ruler = house_item.get("modern_ruler") or get_sign_modern_ruler(hsign)
+            ruled_houses_by_planet.setdefault(trad_ruler, [])
+            if hnum not in ruled_houses_by_planet[trad_ruler]:
+                ruled_houses_by_planet[trad_ruler].append(hnum)
+            if mod_ruler != trad_ruler:
+                ruled_houses_by_planet.setdefault(mod_ruler, [])
+                if hnum not in ruled_houses_by_planet[mod_ruler]:
+                    ruled_houses_by_planet[mod_ruler].append(hnum)
+            if hnum == 1:
+                chart_ruler = trad_ruler
+
     activations: list[ActivationEvidence] = []
     by_planet: dict[str, list[str]] = {}
     by_house: dict[str, list[str]] = {}
-    by_lot: dict[str, list[str]] = {}
     by_angle: dict[str, list[str]] = {}
     firdar_ctx: tuple | None = None
 
-    has_transit_tech = any(t in active for t in ("transit_to_natal", "transit_to_angle", "transit_to_lot"))
+    has_transit_tech = any(t in active for t in ("transit_to_natal", "transit_to_angle"))
     if timing_solver is not None and abs(timing_solver.target_jd - target_jd) > 1e-9:
         raise ValueError("timing_solver target_jd does not match activation target context")
     if timing_solver is None and has_transit_tech:
@@ -2503,14 +1906,7 @@ def build_activation_layer(
         )
 
     for tech in active:
-        if tech == "transit_planet_in_house":
-            _append_transit_planet_in_house_activations(
-                transit_by_name=transit_by_name,
-                natal_houses_raw=natal_houses_raw,
-                activations=activations,
-                by_house=by_house,
-            )
-        elif tech in ("transit_to_natal", "transit_to_angle", "transit_to_lot"):
+        if tech in ("transit_to_natal", "transit_to_angle"):
             _append_transit_aspect_activations(
                 tech=tech,
                 aspect_rules=aspect_rules,
@@ -2518,7 +1914,8 @@ def build_activation_layer(
                 natal_fictional_by_key=natal_fictional_by_key,
                 natal_houses_raw=natal_houses_raw,
                 angles=angles,
-                lots=lots,
+                ruled_houses_by_planet=ruled_houses_by_planet,
+                chart_ruler=chart_ruler,
                 transit_by_name=transit_by_name,
                 transit_fictional_by_key=transit_fictional_by_key,
                 target_jd=target_jd,
@@ -2527,13 +1924,20 @@ def build_activation_layer(
                 convergence_timing_thresholds=convergence_timing_thresholds,
                 activations=activations,
                 by_planet=by_planet,
-                by_lot=by_lot,
                 by_angle=by_angle,
                 warnings_list=warnings_list,
             )
-        elif tech in ("annual_profection", "monthly_profection"):
+        elif tech == "planetary_station":
+            _append_planetary_station_activations(
+                target_date=target_date,
+                target_tz=target_tz,
+                target_jd=target_jd,
+                natal_houses_raw=natal_houses_raw,
+                activations=activations,
+                by_planet=by_planet,
+            )
+        elif tech == "annual_profection":
             _append_profection_activations(
-                tech=tech,
                 birth_date=birth_date,
                 birth_tz=birth_tz,
                 target_date=target_date,
@@ -2559,20 +1963,17 @@ def build_activation_layer(
                 activations=activations,
                 by_planet=by_planet,
             )
-        elif tech in ("solar_return", "lunar_return"):
+        elif tech == "solar_return":
             _append_return_activations(
-                tech=tech,
                 birth_date=birth_date,
                 birth_time=birth_time,
                 birth_lat=birth_lat,
                 birth_lon=birth_lon,
                 birth_tz=birth_tz,
                 target_date=target_date,
-                target_time=target_time,
                 target_tz=target_tz,
                 house_system=house_system,
                 current_location=current_location,
-                natal_by_name=natal_by_name,
                 natal_sun=natal_sun,
                 natal_houses_raw=natal_houses_raw,
                 target_jd=target_jd,
@@ -2580,39 +1981,6 @@ def build_activation_layer(
                 by_planet=by_planet,
                 by_house=by_house,
                 warnings_list=warnings_list,
-            )
-        elif tech == "solar_arc":
-            _append_solar_arc_activations(
-                birth_date=birth_date,
-                birth_time=birth_time,
-                birth_tz=birth_tz,
-                birth_lat=birth_lat,
-                birth_lon=birth_lon,
-                target_date=target_date,
-                target_time=target_time,
-                target_tz=target_tz,
-                house_system=house_system,
-                activations=activations,
-                by_planet=by_planet,
-                by_lot=by_lot,
-                by_angle=by_angle,
-            )
-        elif tech == "secondary_progression":
-            _append_secondary_progression_activations(
-                birth_date=birth_date,
-                birth_time=birth_time,
-                birth_tz=birth_tz,
-                birth_lat=birth_lat,
-                birth_lon=birth_lon,
-                target_date=target_date,
-                target_time=target_time,
-                target_tz=target_tz,
-                house_system=house_system,
-                activations=activations,
-                by_planet=by_planet,
-                by_house=by_house,
-                by_lot=by_lot,
-                by_angle=by_angle,
             )
         elif tech == "eclipse_window":
             _append_eclipse_window_activations(
@@ -2627,7 +1995,6 @@ def build_activation_layer(
                 house_system=house_system,
                 activations=activations,
                 by_planet=by_planet,
-                by_lot=by_lot,
                 by_angle=by_angle,
             )
 
@@ -2641,7 +2008,7 @@ def build_activation_layer(
         activations=activations,
         by_planet=by_planet,
         by_house=by_house,
-        by_lot=by_lot,
+        by_lot={},
         by_angle=by_angle,
         warnings=warnings_list,
     )

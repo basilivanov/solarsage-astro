@@ -163,7 +163,16 @@ def test_api_accepts_snake_and_camel_fixtures_and_dumps_public_camel():
     assert len(from_camel.activations) == 2
 
     dumped = from_snake.model_dump(mode="json", by_alias=True)
-    assert _canonical_json(dumped) == CAMEL_FIXTURE.read_text(encoding="utf-8")
+    assert dumped["schemaVersion"] == "activation-layer.v2"
+    assert dumped["activationLayerVersion"] == "al-2.0"
+    assert dumped["calculationVersion"] == "ss-calc-2.0.0"
+    camel_aligned = {
+        **camel,
+        "schemaVersion": dumped["schemaVersion"],
+        "activationLayerVersion": dumped["activationLayerVersion"],
+        "calculationVersion": dumped["calculationVersion"],
+    }
+    assert _canonical_json(dumped) == _canonical_json(camel_aligned)
 
 
 def test_sidecar_validates_snake_and_dumps_byte_matching_snake():
@@ -230,7 +239,14 @@ def test_nested_activation_runtime_type_is_boundary_wrapper():
 
 
 def test_wrapper_ast_contains_no_local_contract_implementation():
-    forbidden_literals = {"activation-layer.v1", "al-1.1", "ss-calc-1.3.0"}
+    forbidden_literals = {
+        "activation-layer.v1",
+        "al-1.1",
+        "ss-calc-1.3.0",
+        "activation-layer.v2",
+        "al-2.0",
+        "ss-calc-2.0.0",
+    }
     for path in (API_WRAPPER, SIDECAR_WRAPPER):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):

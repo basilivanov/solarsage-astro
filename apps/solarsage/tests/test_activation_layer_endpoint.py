@@ -58,15 +58,16 @@ def test_activation_layer_endpoint_returns_200():
 
     assert "activation_layer" in data
     layer = data["activation_layer"]
-    assert layer["schema_version"] == "activation-layer.v1"
+    assert layer["schema_version"] == "activation-layer.v2"
     assert layer["activation_layer_version"] == ACTIVATION_LAYER_VERSION
     assert layer["calculation_version"] == CALCULATION_VERSION
     assert layer["target_date"] == "2026-07-08"
     assert layer["target_time"] == "12:00"
     assert layer["target_tz"] == "Europe/Moscow"
 
-    # W3.1: must have real activations (not empty)
-    assert len(layer["activations"]) > 0, "Expected W3.1 real transit activations"
+    # must have real activations (not empty)
+    assert len(layer["activations"]) > 0, "Expected real transit activations"
+    assert layer.get("by_lot") == {}
 
     # Indices must reference valid ids
     valid_ids = {a["id"] for a in layer["activations"]}
@@ -78,48 +79,75 @@ def test_activation_layer_endpoint_returns_200():
 
 
 def test_activation_layer_endpoint_techniques_default_all():
-    """Empty techniques list defaults to all W3.1-W3.6 techniques in deterministic order."""
+    """Empty techniques list defaults to the 8 active techniques in deterministic order."""
     from solarsage.services.activation_builder import ALL_TECHNIQUES, SUPPORTED_ORDER
-    # Verify contract-complete default order
     expected = [
-        "transit_to_natal", "transit_to_angle", "transit_planet_in_house", "transit_to_lot",
-        "annual_profection", "monthly_profection",
-        "firdar_major", "firdar_minor",
-        "solar_return", "lunar_return",
-        "solar_arc", "secondary_progression",
+        "transit_to_natal",
+        "transit_to_angle",
+        "planetary_station",
+        "annual_profection",
+        "firdar_major",
+        "firdar_minor",
+        "solar_return",
         "eclipse_window",
     ]
-    assert list(SUPPORTED_ORDER) == expected, f"SUPPORTED_ORDER mismatch"
-    assert list(ALL_TECHNIQUES) == expected, f"ALL_TECHNIQUES mismatch"
+    assert list(SUPPORTED_ORDER) == expected, "SUPPORTED_ORDER mismatch"
+    assert list(ALL_TECHNIQUES) == expected, "ALL_TECHNIQUES mismatch"
 
-    # Endpoint smoke test: default techniques produce activations for a representative date
-    request = {**MOSCOW_FIXTURE_REQUEST, "target": {"date": "2026-08-12", "time": "12:00", "tz": "Europe/Moscow"}}
+    # Endpoint smoke test: default techniques produce activations on a day with station & eclipse
+    request = {
+        "birth": {
+            "date": "1992-07-17",
+            "time": "11:25",
+            "lat": 55.7558,
+            "lon": 37.6173,
+            "tz": "Europe/Moscow",
+        },
+        "target": {"date": "2026-03-03", "time": "12:00", "tz": "Europe/Moscow"},
+        "house_system": "PLACIDUS",
+        "techniques": [],
+    }
     response = client.post("/v1/activation-layer", json=request)
     assert response.status_code == 200
     techniques_found = {a["technique"] for a in response.json()["activation_layer"]["activations"]}
-    # Core techniques must always emit activations
-    assert "transit_to_natal" in techniques_found
-    assert "transit_planet_in_house" in techniques_found
-    assert "annual_profection" in techniques_found
-    assert "monthly_profection" in techniques_found
-    assert "firdar_major" in techniques_found
-    assert "firdar_minor" in techniques_found
-    assert "eclipse_window" in techniques_found
+    for required in (
+        "transit_to_natal",
+        "annual_profection",
+        "firdar_major",
+        "firdar_minor",
+        "solar_return",
+        "eclipse_window",
+    ):
+        assert required in techniques_found
+
+    # Station date produces planetary_station under default [] techniques
+    station_resp = client.post("/v1/activation-layer", json=MOSCOW_FIXTURE_REQUEST)
+    assert station_resp.status_code == 200
+    station_techs = {a["technique"] for a in station_resp.json()["activation_layer"]["activations"]}
+    assert "planetary_station" in station_techs
 
 
 def test_activation_layer_endpoint_unsupported_technique_warning():
-    """Unsupported W3+ techniques produce deterministic warnings, no fake data.
-    eclipse_window is now supported in W3.6; primary_direction remains unsupported."""
+    """Unsupported and pruned legacy techniques produce deterministic warnings, no fake data."""
+    pruned_and_unsupported = [
+        "primary_direction",
+        "transit_to_lot",
+        "transit_planet_in_house",
+        "monthly_profection",
+        "lunar_return",
+        "solar_arc",
+        "secondary_progression",
+    ]
     response = client.post(
         "/v1/activation-layer",
-        json={**MOSCOW_FIXTURE_REQUEST, "techniques": ["primary_direction"]},
+        json={**MOSCOW_FIXTURE_REQUEST, "techniques": pruned_and_unsupported},
     )
     assert response.status_code == 200
     layer = response.json()["activation_layer"]
     warnings_text = " ".join(layer.get("warnings", []))
-    assert "unsupported_technique_deferred:primary_direction" in warnings_text
-    for a in layer["activations"]:
-        assert a["technique"] not in ("primary_direction",)
+    for tech in pruned_and_unsupported:
+        assert f"unsupported_technique_deferred:{tech}" in warnings_text
+    assert layer["activations"] == []
 
 
 def test_activation_layer_endpoint_rejects_missing_fields():
@@ -173,7 +201,7 @@ def test_activation_layer_endpoint_moscow_evidence():
     evidence format including frame references (transit/natal)."""
     response = client.post(
         "/v1/activation-layer",
-        json={**MOSCOW_FIXTURE_REQUEST, "techniques": ["transit_to_natal", "transit_planet_in_house"]},
+        json={**MOSCOW_FIXTURE_REQUEST, "techniques": ["transit_to_natal"]},
     )
     assert response.status_code == 200
     layer = response.json()["activation_layer"]
@@ -193,9 +221,6 @@ def test_activation_layer_endpoint_moscow_evidence():
     assert ma.get("orb") is not None
     assert ma.get("strength") > 0.0
     assert ma.get("target_planet") is not None
-
-    tih = [a for a in activations if a["technique"] == "transit_planet_in_house"]
-    assert len(tih) >= 1, "Expected at least one transit_planet_in_house activation"
 
 
 # ── Current location validation ──────────────────────────────────────────────

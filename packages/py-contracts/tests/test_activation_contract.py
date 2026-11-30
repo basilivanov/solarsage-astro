@@ -103,7 +103,7 @@ def _evidence_payload(**overrides: Any) -> dict[str, Any]:
 
 def _layer_payload(**overrides: Any) -> dict[str, Any]:
     payload: dict[str, Any] = {
-        "calculation_version": "ss-calc-1.2.0",
+        "calculation_version": "ss-calc-2.0.0",
         "target_date": "2026-07-08",
         "target_time": "12:00",
         "target_tz": "Europe/Moscow",
@@ -188,8 +188,8 @@ def test_required_default_and_default_factory_matrix():
     assert ActivationEvidenceContract.model_fields["polarity"].default == "neutral"
     assert ActivationEvidenceContract.model_fields["debug"].default_factory is dict
 
-    assert ActivationLayerContract.model_fields["schema_version"].default == "activation-layer.v1"
-    assert ActivationLayerContract.model_fields["activation_layer_version"].default == "al-1.1"
+    assert ActivationLayerContract.model_fields["schema_version"].default == "activation-layer.v2"
+    assert ActivationLayerContract.model_fields["activation_layer_version"].default == "al-2.0"
     assert ActivationLayerContract.model_fields["warnings"].default_factory is list
 
 
