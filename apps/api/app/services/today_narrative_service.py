@@ -23,17 +23,17 @@
 # emitted_logs: day.narrative_generation_started,
 #   day.narrative_generation_completed, day.narrative_generation_failed,
 #   day.narrative_claim_nulled.
-# invariants: only selected public units enter the prompt; v6 provider calls use
-#   the strict array schema and normalize accepted arrays into the existing
-#   keyed content shape before the unchanged validators/storage boundary;
-#   date-aware EventTime
-#   instants use the same local timezone semantics as the public projection;
-#   convergence evidence may overlap between groups and remains present in each
-#   group; selected IDs validate the union while main/impulse IDs stay disjoint;
-#   content is accepted atomically after grounding; claims bind to selected
-#   event IDs and unsupported claims become honest nulls after one retry;
-#   unavailable is honest on any provider, schema, claim, capability, or
-#   deadline failure.
+# invariants: only selected public units enter the prompt; v6 and v7 provider
+#   calls use the strict array schema and normalize accepted arrays into the
+#   existing keyed content shape before the unchanged validators/storage boundary;
+#   optional natalCore / ruled houses never leak house or angle data when birth
+#   capabilities forbid them; date-aware EventTime instants use the same local
+#   timezone semantics as the public projection; convergence evidence may overlap
+#   between groups and remains present in each group; selected IDs validate the
+#   union while main/impulse IDs stay disjoint; content is accepted atomically
+#   after grounding; claims bind to selected event IDs and unsupported claims
+#   become honest nulls after one retry; unavailable is honest on any provider,
+#   schema, claim, capability, or deadline failure.
 # failure_policy: return TodayNarrativeFailure; never return partial content or
 #   generated template text; cancellation is propagated to the caller.
 # END_MODULE_CONTRACT: M-TODAY-NARRATIVE
@@ -43,6 +43,8 @@
 #   - TodayNarrativeErrorCode
 #   - TodayNarrativeSuccess
 #   - TodayNarrativeFailure
+#   - TodayNarrativePerson
+#   - load_cached_natal_prompt_summary
 #   - strict_response_schema
 #   - build_today_narrative_prompt
 #   - generate_today_narrative
@@ -71,6 +73,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone as dt_timezone
 from enum import StrEnum
 from functools import lru_cache
+from math import isfinite
 from typing import Any, Literal, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -260,20 +263,23 @@ class TodayNarrativeSuccess:
 
 @dataclass(frozen=True)
 class TodayNarrativePerson:
-    """Optional person context for prompt personalization (S16); never logged."""
+    """Optional person context for prompt personalization (S16/v7); never logged."""
 
     first_name: str | None = None
     age: int | None = None
+    natal_summary: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True)
 class _PeriodAnchor:
-    """One ongoing deterministic period (firdar/profection) as prompt background."""
+    """One ongoing deterministic period or slow-transit weekly background."""
 
     kind: str
-    lord: str
+    lord: str | None
     active_from: str | None
     active_until: str | None
+    house: int | None = None
+    title: str | None = None
 
 
 @dataclass(frozen=True)
@@ -321,6 +327,16 @@ class _PromptEvent:
     planets: tuple[str, ...] = ()
     title: str | None = None
     driver_themes: tuple[str, ...] = ()
+    orb_deg: float | None = None
+    phase: str | None = None
+    phase_label: str | None = None
+    source_retrograde: bool | None = None
+    target_sign: str | None = None
+    target_house: int | None = None
+    target_ruled_houses: tuple[int, ...] = ()
+    figure_name: str | None = None
+    station_direction: str | None = None
+    eclipse_kind: str | None = None
 
 
 @dataclass(frozen=True)
@@ -355,6 +371,8 @@ class _SnapshotContext:
     impulses: tuple[_NarrativeBlock, ...]
     person: TodayNarrativePerson | None = None
     period: tuple[_PeriodAnchor, ...] = ()
+    natal_core: dict[str, Any] | None = None
+    exposed_natal_houses: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -366,6 +384,10 @@ class _ProviderText:
 _CLOCK_TEXT_RE = re.compile(r"(?<!\d)\d{1,2}:\d{2}(?!\d)")
 _HOUSE_TEXT_RE = re.compile(r"(?<!\w)(?:дом\w*|house\w*)", re.IGNORECASE)
 _HOUSE_NUMBER_RE = re.compile(r"(?<!\w)(?:дом\w*|house)\s*(\d{1,2})(?!\d)", re.IGNORECASE)
+_HOUSE_ORDINAL_NUMBER_RE = re.compile(
+    r"(?<!\w)(\d{1,2})(?:-[а-яёА-ЯЁa-zA-Z]+)?\s+(?:дом\w*|house)(?!\d)",
+    re.IGNORECASE,
+)
 _ANGLE_TEXT_RE = re.compile(
     r"(?<!\w)(?:асцендент\w*|ascendant\w*|asc|mc)(?!\w)",
     re.IGNORECASE,
@@ -621,7 +643,257 @@ _PERIOD_KIND_LABELS: Mapping[str, str] = {
     "firdar_minor": "Малый фирдар",
     "annual_profection": "Годовая профекция",
     "monthly_profection": "Месячная профекция",
+    "solar_return": "Соляр",
 }
+
+_ZODIAC_SIGNS_RU: Mapping[str, str] = {
+    "aries": "Овен",
+    "taurus": "Телец",
+    "gemini": "Близнецы",
+    "cancer": "Рак",
+    "leo": "Лев",
+    "virgo": "Дева",
+    "libra": "Весы",
+    "scorpio": "Скорпион",
+    "sagittarius": "Стрелец",
+    "capricorn": "Козерог",
+    "aquarius": "Водолей",
+    "pisces": "Рыбы",
+}
+
+_PHASE_LABELS_RU: Mapping[str, str] = {
+    "exact": "точный пик",
+    "applying": "нарастает",
+    "separating": "спадает",
+}
+
+_STATION_DIRECTION_LABELS_RU: Mapping[str, str] = {
+    "retrograde": "ретроградное",
+    "direct": "прямое",
+}
+
+_ECLIPSE_KIND_LABELS_RU: Mapping[str, str] = {
+    "solar": "солнечное затмение",
+    "lunar": "лунное затмение",
+}
+
+_POINT_ALIASES: Mapping[str, str] = {
+    "NORTHNODE": "NORTH_NODE",
+    "NORTH NODE": "NORTH_NODE",
+    "SOUTHNODE": "SOUTH_NODE",
+    "SOUTH NODE": "SOUTH_NODE",
+    "DESC": "DSC",
+}
+
+_ANGLE_KEYS = frozenset({"ASC", "MC", "IC", "DSC", "DESC"})
+_ANGLE_NOMINATIVE_RU: Mapping[str, str] = {
+    "ASC": "Асцендент",
+    "MC": "Меридиан",
+    "DSC": "Десцендент",
+    "DESC": "Десцендент",
+    "IC": "Надир",
+}
+_LOT_KEYS = frozenset({"FORTUNE", "SPIRIT", "EROS", "SCIENCE", "MARRIAGE", "NECESSITY", "VICTORY", "NEMESIS"})
+_SLOW_PERIOD_SOURCES = frozenset({"JUPITER", "SATURN", "URANUS", "NEPTUNE", "PLUTO", "ECLIPSE"})
+_CYRILLIC_RE = re.compile(r"[А-Яа-яЁё]")
+
+
+def _normalize_point_key(raw: object) -> str:
+    if raw is None:
+        return ""
+    clean = strip_prefix(str(raw).strip()).upper()
+    return _POINT_ALIASES.get(clean, clean)
+
+
+def _point_ru(raw: object, *, include_angles: bool = False) -> str | None:
+    key = _normalize_point_key(raw)
+    if not key:
+        return None
+    if key in PLANET_NOMINATIVE_RU:
+        return PLANET_NOMINATIVE_RU[key]
+    if include_angles and key in _ANGLE_NOMINATIVE_RU:
+        return _ANGLE_NOMINATIVE_RU[key]
+    if key == "CHIRON":
+        return "Хирон"
+    return None
+
+
+def _sign_ru(raw: object) -> str | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    cleaned = raw.strip()
+    mapped = _ZODIAC_SIGNS_RU.get(cleaned.casefold())
+    if mapped is not None:
+        return mapped
+    if cleaned in _ZODIAC_SIGNS_RU.values() or _CYRILLIC_RE.search(cleaned):
+        return cleaned
+    return None
+
+
+def _valid_house(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int) and 1 <= value <= 12:
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        parsed = int(value.strip())
+        if 1 <= parsed <= 12:
+            return parsed
+    return None
+
+
+def _valid_house_tuple(value: object) -> tuple[int, ...]:
+    if value is None or isinstance(value, (str, bytes, bytearray)) or not isinstance(value, Sequence):
+        return ()
+    houses: list[int] = []
+    for item in value:
+        parsed = _valid_house(item)
+        if parsed is not None and parsed not in houses:
+            houses.append(parsed)
+    return tuple(houses)
+
+
+def _build_natal_core(
+    natal_summary: Mapping[str, Any] | None,
+    *,
+    include_houses: bool,
+    include_angles: bool,
+) -> tuple[dict[str, Any] | None, tuple[int, ...]]:
+    """Build compact Russian-translated natalCore honoring birth-time capabilities."""
+    if natal_summary is None:
+        return None, ()
+
+    core: dict[str, Any] = {}
+    exposed_houses: list[int] = []
+
+    sun_sign = _sign_ru(natal_summary.get("sunSign"))
+    if sun_sign is not None:
+        core["sunSign"] = sun_sign
+
+    moon_sign = _sign_ru(natal_summary.get("moonSign"))
+    if moon_sign is not None:
+        core["moonSign"] = moon_sign
+
+    if include_houses:
+        sun_house = _valid_house(natal_summary.get("sunHouse"))
+        if sun_house is not None:
+            core["sunHouse"] = sun_house
+            exposed_houses.append(sun_house)
+
+        moon_house = _valid_house(natal_summary.get("moonHouse"))
+        if moon_house is not None:
+            core["moonHouse"] = moon_house
+            if moon_house not in exposed_houses:
+                exposed_houses.append(moon_house)
+
+        if include_angles:
+            asc_sign = _sign_ru(natal_summary.get("ascSign"))
+            if asc_sign is not None:
+                core["ascSign"] = asc_sign
+
+        chart_ruler = _point_ru(natal_summary.get("chartRuler"))
+        if chart_ruler is not None:
+            core["chartRuler"] = chart_ruler
+
+    raw_figures = natal_summary.get("figures")
+    figures_out: list[dict[str, Any]] = []
+    if isinstance(raw_figures, Sequence) and not isinstance(raw_figures, (str, bytes, bytearray)):
+        for fig in raw_figures:
+            if not isinstance(fig, Mapping):
+                continue
+            title_ru = fig.get("titleRu", fig.get("title_ru"))
+            fig_type = fig.get("type")
+            raw_bodies = fig.get("bodies")
+            if not isinstance(raw_bodies, Sequence) or isinstance(raw_bodies, (str, bytes, bytearray)):
+                continue
+            raw_apex = fig.get("apex")
+            if not include_angles and (
+                any(_normalize_point_key(body) in _ANGLE_KEYS for body in raw_bodies)
+                or (raw_apex is not None and _normalize_point_key(raw_apex) in _ANGLE_KEYS)
+            ):
+                continue
+            bodies_ru = [
+                translated
+                for body in raw_bodies
+                if (translated := _point_ru(body, include_angles=include_angles)) is not None
+            ]
+            if not bodies_ru or len(bodies_ru) != len(raw_bodies):
+                continue
+            entry: dict[str, Any] = {"bodies": bodies_ru}
+            if isinstance(fig_type, str) and fig_type.strip():
+                entry["type"] = fig_type.strip()
+            if isinstance(title_ru, str) and title_ru.strip():
+                entry["titleRu"] = title_ru.strip()
+            if raw_apex is not None:
+                apex_ru = _point_ru(raw_apex, include_angles=include_angles)
+                if apex_ru is None:
+                    continue
+                entry["apex"] = apex_ru
+            figures_out.append(entry)
+    if figures_out:
+        core["figures"] = figures_out
+
+    if not core:
+        return None, ()
+    return core, tuple(exposed_houses)
+
+
+async def load_cached_natal_prompt_summary(
+    db: object,
+    user_id: object,
+    profile: object,
+    *,
+    include_houses: bool,
+) -> dict[str, Any] | None:
+    # START_FUNCTION_CONTRACT: F-M-TODAY-NARRATIVE.load_cached_natal_prompt_summary
+    # purpose: Fail-open lookup of an already cached NatalChartCache summary for
+    #   Today narrative personalization without sidecar calls or mutations.
+    # inputs: db session-like object, user_id, profile, and include_houses capability flag.
+    # returns: summary dict from NatalContextService.build_natal_prompt_summary, or None.
+    # side_effects: read-only DB select when db and profile support it.
+    # emitted_logs: none.
+    # error_behavior: returns None on missing cache, incomplete profile, or any DB/parse failure.
+    # END_FUNCTION_CONTRACT: F-M-TODAY-NARRATIVE.load_cached_natal_prompt_summary
+    if db is None or user_id is None or profile is None or not callable(getattr(db, "execute", None)):
+        return None
+    try:
+        from sqlalchemy import and_, select
+
+        from app.db.models import NatalChartCache
+        from app.services.natal_context_service import (
+            CALCULATION_VERSION,
+            ENGINE_VERSION,
+            HOUSE_SYSTEM_DEFAULT,
+            NatalContextService,
+        )
+
+        if not NatalContextService.is_profile_complete(profile):  # type: ignore[arg-type]
+            return None
+        profile_hash = NatalContextService.compute_profile_hash(profile)  # type: ignore[arg-type]
+        result = await db.execute(
+            select(NatalChartCache)
+            .where(
+                and_(
+                    NatalChartCache.user_id == user_id,
+                    NatalChartCache.profile_hash == profile_hash,
+                    NatalChartCache.engine_version == ENGINE_VERSION,
+                    NatalChartCache.calculation_version == CALCULATION_VERSION,
+                    NatalChartCache.house_system == HOUSE_SYSTEM_DEFAULT,
+                    NatalChartCache.invalidated_at.is_(None),
+                )
+            )
+            .limit(1)
+        )
+        cached = result.scalar_one_or_none()
+        if cached is None or not isinstance(getattr(cached, "normalized_context_json", None), str):
+            return None
+        natal_context = NatalContextService._deserialize_context(cached.normalized_context_json)
+        return NatalContextService.build_natal_prompt_summary(
+            natal_context,
+            include_houses=include_houses,
+        )
+    except Exception:
+        return None
 
 
 def _unit_technique(unit: Mapping[str, Any]) -> str:
@@ -631,8 +903,24 @@ def _unit_technique(unit: Mapping[str, Any]) -> str:
             parsed = json.loads(semantic)
         except (TypeError, ValueError):
             parsed = None
-        if isinstance(parsed, dict) and isinstance(parsed.get("technique"), str):
-            return parsed["technique"]
+        if isinstance(parsed, dict):
+            sem_tech = parsed.get("technique")
+            if isinstance(sem_tech, str) and sem_tech.strip():
+                if sem_tech in _PERIOD_KIND_LABELS:
+                    return sem_tech
+                sem_class = parsed.get("event_class")
+                if isinstance(sem_class, str) and sem_class in _PERIOD_KIND_LABELS:
+                    return sem_class
+                return sem_tech
+            sem_class = parsed.get("event_class")
+            if isinstance(sem_class, str) and sem_class in _PERIOD_KIND_LABELS:
+                return sem_class
+    raw_tech = unit.get("technique")
+    if isinstance(raw_tech, str) and raw_tech in _PERIOD_KIND_LABELS:
+        return raw_tech
+    event_class = unit.get("event_class", unit.get("eventClass"))
+    if isinstance(event_class, str) and event_class in _PERIOD_KIND_LABELS:
+        return event_class
     raw = unit.get("technique", unit.get("technique_horizon", unit.get("techniqueHorizon")))
     return raw if isinstance(raw, str) else ""
 
@@ -648,17 +936,167 @@ def _window_date(value: object) -> str | None:
     return token
 
 
-def _period_anchors(units: Mapping[str, Mapping[str, Any]]) -> tuple[_PeriodAnchor, ...]:
-    """Collect ongoing firdar/profection periods as immutable prompt background."""
+def _slow_weekly_background_anchor(
+    units: Mapping[str, Mapping[str, Any]],
+    *,
+    include_houses: bool,
+    include_angles: bool,
+    include_lots: bool,
+) -> _PeriodAnchor | None:
+    """Select one tight-peak slow transit or eclipse as 'Фон недели'."""
+    candidates: list[tuple[float, float, str, Mapping[str, Any], str, bool]] = []
+    for event_id, unit in units.items():
+        if unit.get("exclusion_reason") is not None or unit.get("temporal_role") == "background":
+            continue
+        event_class = str(unit.get("event_class", unit.get("eventClass")) or "").strip().casefold()
+        source = _normalize_point_key(unit.get("source_key", unit.get("sourceKey")))
+        target = _normalize_point_key(unit.get("target_key", unit.get("targetKey")))
+        target_type = str(unit.get("target_type", unit.get("targetType")) or "").strip().casefold()
+        if not include_houses and target_type == "house":
+            continue
+        if not include_angles and (target_type == "angle" or target in _ANGLE_KEYS):
+            continue
+        if not include_lots and (target_type == "lot" or target in _LOT_KEYS):
+            continue
+        orb_raw = unit.get("orb")
+        orb = (
+            float(orb_raw)
+            if isinstance(orb_raw, (int, float)) and not isinstance(orb_raw, bool) and isfinite(float(orb_raw))
+            else None
+        )
+        is_eclipse = event_class == "eclipse_window"
+        if not is_eclipse:
+            if source not in _SLOW_PERIOD_SOURCES or orb is None:
+                continue
+            applying_val = unit.get("applying")
+            phase_str = str(unit.get("phase") or "").strip().casefold()
+            is_applying_or_exact = (
+                applying_val is True
+                or (applying_val is None and ("apply" in phase_str or phase_str == "exact"))
+                or phase_str == "exact"
+            )
+            max_allowed = 1.0 if is_applying_or_exact else 0.5
+            if orb > max_allowed:
+                continue
+        elif orb is not None and orb > 2.0:
+            continue
+
+        sanitized_unit = dict(unit)
+        if not include_houses:
+            sanitized_unit["house"] = None
+            sanitized_unit["profection_house"] = None
+        title = build_today_convergence_event_title(sanitized_unit)
+        if not title:
+            continue
+        strength_raw = unit.get("strength")
+        strength = (
+            float(strength_raw)
+            if isinstance(strength_raw, (int, float)) and not isinstance(strength_raw, bool) and isfinite(float(strength_raw))
+            else 0.0
+        )
+        candidates.append(
+            (-strength, orb if orb is not None else 99.0, event_id, unit, title, is_eclipse)
+        )
+
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+    _, _, _, unit, title, is_eclipse = candidates[0]
+    source_key = _normalize_point_key(unit.get("source_key", unit.get("sourceKey")))
+    lord = _point_ru(source_key) or ("Затмение" if is_eclipse or source_key == "ECLIPSE" else None)
+    house = (
+        _valid_house(unit.get("target_house", unit.get("targetHouse")))
+        or _valid_house(unit.get("house"))
+        if include_houses
+        else None
+    )
+    return _PeriodAnchor(
+        kind="Фон недели",
+        lord=lord,
+        active_from=_window_date(unit.get("active_from", unit.get("activeFrom"))),
+        active_until=_window_date(unit.get("active_until", unit.get("activeUntil"))),
+        house=house,
+        title=title,
+    )
+
+
+def _period_anchors(
+    units: Mapping[str, Mapping[str, Any]],
+    *,
+    include_houses: bool = True,
+    include_angles: bool = True,
+    include_lots: bool = True,
+) -> tuple[_PeriodAnchor, ...]:
+    """Collect ongoing firdar/profection/solar return & weekly background as prompt context."""
     anchors: list[_PeriodAnchor] = []
     seen: set[str] = set()
     for unit in units.values():
+        if not include_houses and unit.get("exclusion_reason") == "time_sensitive_birth_time":
+            continue
         technique = _unit_technique(unit)
         kind = _PERIOD_KIND_LABELS.get(technique)
         if kind is None or kind in seen:
             continue
-        lord_key = strip_prefix(str(unit.get("target_key", unit.get("targetKey", ""))).strip()).upper()
-        lord = PLANET_NOMINATIVE_RU.get(lord_key)
+
+        if technique == "annual_profection":
+            lord = (
+                _point_ru(unit.get("lord_of_year", unit.get("lordOfYear")))
+                or _point_ru(unit.get("target_key", unit.get("targetKey")))
+                or _point_ru(unit.get("source_key", unit.get("sourceKey")))
+            )
+            target_type = str(unit.get("target_type", unit.get("targetType")) or "").strip().casefold()
+            house = None
+            if include_houses:
+                house = (
+                    _valid_house(unit.get("profection_house", unit.get("profectionHouse")))
+                    or _valid_house(unit.get("house"))
+                    or (
+                        _valid_house(unit.get("target_key", unit.get("targetKey")))
+                        if target_type == "house"
+                        else None
+                    )
+                )
+            if lord is None and house is None:
+                continue
+            seen.add(kind)
+            anchors.append(
+                _PeriodAnchor(
+                    kind=kind,
+                    lord=lord,
+                    active_from=_window_date(unit.get("active_from", unit.get("activeFrom"))),
+                    active_until=_window_date(unit.get("active_until", unit.get("activeUntil"))),
+                    house=house,
+                )
+            )
+            continue
+
+        if technique == "solar_return":
+            lord = (
+                _point_ru(unit.get("lord_of_year", unit.get("lordOfYear")))
+                or _point_ru(unit.get("source_key", unit.get("sourceKey")))
+                or _point_ru(unit.get("target_key", unit.get("targetKey")))
+            )
+            house = _valid_house(unit.get("house")) if include_houses else None
+            sanitized_unit = dict(unit)
+            if not include_houses:
+                sanitized_unit["house"] = None
+            title = build_today_convergence_event_title(sanitized_unit)
+            if lord is None and house is None and title is None:
+                continue
+            seen.add(kind)
+            anchors.append(
+                _PeriodAnchor(
+                    kind=kind,
+                    lord=lord,
+                    active_from=_window_date(unit.get("active_from", unit.get("activeFrom"))),
+                    active_until=_window_date(unit.get("active_until", unit.get("activeUntil"))),
+                    house=house,
+                    title=title if lord is None else None,
+                )
+            )
+            continue
+
+        lord = _point_ru(unit.get("target_key", unit.get("targetKey")))
         if lord is None:
             continue
         seen.add(kind)
@@ -670,6 +1108,15 @@ def _period_anchors(units: Mapping[str, Mapping[str, Any]]) -> tuple[_PeriodAnch
                 active_until=_window_date(unit.get("active_until", unit.get("activeUntil"))),
             )
         )
+
+    weekly_anchor = _slow_weekly_background_anchor(
+        units,
+        include_houses=include_houses,
+        include_angles=include_angles,
+        include_lots=include_lots,
+    )
+    if weekly_anchor is not None:
+        anchors.append(weekly_anchor)
     return tuple(anchors)
 
 
@@ -786,25 +1233,82 @@ def _claim_grounding(
     return spheres, facets, polarity
 
 
-def _prompt_planets(unit: Mapping[str, Any]) -> tuple[str, ...]:
+def _prompt_planets(
+    unit: Mapping[str, Any],
+    *,
+    include_angles: bool = True,
+    include_lots: bool = True,
+) -> tuple[str, ...]:
     values: list[str] = []
+    target_type = str(unit.get("target_type", unit.get("targetType")) or "").strip().casefold()
     for key in ("source_key", "sourceKey", "target_key", "targetKey"):
         value = unit.get(key)
         if not isinstance(value, str) or not value.strip():
             continue
-        normalized = strip_prefix(value.strip()).upper()
+        normalized = _normalize_point_key(value)
         if not normalized or normalized.startswith("ACTIVATION-"):
             continue
+        if key.startswith("target"):
+            if not include_angles and (target_type == "angle" or normalized in _ANGLE_KEYS):
+                continue
+            if not include_lots and (target_type == "lot" or normalized in _LOT_KEYS):
+                continue
         if normalized not in values:
             values.append(normalized)
     return tuple(values)
 
 
 def _prompt_house(unit: Mapping[str, Any]) -> int | None:
-    value = unit.get("house")
-    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 12:
+    return _valid_house(unit.get("house"))
+
+
+def _prompt_orb_deg(unit: Mapping[str, Any]) -> float | None:
+    value = unit.get("orb", unit.get("orb_deg", unit.get("orbDeg")))
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return value
+    numeric = float(value)
+    if not isfinite(numeric) or numeric < 0:
+        return None
+    return round(numeric, 2)
+
+
+def _prompt_phase(unit: Mapping[str, Any]) -> tuple[str | None, str | None]:
+    raw_phase = unit.get("phase")
+    normalized = str(raw_phase).strip().casefold() if isinstance(raw_phase, str) else ""
+    phase: str | None = None
+    if normalized in {"exact", "peak"}:
+        phase = "exact"
+    elif normalized in {"applying", "apply", "entering"} or "apply" in normalized:
+        phase = "applying"
+    elif normalized in {"separating", "separate", "leaving"} or "separat" in normalized:
+        phase = "separating"
+    else:
+        applying = unit.get("applying")
+        if applying is True:
+            phase = "applying"
+        elif applying is False:
+            phase = "separating"
+    if phase is None:
+        return None, None
+    return phase, _PHASE_LABELS_RU[phase]
+
+
+def _prompt_optional_bool(unit: Mapping[str, Any], *keys: str) -> bool | None:
+    for key in keys:
+        value = unit.get(key)
+        if isinstance(value, bool):
+            return value
+    return None
+
+
+def _prompt_normalized_enum(unit: Mapping[str, Any], allowed: frozenset[str], *keys: str) -> str | None:
+    for key in keys:
+        value = unit.get(key)
+        if isinstance(value, str) and value.strip():
+            lowered = value.strip().casefold()
+            if lowered in allowed:
+                return lowered
+    return None
 
 
 def _event_for_selection(
@@ -815,6 +1319,7 @@ def _event_for_selection(
     timezone: ZoneInfo,
     *,
     polarity: str | None = None,
+    capabilities: Mapping[str, bool] | None = None,
 ) -> _PromptEvent:
     if event_id not in units:
         raise _NarrativeInputError("foreign_event_reference")
@@ -830,6 +1335,49 @@ def _event_for_selection(
     selected_polarity = polarity or _text(_value(selection, "polarity"), "selected_polarity")
     if selected_polarity not in _POLARITIES:
         raise _NarrativeInputError("selected_polarity")
+
+    include_houses = bool(birth_mode == "exact" and (capabilities is None or capabilities.get("houses", False)))
+    include_angles = bool(birth_mode == "exact" and (capabilities is None or capabilities.get("angles", False)))
+    include_lots = bool(birth_mode == "exact" and (capabilities is None or capabilities.get("lots", False)))
+    phase, phase_label = _prompt_phase(unit)
+
+    raw_figure_name = unit.get("figure_name", unit.get("figureName"))
+    figure_name = (
+        raw_figure_name.strip()
+        if kind == "figure_completion" and isinstance(raw_figure_name, str) and raw_figure_name.strip()
+        else None
+    )
+    station_direction = (
+        _prompt_normalized_enum(
+            unit,
+            frozenset({"retrograde", "direct"}),
+            "station_direction",
+            "stationDirection",
+        )
+        if kind == "planetary_station"
+        else None
+    )
+    eclipse_kind = (
+        _prompt_normalized_enum(
+            unit,
+            frozenset({"solar", "lunar"}),
+            "eclipse_kind",
+            "eclipseKind",
+        )
+        if kind == "eclipse_window"
+        else None
+    )
+    target_house = (
+        _valid_house(unit.get("target_house", unit.get("targetHouse")))
+        if include_houses
+        else None
+    )
+    target_ruled_houses = (
+        _valid_house_tuple(unit.get("target_ruled_houses", unit.get("targetRuledHouses")))
+        if include_houses
+        else ()
+    )
+
     return _PromptEvent(
         event_id=event_id,
         kind=kind,
@@ -837,10 +1385,20 @@ def _event_for_selection(
         facet=selected_facet,
         polarity=selected_polarity,
         event_time=_event_time(unit, birth_mode, timezone),
-        house=_prompt_house(unit),
-        planets=_prompt_planets(unit),
+        house=_prompt_house(unit) if include_houses else None,
+        planets=_prompt_planets(unit, include_angles=include_angles, include_lots=include_lots),
         title=build_today_convergence_event_title(unit),
         driver_themes=_driver_themes(unit),
+        orb_deg=_prompt_orb_deg(unit),
+        phase=phase,
+        phase_label=phase_label,
+        source_retrograde=_prompt_optional_bool(unit, "source_retrograde", "sourceRetrograde"),
+        target_sign=_sign_ru(unit.get("target_sign", unit.get("targetSign"))),
+        target_house=target_house,
+        target_ruled_houses=target_ruled_houses,
+        figure_name=figure_name,
+        station_direction=station_direction,
+        eclipse_kind=eclipse_kind,
     )
 
 
@@ -849,6 +1407,8 @@ def _group_events(
     units: Mapping[str, Mapping[str, Any]],
     birth_mode: str,
     timezone: ZoneInfo,
+    *,
+    capabilities: Mapping[str, bool] | None = None,
 ) -> _NarrativeBlock:
     group_id = _text(_value(group, "group_id", "groupId"), "group_id")
     event_ids = _evidence_pair(_value(group, "evidence_event_ids", "evidenceEventIds"))
@@ -872,7 +1432,17 @@ def _group_events(
         if not is_anchor and isinstance(unit_polarity, str) and unit_polarity in _POLARITIES:
             event_polarity = unit_polarity
         selection = {"sphere": sphere, "facet": facet, "polarity": event_polarity}
-        events.append(_event_for_selection(event_id, selection, units, birth_mode, timezone, polarity=event_polarity))
+        events.append(
+            _event_for_selection(
+                event_id,
+                selection,
+                units,
+                birth_mode,
+                timezone,
+                polarity=event_polarity,
+                capabilities=capabilities,
+            )
+        )
     return _NarrativeBlock(
         block_id=group_id,
         event_ids=event_ids,
@@ -888,9 +1458,18 @@ def _single_event_block(
     units: Mapping[str, Mapping[str, Any]],
     birth_mode: str,
     timezone: ZoneInfo,
+    *,
+    capabilities: Mapping[str, bool] | None = None,
 ) -> _NarrativeBlock:
     event_id = _text(_value(value, "event_id", "eventId"), "selected_event_id")
-    event = _event_for_selection(event_id, value, units, birth_mode, timezone)
+    event = _event_for_selection(
+        event_id,
+        value,
+        units,
+        birth_mode,
+        timezone,
+        capabilities=capabilities,
+    )
     return _NarrativeBlock(
         block_id=event_id,
         event_ids=(event_id,),
@@ -919,7 +1498,12 @@ def _birth_context(snapshot: object, canonical_input: Mapping[str, Any]) -> tupl
     return mode, capabilities
 
 
-def _snapshot_context(snapshot: object, person: TodayNarrativePerson | None = None) -> _SnapshotContext:
+def _snapshot_context(
+    snapshot: object,
+    person: TodayNarrativePerson | None = None,
+    *,
+    natal_summary: Mapping[str, Any] | None = None,
+) -> _SnapshotContext:
     if person is not None:
         if not isinstance(person, TodayNarrativePerson):
             raise _NarrativeInputError("person")
@@ -931,6 +1515,11 @@ def _snapshot_context(snapshot: object, person: TodayNarrativePerson | None = No
             isinstance(person.age, bool) or not isinstance(person.age, int) or not 0 <= person.age <= 120
         ):
             raise _NarrativeInputError("person")
+        if person.natal_summary is not None and not isinstance(person.natal_summary, Mapping):
+            raise _NarrativeInputError("person")
+    if natal_summary is not None and not isinstance(natal_summary, Mapping):
+        raise _NarrativeInputError("person")
+
     deterministic_result = _mapping(getattr(snapshot, "deterministic_result_json", None), "deterministic_result")
     state = _enum_text(_value(deterministic_result, "state"), _DAY_STATES, "state")
     day_tone = _enum_text(
@@ -947,8 +1536,18 @@ def _snapshot_context(snapshot: object, person: TodayNarrativePerson | None = No
     units, timezone = _factor_units(snapshot)
     canonical_input = _mapping(getattr(snapshot, "canonical_input_json", None), "canonical_input")
     birth_mode, capabilities = _birth_context(snapshot, canonical_input)
+    include_houses = birth_mode == "exact" and capabilities["houses"]
+    include_angles = birth_mode == "exact" and capabilities["angles"]
+    include_lots = birth_mode == "exact" and capabilities["lots"]
+
     groups = tuple(
-        _group_events(_mapping(value, "convergence"), units, birth_mode, timezone)
+        _group_events(
+            _mapping(value, "convergence"),
+            units,
+            birth_mode,
+            timezone,
+            capabilities=capabilities,
+        )
         for value in raw_convergences
     )
     if len({group.block_id for group in groups}) != len(groups):
@@ -956,10 +1555,20 @@ def _snapshot_context(snapshot: object, person: TodayNarrativePerson | None = No
 
     raw_main = _value(selected, "main_event", "mainEvent", default=None)
     main_event = None if raw_main is None else _single_event_block(
-        _mapping(raw_main, "main_event"), units, birth_mode, timezone
+        _mapping(raw_main, "main_event"),
+        units,
+        birth_mode,
+        timezone,
+        capabilities=capabilities,
     )
     impulses = tuple(
-        _single_event_block(_mapping(value, "impulse"), units, birth_mode, timezone)
+        _single_event_block(
+            _mapping(value, "impulse"),
+            units,
+            birth_mode,
+            timezone,
+            capabilities=capabilities,
+        )
         for value in raw_impulses
     )
     convergence_event_ids = {
@@ -982,6 +1591,14 @@ def _snapshot_context(snapshot: object, person: TodayNarrativePerson | None = No
     expected_event_ids = convergence_event_ids.union(non_convergence_event_ids)
     if set(selected_ids) != expected_event_ids:
         raise _NarrativeInputError("selected_unit_ids")
+
+    raw_natal_summary = natal_summary if natal_summary is not None else (person.natal_summary if person is not None else None)
+    natal_core, exposed_natal_houses = _build_natal_core(
+        raw_natal_summary,
+        include_houses=include_houses,
+        include_angles=include_angles,
+    )
+
     return _SnapshotContext(
         snapshot_id=_snapshot_id(snapshot),
         state=state,
@@ -992,18 +1609,25 @@ def _snapshot_context(snapshot: object, person: TodayNarrativePerson | None = No
         main_event=main_event,
         impulses=impulses,
         person=person,
-        period=_period_anchors(units),
+        period=_period_anchors(
+            units,
+            include_houses=include_houses,
+            include_angles=include_angles,
+            include_lots=include_lots,
+        ),
+        natal_core=natal_core,
+        exposed_natal_houses=exposed_natal_houses,
     )
 # END_BLOCK: DRIVER_GROUNDING
 
 
 # START_BLOCK: PROMPT
-def _prompt_event(event: _PromptEvent) -> dict[str, Any]:
+def _prompt_event(event: _PromptEvent, *, include_houses: bool = True) -> dict[str, Any]:
     # START_FUNCTION_CONTRACT: F-M-TODAY-NARRATIVE._prompt_event
     # purpose: Project one selected event into the bounded, human-readable
     #   prompt evidence shape.
-    # inputs: validated prompt event.
-    # returns: prompt-safe mapping with title omitted when unavailable.
+    # inputs: validated prompt event and whether house details are authorized.
+    # returns: prompt-safe mapping with optional rich metadata when present.
     # side_effects: none.
     # emitted_logs: none.
     # error_behavior: none for validated input.
@@ -1017,7 +1641,7 @@ def _prompt_event(event: _PromptEvent) -> dict[str, Any]:
         "eventTime": event.event_time,
         "driverThemes": list(event.driver_themes),
         "grounding": {
-            "house": event.house,
+            "house": event.house if include_houses else None,
             "planets": list(event.planets),
         },
     }
@@ -1025,24 +1649,132 @@ def _prompt_event(event: _PromptEvent) -> dict[str, Any]:
         result["lexicon"] = list(_FACET_LEXICON.get(event.facet, ()))
     if event.title is not None:
         result["title"] = event.title
+    if event.orb_deg is not None:
+        result["orbDeg"] = event.orb_deg
+    if event.phase is not None:
+        result["phase"] = event.phase
+        if event.phase_label is not None:
+            result["phaseLabel"] = event.phase_label
+    if event.source_retrograde is not None:
+        result["sourceRetrograde"] = event.source_retrograde
+    if event.target_sign is not None:
+        result["targetSign"] = event.target_sign
+    if include_houses:
+        if event.target_house is not None:
+            result["targetHouse"] = event.target_house
+        if event.target_ruled_houses:
+            result["targetRuledHouses"] = list(event.target_ruled_houses)
+    if event.figure_name is not None:
+        result["figureName"] = event.figure_name
+    if event.station_direction is not None:
+        result["stationDirection"] = event.station_direction
+        label = _STATION_DIRECTION_LABELS_RU.get(event.station_direction)
+        if label is not None:
+            result["stationDirectionLabel"] = label
+    if event.eclipse_kind is not None:
+        result["eclipseKind"] = event.eclipse_kind
+        label = _ECLIPSE_KIND_LABELS_RU.get(event.eclipse_kind)
+        if label is not None:
+            result["eclipseKindLabel"] = label
     return result
 
 
+def _period_anchor_payload(anchor: _PeriodAnchor, *, include_houses: bool) -> dict[str, Any]:
+    item: dict[str, Any] = {
+        "kind": anchor.kind,
+        "activeFrom": anchor.active_from,
+        "activeUntil": anchor.active_until,
+    }
+    if anchor.lord is not None:
+        item["lord"] = anchor.lord
+    if include_houses and anchor.house is not None:
+        item["house"] = anchor.house
+    if anchor.title is not None:
+        item["title"] = anchor.title
+    return item
+
+
+def _build_v7_instructions(
+    serialized_input: str,
+    serialized_template: str,
+    strict_tail: str,
+) -> str:
+    return f"""Ты пишешь короткие персональные тексты для экрана «Сегодня» астрологического приложения, на русском языке. Ты обращаешься к одному конкретному человеку на «ты», живо, точно и тепло — как проницательный друг-астролог, который видит его личную карту, а не сухой справочник.
+
+О человеке (поле person, если передано):
+- firstName — имя человека; используй его не чаще одного раза во всём ответе и только там, где это звучит естественно.
+- age — полных лет на дату прогноза; учитывай жизненный контекст молча, саму цифру возраста не называй.
+- natalCore (если передано) — личное ядро карты человека: sunSign и moonSign, а при birthTime.capabilities.houses=true также sunHouse, moonHouse, ascSign (если angles=true), chartRuler и натальные фигуры (figures). Опирайся на эти детали, чтобы объяснить, ПОЧЕМУ сегодняшний транзит бьёт именно в этого человека, не превращая текст в сухой разбор учебника.
+
+Фон периода (periodBackground):
+- Может включать Большой фирдар, Малый фирдар, Годовую профекцию (с номером house только при capabilities.houses=true), Соляр и «Фон недели» (активный медленный транзит на точном пике).
+- Это долгий контекст жизни, а НЕ событие сегодняшнего дня: в meaning аккуратно связывай сегодняшний быстрый триггер (Луна, Меркурий, Солнце) с темой года или фоном недели, если эта связь честная; даты activeFrom/activeUntil не называй.
+
+Личные детали события (в evidence / mainEvent / impulses):
+- Учитывай title, driverThemes, а также orbDeg, phase / phaseLabel («точный пик», «нарастает», «спадает»), sourceRetrograde (ретроградность — возврат к прежнему, переосмысление, доделывание), targetSign, targetHouse и targetRuledHouses (какими домами управляет задетая натальная планета — используй ТОЛЬКО при capabilities.houses=true!), figureName (включение натальной фигуры), stationDirection / stationDirectionLabel (разворот планеты) и eclipseKind / eclipseKindLabel (затмение).
+- Переводи астрологический механизм на язык реальной жизни: например, почему аспект к планете, управляющей твоим домом, или возврат ретро-планеты затрагивает именно эту жизненную ситуацию сегодня. Не перегружай текст сухими цифрами орбисов и табличными терминами.
+
+Формат каждого блока:
+- summary — 1–2 ярких предложения, строго не более 220 символов: ЧТО происходит сейчас конкретно для человека (опора на title, driverThemes, фазу и личный отклик карты) и КАК это ощущается в реальном дне.
+- meaning — 1–2 предложения, не более 300 символов: ПОЧЕМУ это важно именно ему сейчас — связь с натальной точкой, домами управления (если houses=true), натальной фигурой или фоном недели/года.
+- action — 1 конкретное практичное действие на сегодня, не более 200 символов: начинай с глагола («проверь», «отложи», «напиши», «сверь»), в рамках разрешённой темы.
+
+Сферы, конкретика и ограничения:
+- Оставайся строго в переданной sphere и теме блока (учитывай facet и lexicon как живую опору). Внутри ОДНОЙ сферы разрешены естественные бытовые слова этой сферы (например, разговор или слово партнёра в romance, бюджет или покупка в personal_money, карьера и задачи в daily_work).
+- Запрещено перескакивать в ЧУЖУЮ сферу: не пиши про кредиты, налоги и деньги внутри health или romance; не пиши про свидания и романтику внутри documents или finance; не приписывай теме работы любовные или медицинские сюжеты.
+- Не используй антонимы polarity блока даже с отрицанием: для supportive запрещены «напряжение», «конфликт», «обострение»; для tense запрещены «гармония» и беззаботное «легко/лёгкий».
+- Запрещённые штампы: «в сфере …», «может усилиться», «наблюдается», «играет важную роль», «указывает на важность», «возможна активность», «межличностные связи», «жизненные выборы», «позитивные перемены», «гармония сферы» и любая общая вода, подходящая кому угодно в любой день.
+
+Грамматика обязательна:
+- Род планет: Солнце — средний («сошлось», «помогло»); Луна и Венера — женский; Меркурий, Марс, Юпитер, Сатурн, Уран, Нептун, Плутон — мужской.
+- Следи за падежами после предлогов («сосредоточиться на рутине», не «на рутины»).
+- Перед ответом проверь согласование и длину summary (до 220 символов).
+
+Примеры (плохо → хорошо):
+- Плохо: «В сфере отношений может усилиться напряжение между мыслями и чувствами.»
+  Хорошо: «Венера на твоей Луне в Рыбах на самом пике, и это задевает твой 7-й дом: недосказанность в разговоре с близким человеком выходит наружу. Скажи прямо, что чувствуешь, без обходных намёков.»
+- Плохо: «В финансовой сфере возможна активность, связанная с оценкой приоритетов.»
+  Хорошо: «Марс нарастает к твоему Юпитеру, управляющему 2-м домом: велик соблазн потратить больше задуманного. Перед крупной покупкой сверься со своим бюджетом.»
+
+Правила источников и capabilities (СТРОГО):
+- Используй только факты из входа ниже; ничего не выдумывай и не добавляй.
+- Не изменяй state, dayTone, сферы, polarity, event IDs или EventTime.
+- В каждом ненулевом claim укажи один или несколько sourceEventIds только из соответствующего блока.
+- Текст claim никогда не должен содержать часы, даты, окна или длительности:
+  EventTime — только display-only данные для интерфейса. Поля grounding с
+  house и planets — внутренние детерминированные источники: называй house
+  только при capabilities.houses=true; не раскрывай planets как машинные
+  идентификаторы. Не упоминай angle или lot, если соответствующая capability
+  не равна true.
+- Если birthTime.capabilities.houses=false (или mode не равен exact), НИКОГДА не называй дома, номера домов, targetHouse или targetRuledHouses. Если angles=false, НИКОГДА не упоминай Асцендент или углы карты.
+- Только русский язык; живой практичный текст без категоричных предсказаний.
+- Никогда не пиши служебные имена или шаблоны: Transit_, Natal_, Planet, «M, Mars».
+
+Верни строго один JSON-объект без markdown и без дополнительных ключей.
+Для каждого присутствующего блока summary, meaning и action — JSON-объекты с ключами text и sourceEventIds; не возвращай строку вместо объекта. Не меняй ключи блоков и sourceEventIds. Если mainEvent во входе равен null, оставь main_event равным null.
+
+Вход:
+{serialized_input}
+
+Точный JSON-шаблон ответа для этого snapshot:
+{serialized_template}
+{strict_tail}
+"""
+
+
 def _build_prompt(context: _SnapshotContext, prompt_version: str) -> str:
-    strict_mode = prompt_version == "today-narrative-v6"
+    strict_mode = prompt_version in {"today-narrative-v6", "today-narrative-v7"}
+    include_houses = context.birth_mode == "exact" and context.capabilities["houses"]
     person_block: dict[str, Any] = {}
     if context.person is not None:
         if context.person.first_name:
             person_block["firstName"] = context.person.first_name.strip()
         if context.person.age is not None:
             person_block["age"] = context.person.age
+    if context.natal_core is not None:
+        person_block["natalCore"] = context.natal_core
     period_block = [
-        {
-            "kind": anchor.kind,
-            "lord": anchor.lord,
-            "activeFrom": anchor.active_from,
-            "activeUntil": anchor.active_until,
-        }
+        _period_anchor_payload(anchor, include_houses=include_houses)
         for anchor in context.period
     ]
     prompt_input: dict[str, Any] = {
@@ -1058,17 +1790,20 @@ def _build_prompt(context: _SnapshotContext, prompt_version: str) -> str:
                 "facet": group.facet,
                 "polarity": group.polarity,
                 "sourceFactIds": list(group.event_ids),
-                "evidence": [_prompt_event(event) for event in group.events],
+                "evidence": [
+                    _prompt_event(event, include_houses=include_houses)
+                    for event in group.events
+                ],
             }
             for group in context.convergences
         ],
         "mainEvent": (
             None
             if context.main_event is None
-            else _prompt_event(context.main_event.events[0])
+            else _prompt_event(context.main_event.events[0], include_houses=include_houses)
         ),
         "impulses": [
-            _prompt_event(impulse.events[0])
+            _prompt_event(impulse.events[0], include_houses=include_houses)
             for impulse in context.impulses
         ],
         "birthTime": {
@@ -1082,6 +1817,7 @@ def _build_prompt(context: _SnapshotContext, prompt_version: str) -> str:
         sort_keys=True,
         separators=(",", ":"),
     )
+
     def _template_block(event_ids: Sequence[str]) -> dict[str, Any]:
         return {
             "summary": {"text": "", "sourceEventIds": list(event_ids)},
@@ -1144,6 +1880,11 @@ def _build_prompt(context: _SnapshotContext, prompt_version: str) -> str:
         "поля. В каждом присутствующем блоке summary.text, meaning.text и action.text\n"
         "обязательны.\n"
     )
+    if prompt_version == "today-narrative-v7":
+        v7_strict_tail = (
+            f"{strict_tail} В каждом присутствующем блоке summary.text, meaning.text и action.text обязательны."
+        )
+        return _build_v7_instructions(serialized_input, serialized_template, v7_strict_tail)
     return f"""Ты пишешь короткие персональные тексты для экрана «Сегодня» астрологического приложения, на русском языке. Ты пишешь одному конкретному человеку, на «ты», тепло и по делу — как внимательный друг-астролог, а не как справочник.
 
 О человеке (поле person, если передано):
@@ -1221,10 +1962,12 @@ def build_today_narrative_prompt(
     *,
     prompt_version: str,
     person: TodayNarrativePerson | None = None,
+    natal_summary: Mapping[str, Any] | None = None,
 ) -> str:
     # START_FUNCTION_CONTRACT: F-M-TODAY-NARRATIVE.build_today_narrative_prompt
     # purpose: Build the bounded prompt from selected public snapshot units.
-    # inputs: snapshot — published TodaySnapshot-like row; prompt_version — lease identity.
+    # inputs: snapshot — published TodaySnapshot-like row; prompt_version — lease identity;
+    #   optional person & natal_summary.
     # returns: str — Russian strict-JSON provider prompt with no full ledger.
     # side_effects: none.
     # emitted_logs: none.
@@ -1233,7 +1976,7 @@ def build_today_narrative_prompt(
     if not isinstance(prompt_version, str) or not prompt_version.strip() or len(prompt_version) > 64:
         raise ValueError("today_narrative:prompt_version")
     try:
-        context = _snapshot_context(snapshot, person)
+        context = _snapshot_context(snapshot, person, natal_summary=natal_summary)
     except _NarrativeInputError as exc:
         raise ValueError(f"today_narrative:{exc}") from exc
     return _build_prompt(context, prompt_version)
@@ -1664,28 +2407,41 @@ def _validate_capabilities(content: Mapping[str, Any], context: _SnapshotContext
 
 def _validate_capability_texts(texts: Sequence[str], context: _SnapshotContext) -> None:
     banned: list[re.Pattern[str]] = [_CLOCK_TEXT_RE]
-    if context.birth_mode != "exact" or not context.capabilities["houses"]:
+    houses_allowed = context.birth_mode == "exact" and context.capabilities["houses"]
+    if not houses_allowed:
         banned.append(_HOUSE_TEXT_RE)
     if context.birth_mode != "exact" or not context.capabilities["angles"]:
         banned.append(_ANGLE_TEXT_RE)
     if context.birth_mode != "exact" or not context.capabilities["lots"]:
         banned.append(_LOT_TEXT_RE)
-    available_houses = {
-        event.house
-        for block in (*context.convergences, context.main_event, *context.impulses)
-        if block is not None
-        for event in block.events
-        if event.house is not None
-    }
+
+    available_houses: set[int] = set()
+    if houses_allowed:
+        for block in (*context.convergences, context.main_event, *context.impulses):
+            if block is None:
+                continue
+            for event in block.events:
+                if event.house is not None:
+                    available_houses.add(event.house)
+                if event.target_house is not None:
+                    available_houses.add(event.target_house)
+                available_houses.update(event.target_ruled_houses)
+        for anchor in context.period:
+            if anchor.house is not None:
+                available_houses.add(anchor.house)
+        available_houses.update(context.exposed_natal_houses)
+
     for text in texts:
         if any(pattern.search(text) is not None for pattern in banned):
             raise _NarrativeValidationError(TodayNarrativeErrorCode.CAPABILITY_VIOLATION)
-        if context.birth_mode == "exact" and context.capabilities["houses"]:
+        if houses_allowed:
             if _HOUSE_TEXT_RE.search(text) is not None:
                 if not available_houses:
                     raise _NarrativeValidationError(TodayNarrativeErrorCode.CAPABILITY_VIOLATION)
                 referenced_houses = {
-                    int(match.group(1)) for match in _HOUSE_NUMBER_RE.finditer(text)
+                    int(match.group(1))
+                    for pattern in (_HOUSE_NUMBER_RE, _HOUSE_ORDINAL_NUMBER_RE)
+                    for match in pattern.finditer(text)
                 }
                 if referenced_houses and not referenced_houses.issubset(available_houses):
                     raise _NarrativeValidationError(TodayNarrativeErrorCode.CAPABILITY_VIOLATION)
@@ -1833,6 +2589,7 @@ async def generate_today_narrative(
     timeout_seconds: float | None = None,
     clock: Callable[[], float] | None = None,
     person: TodayNarrativePerson | None = None,
+    natal_summary: Mapping[str, Any] | None = None,
     generation_path: Literal["ondemand", "pregen"] = "ondemand",
 ) -> TodayNarrativeSuccess | TodayNarrativeFailure:
     # START_FUNCTION_CONTRACT: F-M-TODAY-NARRATIVE.generate_today_narrative
@@ -1841,8 +2598,8 @@ async def generate_today_narrative(
     #   are withheld as null.
     # inputs: snapshot — published TodaySnapshot-like row; prompt_version — lease
     #   identity; llm — injectable provider; correlation_id — caller context;
-    #   timeout_seconds/clock — optional test/deadline controls; generation_path
-    #   selects the pregen flash cap or on-demand nano cap.
+    #   timeout_seconds/clock — optional test/deadline controls; optional person
+    #   and natal_summary; generation_path selects pregen or ondemand options.
     # returns: TodayNarrativeSuccess with canonical content_json, or
     #   TodayNarrativeFailure with timeout/provider/schema/claim/capability code.
     # side_effects: at most two bounded provider calls (only for grounding retry)
@@ -1859,7 +2616,7 @@ async def generate_today_narrative(
     context: _SnapshotContext | None = None
     context_error: _NarrativeInputError | None = None
     try:
-        context = _snapshot_context(snapshot, person)
+        context = _snapshot_context(snapshot, person, natal_summary=natal_summary)
     except _NarrativeInputError as exc:
         context_error = exc
 
@@ -1907,7 +2664,7 @@ async def generate_today_narrative(
                         timeout_seconds=bounded_timeout,
                         json_schema=(
                             strict_response_schema()
-                            if prompt_version == "today-narrative-v6"
+                            if prompt_version in {"today-narrative-v6", "today-narrative-v7"}
                             else None
                         ),
                         model=model,
@@ -1981,5 +2738,6 @@ __all__ = [
     "TodayNarrativeSuccess",
     "build_today_narrative_prompt",
     "generate_today_narrative",
+    "load_cached_natal_prompt_summary",
     "strict_response_schema",
 ]

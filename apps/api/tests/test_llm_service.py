@@ -60,7 +60,7 @@ def test_today_narrative_settings_defaults_and_csv_fallbacks() -> None:
         "openai/gpt-4.1-mini",
         "google/gemma-4-31b-it",
     ]
-    assert defaults.today_narrative_prompt_version == "today-narrative-v6"
+    assert defaults.today_narrative_prompt_version == "today-narrative-v7"
     assert defaults.today_narrative_pregen_max_output_tokens == 3000
 
     configured = Settings(

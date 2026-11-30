@@ -122,6 +122,7 @@ from app.services.today_narrative_service import (
     TodayNarrativePerson,
     TodayNarrativeSuccess,
     generate_today_narrative,
+    load_cached_natal_prompt_summary,
 )
 from app.services.today_snapshot_service import TodaySnapshotService
 from app.services.user_local_date import UserLocalDateError, resolve_user_local_date
@@ -358,6 +359,8 @@ async def _project_full_day(
     *,
     retry_requested: bool,
     person: TodayNarrativePerson | None = None,
+    user: User | None = None,
+    include_houses: bool = False,
 ) -> tuple[TodayConvergencePayload, datetime | None]:
     lease_service = TodayNarrativeLeaseService(db)
     narrative = await lease_service.load(snapshot.id, settings.today_narrative_prompt_version)
@@ -376,13 +379,30 @@ async def _project_full_day(
         )
         narrative = await lease_service.load(snapshot.id, settings.today_narrative_prompt_version)
         if isinstance(claim_or_skip, NarrativeLeaseClaim):
+            enriched_person = person
+            if user is not None:
+                natal_summary = await load_cached_natal_prompt_summary(
+                    db,
+                    getattr(user, "id", None),
+                    getattr(user, "profile", None),
+                    include_houses=include_houses,
+                )
+                if natal_summary is not None:
+                    if enriched_person is None:
+                        enriched_person = TodayNarrativePerson(natal_summary=natal_summary)
+                    else:
+                        enriched_person = TodayNarrativePerson(
+                            first_name=enriched_person.first_name,
+                            age=enriched_person.age,
+                            natal_summary=natal_summary,
+                        )
             background_tasks.add_task(
                 _run_narrative_background,
                 db,
                 snapshot,
                 claim_or_skip,
                 correlation_id,
-                person,
+                enriched_person,
             )
     retry_at = None
     if (
@@ -544,6 +564,8 @@ async def _serve_day(
             _request_correlation_id(request),
             retry_requested=retry_requested,
             person=_narrative_person(user, target_date),
+            user=user,
+            include_houses=(resolution.mode == "exact" and resolution.capabilities.houses),
         )
     except TodayConvergenceProjectionError as exc:
         _log_day_event(

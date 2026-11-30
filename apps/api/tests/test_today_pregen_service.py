@@ -711,6 +711,82 @@ async def test_llm_failure_is_bounded_to_three_attempts_and_keeps_snapshot(
     assert snapshot.first_lookahead_seen_at is None
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("birth_mode", "houses_cap", "loaded_summary", "raise_error"),
+    [
+        (
+            "exact",
+            True,
+            {"sunSign": "Capricorn", "sunHouse": 10, "moonSign": "Pisces", "moonHouse": 12},
+            False,
+        ),
+        (
+            "unknown",
+            False,
+            {"sunSign": "Capricorn", "sunHouse": None, "moonSign": "Pisces", "moonHouse": None},
+            False,
+        ),
+        ("exact", True, None, True),
+    ],
+)
+async def test_pregen_threads_cached_natal_summary_and_fails_open(
+    monkeypatch: pytest.MonkeyPatch,
+    birth_mode: str,
+    houses_cap: bool,
+    loaded_summary: dict[str, object] | None,
+    raise_error: bool,
+) -> None:
+    user, profile = _user(24)
+    profile.birth_time_mode = birth_mode
+    seen_calls: list[dict[str, object]] = []
+
+    async def fake_natal_loader(_db, _user_id, _profile, *, include_houses: bool):
+        seen_calls.append({"loader_include_houses": include_houses})
+        if raise_error:
+            raise RuntimeError("cache read failed")
+        return loaded_summary
+
+    # fail-open is handled inside load_cached_natal_prompt_summary itself; here we
+    # verify normal hit AND test the built-in loader when db is unusable/missing cache.
+    if not raise_error:
+        monkeypatch.setattr(pregen, "load_cached_natal_prompt_summary", fake_natal_loader)
+
+    captured_persons: list[object] = []
+
+    async def generate(_snapshot, *, person=None, **_kwargs):
+        captured_persons.append(person)
+        return TodayNarrativeSuccess(
+            content_json={"summary": "ok", "meaning": "ok", "action": "ok"},
+            output_tokens=2,
+            latency_ms=1,
+        )
+
+    service, _store, _events = _service(
+        monkeypatch,
+        [(user, profile, NOW - timedelta(days=1))],
+        settings_obj=_settings(today_narrative_prompt_version="today-narrative-v7"),
+        generate_fn=generate,
+    )
+    service.birth_time_resolver = lambda _p: SimpleNamespace(
+        mode=birth_mode,
+        capabilities=SimpleNamespace(houses=houses_cap),
+    )
+
+    summary = await service.run(now=NOW)
+
+    assert summary.llm_ready == 1
+    assert len(captured_persons) == 1
+    person = captured_persons[0]
+    assert person is not None
+    assert person.first_name == "User24"  # type: ignore[attr-defined]
+    if not raise_error:
+        assert seen_calls == [{"loader_include_houses": houses_cap}]
+        assert person.natal_summary == loaded_summary  # type: ignore[attr-defined]
+    else:
+        assert person.natal_summary is None  # type: ignore[attr-defined]
+
+
 # END_BLOCK: NARRATIVE
 
 

@@ -30,6 +30,8 @@
 #   - GROUNDING: deterministic titles/themes and fail-closed sphere/facet/polarity claims.
 #   - VALIDATION: schema, binding, length, block identity, and capability gates.
 #   - OPERATIONS: deadline, provider error, prompt bounds, tokens, and logs.
+#   - S20_FLASH_STRICT_MIGRATION: strict array schema and model routing for v6/v7.
+#   - V7_RICH_CONTEXT: natalCore, periodBackground, v3 factor metadata, and capability stripping.
 # owned_tests:
 #   - self
 # END_MODULE_MAP: M-TEST-TODAY-NARRATIVE
@@ -39,19 +41,29 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time as dt_time, timezone
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
 
 from app.core.config import settings
 from app.db.models import TodaySnapshot
+from app.schemas.natal import (
+    NatalAspectFigure,
+    NatalChartAngle,
+    NatalChartHouse,
+    NatalChartPlanet,
+    NatalContextData,
+)
 from app.services.today_narrative_service import (
     TodayNarrativeFailure,
+    TodayNarrativePerson,
     TodayNarrativeSuccess,
+    _split_prompt,
     build_today_narrative_prompt,
     generate_today_narrative,
-    _split_prompt,
+    load_cached_natal_prompt_summary,
     strict_response_schema,
 )
 
@@ -1180,8 +1192,8 @@ def _array_content(content: dict[str, object]) -> dict[str, object]:
 @pytest.mark.parametrize(
     ("generation_path", "expected_model", "expected_cap"),
     [
-        ("ondemand", "openai/gpt-4.1-nano", settings.today_narrative_max_output_tokens),
-        ("pregen", "deepseek/deepseek-v4-flash", settings.today_narrative_pregen_max_output_tokens),
+        ("ondemand", "google/gemini-2.5-flash", settings.today_narrative_max_output_tokens),
+        ("pregen", "google/gemini-2.5-flash", settings.today_narrative_pregen_max_output_tokens),
     ],
 )
 async def test_v6_strict_array_parses_keyed_and_routes_by_path(
@@ -1249,3 +1261,579 @@ async def test_v6_strict_array_accepts_empty_convergence_section() -> None:
         "evt_v1_impulse_only_3",
     }
 # END_BLOCK: S20_FLASH_STRICT_MIGRATION
+
+
+# START_BLOCK: V7_RICH_CONTEXT
+def _v7_rich_snapshot(
+    *,
+    mode: str = "exact",
+    capabilities: dict[str, bool] | None = None,
+) -> TodaySnapshot:
+    main_id = "evt_v1_v7_main"
+    fig_id = "evt_v1_v7_fig"
+    station_id = "evt_v1_v7_station"
+    eclipse_id = "evt_v1_v7_eclipse"
+    weekly_slow_id = "evt_v1_v7_slow_bg"
+    prof_id = "evt_v1_v7_prof"
+    sr_id = "evt_v1_v7_sr"
+
+    main_factor = _factor(main_id, event_class="aspect", polarity="tense", house=7)
+    main_factor.update(
+        {
+            "source_key": "VENUS",
+            "target_key": "MOON",
+            "target_type": "natal_planet",
+            "aspect_type": "conjunction",
+            "orb": 0.426,
+            "phase": "applying",
+            "applying": True,
+            "source_retrograde": True,
+            "target_sign": "Pisces",
+            "target_house": 7,
+            "target_ruled_houses": [2, 11],
+        }
+    )
+    fig_factor = _factor(fig_id, event_class="figure_completion", polarity="supportive", house=7)
+    fig_factor.update(
+        {
+            "source_key": "JUPITER",
+            "target_key": "ASC",
+            "target_type": "angle",
+            "orb": 0.85,
+            "phase": "exact",
+            "figure_name": "Большой трин",
+            "target_house": 1,
+        }
+    )
+    station_factor = _factor(station_id, event_class="planetary_station", polarity="mixed", house=2)
+    station_factor.update(
+        {
+            "source_key": "MERCURY",
+            "target_key": "MERCURY",
+            "target_type": "natal_planet",
+            "orb": 0.05,
+            "phase": "separating",
+            "station_direction": "retrograde",
+            "target_sign": "Aquarius",
+            "target_house": 2,
+            "target_ruled_houses": [5, 8],
+        }
+    )
+    eclipse_factor = _factor(eclipse_id, event_class="eclipse_window", polarity="mixed", house=10)
+    eclipse_factor.update(
+        {
+            "source_key": "ECLIPSE",
+            "target_key": "SUN",
+            "target_type": "natal_planet",
+            "orb": 1.2,
+            "eclipse_kind": "solar",
+            "target_sign": "Capricorn",
+            "target_house": 10,
+        }
+    )
+    weekly_slow_factor = _factor(
+        weekly_slow_id,
+        event_class="aspect",
+        polarity="tense",
+        house=10,
+        active_from="2026-07-28T00:00:00+03:00",
+        active_until="2026-08-05T23:59:00+03:00",
+    )
+    weekly_slow_factor.update(
+        {
+            "source_key": "SATURN",
+            "target_key": "SUN",
+            "target_type": "natal_planet",
+            "aspect_type": "square",
+            "orb": 0.35,
+            "applying": True,
+            "strength": 0.92,
+            "target_house": 10,
+        }
+    )
+    profection_factor = {
+        "canonical_event_id": prof_id,
+        "event_class": "annual_profection",
+        "technique_horizon": "profection",
+        "semantic_key": json.dumps({"technique": "annual_profection", "target_key": "MERCURY"}),
+        "source_key": "MERCURY",
+        "target_key": "11",
+        "target_type": "house",
+        "lord_of_year": "MERCURY",
+        "profection_house": 11,
+        "temporal_role": "background",
+        "active_from": "2026-01-15",
+        "active_until": "2027-01-15",
+        "polarity": "neutral",
+        "technical_spheres": [],
+    }
+    solar_return_factor = {
+        "canonical_event_id": sr_id,
+        "event_class": "solar_return",
+        "technique_horizon": "solar_return",
+        "semantic_key": json.dumps({"technique": "solar_return", "target_key": "VENUS"}),
+        "source_key": "VENUS",
+        "target_key": "VENUS",
+        "lord_of_year": "VENUS",
+        "house": 10,
+        "temporal_role": "background",
+        "active_from": "2026-01-15",
+        "active_until": "2027-01-15",
+        "polarity": "neutral",
+        "technical_spheres": [],
+    }
+
+    main_event = _single(main_id, sphere="relationships", facet="romance", polarity="tense")
+    impulses = [
+        _single(fig_id, sphere="friends_goals", facet="long_term_goals", polarity="supportive"),
+        _single(station_id, sphere="finance", facet="personal_money", polarity="mixed"),
+        _single(eclipse_id, sphere="work", facet="daily_work", polarity="mixed"),
+    ]
+    return _snapshot(
+        state="quiet_day",
+        convergences=[],
+        main_event=main_event,
+        impulses=impulses,
+        factors=[
+            main_factor,
+            fig_factor,
+            station_factor,
+            eclipse_factor,
+            weekly_slow_factor,
+            profection_factor,
+            solar_return_factor,
+        ],
+        mode=mode,
+        capabilities=capabilities,
+        snapshot_id=UUID("88888888-8888-4888-8888-888888888888"),
+    )
+
+
+def _v7_natal_summary() -> dict[str, object]:
+    return {
+        "sunSign": "Capricorn",
+        "sunHouse": 10,
+        "moonSign": "Pisces",
+        "moonHouse": 12,
+        "ascSign": "Taurus",
+        "chartRuler": "VENUS",
+        "figures": [
+            {
+                "type": "t_square",
+                "titleRu": "Тау-квадрат",
+                "bodies": ["Sun", "Moon", "NorthNode"],
+                "apex": "Mars",
+            },
+            {
+                "type": "grand_trine",
+                "titleRu": "Большой трин",
+                "bodies": ["Sun", "Moon", "ASC"],
+            },
+        ],
+    }
+
+
+def _extract_v7_prompt_input(prompt: str) -> dict[str, object]:
+    start = prompt.index("\nВход:\n") + len("\nВход:\n")
+    end = prompt.index("\n\nТочный JSON-шаблон ответа для этого snapshot:\n")
+    return json.loads(prompt[start:end])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("generation_path", ["ondemand", "pregen"])
+async def test_v7_strict_array_routes_to_gemini_and_uses_strict_schema(
+    generation_path: str,
+) -> None:
+    snapshot = _convergence_snapshot()
+    fake = StrictCaptureLLM(
+        json.dumps(_array_content(_convergence_content(snapshot)), ensure_ascii=False)
+    )
+
+    result = await generate_today_narrative(
+        snapshot,
+        prompt_version="today-narrative-v7",
+        generation_path=generation_path,  # type: ignore[arg-type]
+        llm=fake,
+    )
+
+    assert isinstance(result, TodayNarrativeSuccess)
+    assert set(result.content_json["convergences"]) == {"cvg-1", "cvg-2", "cvg-3"}
+    call = fake.calls[0]
+    assert call["model"] == "google/gemini-2.5-flash"
+    assert call["models"] == ["google/gemini-2.5-flash", *settings.today_narrative_fallback_models]
+    assert call["json_schema"] == strict_response_schema()
+    system = str(call["system"])
+    prompt_user = str(call["prompt"])
+    assert "Ты пишешь короткие персональные тексты" in system
+    assert "natalCore" in system
+    assert "Соляр" in system
+    assert "Фон недели" in system
+    assert "не более 220 символов" in system
+    assert "не более 300 символов" in system
+    assert "не более 200 символов" in system
+    assert "жреби" not in system.casefold()
+    assert "factor_units" not in system and "factor_units" not in prompt_user
+    assert '"audit"' not in prompt_user
+    assert '"profile"' not in prompt_user
+    assert prompt_user.startswith("Вход:\n")
+
+
+def test_v7_rich_context_and_period_background_reach_prompt_when_houses_enabled() -> None:
+    snapshot = _v7_rich_snapshot(
+        mode="exact",
+        capabilities={"houses": True, "angles": True, "lots": True, "exact_timing": True},
+    )
+    prompt = build_today_narrative_prompt(
+        snapshot,
+        prompt_version="today-narrative-v7",
+        person=TodayNarrativePerson(first_name="Василий", age=45),
+        natal_summary=_v7_natal_summary(),
+    )
+    payload = _extract_v7_prompt_input(prompt)
+
+    person = payload["person"]  # type: ignore[index]
+    assert person["firstName"] == "Василий"  # type: ignore[index]
+    assert person["age"] == 45  # type: ignore[index]
+    natal_core = person["natalCore"]  # type: ignore[index]
+    assert natal_core["sunSign"] == "Козерог"
+    assert natal_core["sunHouse"] == 10
+    assert natal_core["moonSign"] == "Рыбы"
+    assert natal_core["moonHouse"] == 12
+    assert natal_core["ascSign"] == "Телец"
+    assert natal_core["chartRuler"] == "Венера"
+    assert natal_core["figures"][0]["bodies"] == ["Солнце", "Луна", "Северный узел"]
+    assert natal_core["figures"][0]["apex"] == "Марс"
+    assert len(natal_core["figures"]) == 2
+
+    main_ev = payload["mainEvent"]  # type: ignore[index]
+    assert main_ev["orbDeg"] == 0.43
+    assert main_ev["phase"] == "applying"
+    assert main_ev["phaseLabel"] == "нарастает"
+    assert main_ev["sourceRetrograde"] is True
+    assert main_ev["targetSign"] == "Рыбы"
+    assert main_ev["targetHouse"] == 7
+    assert main_ev["targetRuledHouses"] == [2, 11]
+
+    impulses = {item["sourceFactIds"][0]: item for item in payload["impulses"]}  # type: ignore[index]
+    assert impulses["evt_v1_v7_fig"]["figureName"] == "Большой трин"
+    assert impulses["evt_v1_v7_fig"]["phaseLabel"] == "точный пик"
+    assert impulses["evt_v1_v7_station"]["stationDirection"] == "retrograde"
+    assert impulses["evt_v1_v7_station"]["stationDirectionLabel"] == "ретроградное"
+    assert impulses["evt_v1_v7_station"]["phaseLabel"] == "спадает"
+    assert impulses["evt_v1_v7_eclipse"]["eclipseKind"] == "solar"
+    assert impulses["evt_v1_v7_eclipse"]["eclipseKindLabel"] == "солнечное затмение"
+
+    period_by_kind = {item["kind"]: item for item in payload["periodBackground"]}  # type: ignore[index]
+    assert period_by_kind["Годовая профекция"]["lord"] == "Меркурий"
+    assert period_by_kind["Годовая профекция"]["house"] == 11
+    assert period_by_kind["Соляр"]["lord"] == "Венера"
+    assert period_by_kind["Соляр"]["house"] == 10
+    assert period_by_kind["Фон недели"]["lord"] == "Сатурн"
+    assert period_by_kind["Фон недели"]["house"] == 10
+    assert "evt_" not in json.dumps(payload["periodBackground"], ensure_ascii=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "capabilities"),
+    [
+        ("exact", {"houses": False, "angles": False, "lots": False, "exact_timing": True}),
+        ("bucket", {"houses": False, "angles": False, "lots": False, "exact_timing": False}),
+        ("unknown", {"houses": False, "angles": False, "lots": False, "exact_timing": False}),
+    ],
+)
+async def test_v7_strictly_strips_houses_and_angles_when_disabled_or_non_exact(
+    mode: str,
+    capabilities: dict[str, bool],
+) -> None:
+    snapshot = _v7_rich_snapshot(mode=mode, capabilities=capabilities)
+    prompt = build_today_narrative_prompt(
+        snapshot,
+        prompt_version="today-narrative-v7",
+        person=TodayNarrativePerson(first_name="Василий", age=45),
+        natal_summary=_v7_natal_summary(),
+    )
+    payload = _extract_v7_prompt_input(prompt)
+
+    natal_core = payload["person"]["natalCore"]  # type: ignore[index]
+    assert natal_core["sunSign"] == "Козерог"
+    assert natal_core["moonSign"] == "Рыбы"
+    for forbidden_key in ("sunHouse", "moonHouse", "ascSign", "chartRuler"):
+        assert forbidden_key not in natal_core
+    # Grand Trine includes ASC, so it must be omitted when angles=False.
+    assert [fig["titleRu"] for fig in natal_core["figures"]] == ["Тау-квадрат"]
+
+    main_ev = payload["mainEvent"]  # type: ignore[index]
+    assert main_ev["targetSign"] == "Рыбы"
+    assert main_ev["grounding"]["house"] is None
+    assert "targetHouse" not in main_ev
+    assert "targetRuledHouses" not in main_ev
+
+    fig_ev = next(item for item in payload["impulses"] if item["sourceFactIds"] == ["evt_v1_v7_fig"])  # type: ignore[index]
+    assert "ASC" not in fig_ev["grounding"]["planets"]
+
+    for period_item in payload["periodBackground"]:  # type: ignore[index]
+        assert "house" not in period_item
+
+    bad_content = {
+        "convergences": [],
+        "main_event": {
+            "summary": _claim("Венера на твоей Луне задевает 7-й дом в отношениях.", ["evt_v1_v7_main"]),
+            "meaning": None,
+            "action": None,
+        },
+        "impulses": [
+            {
+                "eventId": imp["event_id"],  # type: ignore[index]
+                "summary": _claim("Удерживай спокойный рабочий фокус без спешки.", [imp["event_id"]]),  # type: ignore[index]
+                "meaning": None,
+                "action": None,
+            }
+            for imp in snapshot.deterministic_result_json["selected"]["impulses"]  # type: ignore[index]
+        ],
+    }
+    res = await generate_today_narrative(
+        snapshot,
+        prompt_version="today-narrative-v7",
+        natal_summary=_v7_natal_summary(),
+        llm=StrictCaptureLLM(json.dumps(bad_content, ensure_ascii=False)),
+    )
+    assert isinstance(res, TodayNarrativeFailure)
+    assert res.error_code == "capability_violation"
+
+
+@pytest.mark.asyncio
+async def test_v7_capability_allows_exposed_natal_and_ruled_houses_and_rejects_unexposed() -> None:
+    snapshot = _v7_rich_snapshot(
+        mode="exact",
+        capabilities={"houses": True, "angles": True, "lots": True, "exact_timing": True},
+    )
+
+    def _response_with_main(summary_text: str, meaning_text: str) -> str:
+        payload = {
+            "convergences": [],
+            "main_event": {
+                "summary": _claim(summary_text, ["evt_v1_v7_main"]),
+                "meaning": _claim(meaning_text, ["evt_v1_v7_main"]),
+                "action": _claim("Поговори с партнёром прямо и спокойно.", ["evt_v1_v7_main"]),
+            },
+            "impulses": [
+                {
+                    "eventId": imp["event_id"],  # type: ignore[index]
+                    "summary": None,
+                    "meaning": None,
+                    "action": None,
+                }
+                for imp in snapshot.deterministic_result_json["selected"]["impulses"]  # type: ignore[index]
+            ],
+        }
+        return json.dumps(payload, ensure_ascii=False)
+
+    good = await generate_today_narrative(
+        snapshot,
+        prompt_version="today-narrative-v7",
+        natal_summary=_v7_natal_summary(),
+        llm=StrictCaptureLLM(
+            _response_with_main(
+                "Венера в 7-м доме задевает чувства и разговор в паре.",
+                "Луна управляет 2-м домом и резонирует с твоим Солнцем в 10-м доме.",
+            )
+        ),
+    )
+    assert isinstance(good, TodayNarrativeSuccess)
+
+    bad = await generate_today_narrative(
+        snapshot,
+        prompt_version="today-narrative-v7",
+        natal_summary=_v7_natal_summary(),
+        llm=StrictCaptureLLM(
+            _response_with_main(
+                "Венера в 3-м доме меняет ритм дня.",
+                "Фокус смещается в 3-й дом.",
+            )
+        ),
+    )
+    assert isinstance(bad, TodayNarrativeFailure)
+    assert bad.error_code == "capability_violation"
+
+
+@pytest.mark.asyncio
+async def test_v7_intra_sphere_acceptance_and_cross_sphere_rejection_end_to_end() -> None:
+    snapshot = _quiet_snapshot(
+        mode="exact",
+        capabilities={"houses": True, "angles": True, "lots": True, "exact_timing": True},
+    )
+    selected = snapshot.deterministic_result_json["selected"]  # type: ignore[index]
+    selected["main_event"] = _single("evt_v1_main", sphere="relationships", facet="romance", polarity="tense")  # type: ignore[index]
+    selected["impulses"] = [  # type: ignore[index]
+        _single("evt_v1_impulse_1", sphere="finance", facet="personal_money", polarity="mixed"),
+        _single("evt_v1_impulse_2", sphere="health", facet="general_condition", polarity="tense"),
+        _single("evt_v1_impulse_3", sphere="work", facet="daily_work", polarity="supportive"),
+    ]
+    response = {
+        "convergences": [],
+        "main_event": {
+            "summary": _claim("Недосказанность в разговоре с партнёром выходит наружу.", ["evt_v1_main"]),
+            "meaning": None,
+            "action": None,
+        },
+        "impulses": [
+            {
+                "eventId": "evt_v1_impulse_1",
+                "summary": _claim("Перед крупной покупкой сверься со своим бюджетом.", ["evt_v1_impulse_1"]),
+                "meaning": None,
+                "action": None,
+            },
+            {
+                "eventId": "evt_v1_impulse_2",
+                "summary": _claim("Кредит и налог нагружают самочувствие.", ["evt_v1_impulse_2"]),
+                "meaning": None,
+                "action": None,
+            },
+            {
+                "eventId": "evt_v1_impulse_3",
+                "summary": _claim("Карьера и рутинные задачи идут слаженно.", ["evt_v1_impulse_3"]),
+                "meaning": None,
+                "action": None,
+            },
+        ],
+    }
+    fake = StrictCaptureLLM(json.dumps(response, ensure_ascii=False))
+    result = await generate_today_narrative(
+        snapshot,
+        prompt_version="today-narrative-v7",
+        llm=fake,
+    )
+
+    assert isinstance(result, TodayNarrativeSuccess)
+    assert len(fake.calls) == 2
+    # Intra-sphere romance ("разговор", "партнёром"), finance ("покупкой", "бюджетом"),
+    # and work ("карьера") pass cleanly; cross-sphere finance inside health becomes null.
+    assert result.content_json["main_event"]["summary"] is not None  # type: ignore[index]
+    assert result.content_json["impulses"]["evt_v1_impulse_1"]["summary"] is not None  # type: ignore[index]
+    assert result.content_json["impulses"]["evt_v1_impulse_2"]["summary"] is None  # type: ignore[index]
+    assert result.content_json["impulses"]["evt_v1_impulse_3"]["summary"] is not None  # type: ignore[index]
+
+
+@pytest.mark.asyncio
+async def test_load_cached_natal_prompt_summary_loads_and_fails_open() -> None:
+    profile = SimpleNamespace(
+        birthday=date(1990, 1, 15),
+        birth_time=dt_time(14, 30),
+        birth_lat=55.75,
+        birth_lon=37.62,
+        birth_tz="Europe/Moscow",
+        gender="male",
+    )
+
+    # Unavailable or unusable DB -> fail-open None
+    assert await load_cached_natal_prompt_summary(None, USER_ID, profile, include_houses=True) is None
+    assert await load_cached_natal_prompt_summary(object(), USER_ID, profile, include_houses=True) is None
+
+    # Incomplete profile -> fail-open None without DB query
+    incomplete_profile = SimpleNamespace(
+        birthday=date(1990, 1, 15),
+        birth_time=None,
+        birth_lat=55.75,
+        birth_lon=37.62,
+        birth_tz="Europe/Moscow",
+        gender="male",
+    )
+    failing_db = SimpleNamespace(
+        execute=lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("db down"))
+    )
+    assert (
+        await load_cached_natal_prompt_summary(failing_db, USER_ID, incomplete_profile, include_houses=True)
+        is None
+    )
+
+    async def _raise_execute(*_args, **_kwargs):
+        raise RuntimeError("db error")
+
+    assert (
+        await load_cached_natal_prompt_summary(
+            SimpleNamespace(execute=_raise_execute),
+            USER_ID,
+            profile,
+            include_houses=True,
+        )
+        is None
+    )
+
+    # Empty result -> None
+    async def _empty_execute(*_args, **_kwargs):
+        return SimpleNamespace(scalar_one_or_none=lambda: None)
+
+    assert (
+        await load_cached_natal_prompt_summary(
+            SimpleNamespace(execute=_empty_execute),
+            USER_ID,
+            profile,
+            include_houses=True,
+        )
+        is None
+    )
+
+    # Valid cached context row -> returns prompt summary with or without houses
+    natal_ctx = NatalContextData(
+        angles=[NatalChartAngle(name="ASC", sign="Taurus", degree=10.0, longitude=40.0)],
+        planets=[
+            NatalChartPlanet(
+                name="Sun",
+                sign="Capricorn",
+                degree=25.0,
+                house=10,
+                retrograde=False,
+                longitude=295.0,
+                ruled_houses=[5],
+            ),
+            NatalChartPlanet(
+                name="Moon",
+                sign="Pisces",
+                degree=12.0,
+                house=12,
+                retrograde=False,
+                longitude=342.0,
+                ruled_houses=[4],
+            ),
+        ],
+        houses=[NatalChartHouse(number=1, sign="Taurus", degree=10.0, longitude=40.0, ruler="VENUS")],
+        aspect_figures=[
+            NatalAspectFigure(
+                id="fig-1",
+                type="grand_trine",
+                title_ru="Большой трин",
+                bodies=["Sun", "Moon", "Venus"],
+            )
+        ],
+        chart_ruler="VENUS",
+    )
+    cached_row = SimpleNamespace(normalized_context_json=natal_ctx.model_dump_json())
+
+    async def _cached_execute(*_args, **_kwargs):
+        return SimpleNamespace(scalar_one_or_none=lambda: cached_row)
+
+    summary_with_houses = await load_cached_natal_prompt_summary(
+        SimpleNamespace(execute=_cached_execute),
+        USER_ID,
+        profile,
+        include_houses=True,
+    )
+    assert summary_with_houses is not None
+    assert summary_with_houses["sunSign"] == "Capricorn"
+    assert summary_with_houses["sunHouse"] == 10
+    assert summary_with_houses["ascSign"] == "Taurus"
+    assert summary_with_houses["chartRuler"] == "VENUS"
+
+    summary_without_houses = await load_cached_natal_prompt_summary(
+        SimpleNamespace(execute=_cached_execute),
+        USER_ID,
+        profile,
+        include_houses=False,
+    )
+    assert summary_without_houses is not None
+    assert summary_without_houses["sunSign"] == "Capricorn"
+    assert summary_without_houses["sunHouse"] is None
+    assert summary_without_houses["ascSign"] is None
+    assert summary_without_houses["chartRuler"] is None
+# END_BLOCK: V7_RICH_CONTEXT

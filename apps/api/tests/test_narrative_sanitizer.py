@@ -23,9 +23,8 @@
 #   - pytest test functions
 # semantic_blocks:
 #   - FORBIDDEN_TOKENS: machine-token and sanitizer boundary assertions.
-#   - GROUNDING: hard/soft sphere/facet ownership, lot-name masking, polarity
-#     negation windows, golden false-positive claims, and the romantic-conversations
-#     null regression.
+#   - GROUNDING: cross-sphere domain guards, intra-sphere natural Russian acceptance,
+#     lot-name masking, polarity negation windows, and golden false-positive claims.
 # owned_tests:
 #   - self
 # END_MODULE_MAP: M-TEST-NARRATIVE-SANITIZER
@@ -93,11 +92,17 @@ def test_grounding_rejects_a_foreign_sphere_without_related_allowance() -> None:
     ) is True
 
 
-def test_personal_money_rejects_credit_and_tax_language() -> None:
+def test_credit_and_tax_language_is_allowed_within_finance_but_rejected_cross_sphere() -> None:
     assert has_narrative_grounding_violation(
         "Кредит и налог требуют отдельного внимания.",
         allowed_spheres={"finance"},
         allowed_facets={"personal_money"},
+        polarity="tense",
+    ) is False
+    assert has_narrative_grounding_violation(
+        "Кредит и налог требуют отдельного внимания.",
+        allowed_spheres={"health"},
+        allowed_facets={"general_condition"},
         polarity="tense",
     ) is True
 
@@ -111,10 +116,15 @@ def test_financial_obligations_does_not_generalize_tension_to_finance() -> None:
     ) is True
 
 
-def test_nullable_finance_facet_rejects_purchase_and_debt_language() -> None:
+def test_purchase_and_debt_language_is_allowed_in_finance_but_rejected_cross_sphere() -> None:
     assert has_narrative_grounding_violation(
         "Покупка и долг требуют точного расчёта.",
         allowed_spheres={"finance"},
+        polarity="mixed",
+    ) is False
+    assert has_narrative_grounding_violation(
+        "Покупка и долг требуют точного расчёта.",
+        allowed_spheres={"documents"},
         polarity="mixed",
     ) is True
 
@@ -150,12 +160,89 @@ def test_valid_new_spheres_and_facets_are_accepted(
     ) is False
 
 
-def test_foreign_facet_is_rejected_even_inside_the_same_sphere() -> None:
+@pytest.mark.parametrize(
+    ("text", "spheres", "facets", "polarity"),
+    [
+        (
+            "Разговор с близким человеком и честное слово партнёра снимают недосказанность.",
+            {"relationships"},
+            {"romance"},
+            "supportive",
+        ),
+        (
+            "Сегодня ощущается напряжение в романтических разговорах.",
+            {"relationships"},
+            {"romance"},
+            "tense",
+        ),
+        (
+            "Перед крупной покупкой сверься со своим общим бюджетом.",
+            {"finance"},
+            {"personal_money"},
+            "mixed",
+        ),
+        (
+            "Карьера и статус дают устойчивую опору в текущих задачах.",
+            {"work"},
+            {"daily_work"},
+            "supportive",
+        ),
+    ],
+)
+def test_v7_intra_sphere_natural_words_are_accepted(
+    text: str,
+    spheres: set[str],
+    facets: set[str],
+    polarity: str,
+) -> None:
     assert has_narrative_grounding_violation(
-        "Покупка требует отдельной проверки.",
-        allowed_spheres={"finance"},
-        allowed_facets={"personal_money"},
-        polarity="mixed",
+        text,
+        allowed_spheres=spheres,
+        allowed_facets=facets,
+        polarity=polarity,
+    ) is False
+
+
+@pytest.mark.parametrize(
+    ("text", "spheres", "facets", "polarity"),
+    [
+        (
+            "Покупка и цена требуют отдельной проверки.",
+            {"documents"},
+            {"admin_documents"},
+            "mixed",
+        ),
+        (
+            "Кредит и налог нагружают самочувствие.",
+            {"health"},
+            {"general_condition"},
+            "tense",
+        ),
+        (
+            "Свидание и романтика отвлекают от бумаг.",
+            {"documents"},
+            {"admin_documents"},
+            "mixed",
+        ),
+        (
+            "Свидание и романтика меняют личные деньги.",
+            {"finance"},
+            {"personal_money"},
+            "mixed",
+        ),
+    ],
+)
+def test_v7_cross_sphere_drift_is_still_rejected(
+    text: str,
+    spheres: set[str],
+    facets: set[str],
+    polarity: str,
+) -> None:
+    assert has_narrative_grounding_violation(
+        text,
+        allowed_spheres=spheres,
+        allowed_facets=facets,
+        polarity=polarity,
     ) is True
 
 
@@ -176,7 +263,8 @@ def test_unknown_sphere_or_facet_fails_closed(
 
 
 def test_s15_price_pattern_does_not_swallow_assessment_wording() -> None:
-    # S15: «оценка/оценить» is not a purchases facet mention; «цена» still is.
+    # S15/v7: «оценка/оценить» is not a purchase mention; within finance «покупка» is allowed,
+    # while cross-sphere price/purchase drift in work still fails closed.
     assert has_narrative_grounding_violation(
         "В финансовой сфере возможна активность, связанная с оценкой приоритетов.",
         allowed_spheres={"finance"},
@@ -187,6 +275,12 @@ def test_s15_price_pattern_does_not_swallow_assessment_wording() -> None:
         "Цена покупки сегодня удачная.",
         allowed_spheres={"finance"},
         allowed_facets={"personal_money"},
+        polarity="mixed",
+    ) is False
+    assert has_narrative_grounding_violation(
+        "Цена покупки сегодня удачная.",
+        allowed_spheres={"work"},
+        allowed_facets={"daily_work"},
         polarity="mixed",
     ) is True
 
@@ -212,9 +306,15 @@ def test_s17_named_marriage_lot_is_not_partnership_facet_language() -> None:
 
 def test_s17_lot_name_mask_does_not_hide_a_second_bare_marriage_word() -> None:
     assert has_narrative_grounding_violation(
+        "Жребий Брака помогает оформить бумаги.",
+        allowed_spheres={"documents"},
+        allowed_facets={"admin_documents"},
+        polarity="supportive",
+    ) is False
+    assert has_narrative_grounding_violation(
         "Жребий Брака активен: брак сегодня выгоден.",
-        allowed_spheres={"relationships"},
-        allowed_facets={"romance"},
+        allowed_spheres={"documents"},
+        allowed_facets={"admin_documents"},
         polarity="supportive",
     ) is True
 
@@ -252,13 +352,17 @@ def test_s17_negated_tense_antonym_is_accepted_but_bare_one_is_rejected() -> Non
     ) is True
 
 
-def test_s17_romantic_conversations_remain_a_null_regression() -> None:
-    # The romance claim must remain rejected because «разговорах» belongs to
-    # the foreign everyday_contacts facet.
+def test_v7_romantic_conversations_allowed_in_relationships_and_rejected_cross_sphere() -> None:
     assert has_narrative_grounding_violation(
         "Сегодня ощущается напряжение в романтических разговорах.",
         allowed_spheres={"relationships"},
         allowed_facets={"romance"},
+        polarity="tense",
+    ) is False
+    assert has_narrative_grounding_violation(
+        "Сегодня ощущается напряжение в романтических разговорах.",
+        allowed_spheres={"finance"},
+        allowed_facets={"personal_money"},
         polarity="tense",
     ) is True
 

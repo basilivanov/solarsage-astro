@@ -88,9 +88,10 @@ from app.services.today_narrative_lease_service import (
 )
 from app.services.today_narrative_service import (
     TodayNarrativeFailure,
-    TodayNarrativeSuccess,
     TodayNarrativePerson,
+    TodayNarrativeSuccess,
     generate_today_narrative,
+    load_cached_natal_prompt_summary,
 )
 from app.services.today_snapshot_service import TodaySnapshotService
 from app.services.user_local_date import resolve_user_local_date
@@ -745,6 +746,9 @@ class TodayPregenService:
             )
         )
 
+        member_person: TodayNarrativePerson | None = None
+        natal_loaded = False
+
         for attempt_index, offset in enumerate(self.retry_delays):
             attempt_now = now + offset
             attempt_clock["now"] = attempt_now
@@ -764,11 +768,35 @@ class TodayPregenService:
                 }
                 return _NarrativeResult(mapping.get(reason, PregenUserOutcome.LLM_SKIPPED_IN_FLIGHT))
 
+            if not natal_loaded:
+                natal_loaded = True
+                base_person = _member_person(member)
+                birth_time = getattr(member, "birth_time", None)
+                caps = getattr(birth_time, "capabilities", None)
+                include_houses = bool(
+                    getattr(birth_time, "mode", None) == "exact"
+                    and getattr(caps, "houses", False)
+                )
+                natal_summary = await load_cached_natal_prompt_summary(
+                    db,
+                    getattr(member.user, "id", None),
+                    member.profile,
+                    include_houses=include_houses,
+                )
+                if natal_summary is not None:
+                    member_person = TodayNarrativePerson(
+                        first_name=base_person.first_name if base_person is not None else None,
+                        age=base_person.age if base_person is not None else None,
+                        natal_summary=natal_summary,
+                    )
+                else:
+                    member_person = base_person
+
             try:
                 generation = await self._generate_with_deadline(
                     snapshot,
                     prompt_version,
-                    person=_member_person(member),
+                    person=member_person,
                 )
             except asyncio.TimeoutError:
                 generation = TodayNarrativeFailure(error_code="timeout", latency_ms=0)

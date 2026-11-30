@@ -44,9 +44,16 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api import day as day_api
-from app.db.models import TodaySnapshot, TodaySnapshotNarrative, User, UserProfile
+from app.db.models import NatalChartCache, TodaySnapshot, TodaySnapshotNarrative, User, UserProfile
 from app.schemas.access import ContentAccessState
+from app.schemas.natal import NatalChartAngle, NatalChartHouse, NatalChartPlanet, NatalContextData
 from app.services.access_service import AccessService
+from app.services.natal_context_service import (
+    CALCULATION_VERSION,
+    ENGINE_VERSION,
+    HOUSE_SYSTEM_DEFAULT,
+    NatalContextService,
+)
 from app.services.today_convergence_runtime import (
     TodayConvergenceCalculationBuilt,
     TodayConvergenceCalculationUnavailable,
@@ -346,6 +353,84 @@ async def test_full_cold_get_publishes_pending_then_warm_get_is_ready(
     assert second.json()["contentState"] == "ready"
     assert generate.await_count == 1
     assert lease["acquire_mock"].await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_full_cold_get_threads_cached_natal_summary_when_present(
+    async_client, db_session, make_initdata, monkeypatch
+) -> None:
+    user = await _login_onboarded_user(async_client, db_session, make_initdata, user_id=60121)
+    await db_session.execute(
+        update(UserProfile).where(UserProfile.user_id == user.id).values(gender="male")
+    )
+    await db_session.commit()
+    profile = (
+        await db_session.execute(select(UserProfile).where(UserProfile.user_id == user.id))
+    ).scalar_one()
+    natal_ctx = NatalContextData(
+        angles=[NatalChartAngle(name="ASC", sign="Taurus", degree=10.0, longitude=40.0)],
+        planets=[
+            NatalChartPlanet(
+                name="Sun",
+                sign="Capricorn",
+                degree=25.0,
+                house=10,
+                retrograde=False,
+                longitude=295.0,
+                ruled_houses=[5],
+            ),
+            NatalChartPlanet(
+                name="Moon",
+                sign="Pisces",
+                degree=12.0,
+                house=12,
+                retrograde=False,
+                longitude=342.0,
+                ruled_houses=[4],
+            ),
+        ],
+        houses=[NatalChartHouse(number=1, sign="Taurus", degree=10.0, longitude=40.0, ruler="VENUS")],
+        chart_ruler="VENUS",
+    )
+    db_session.add(
+        NatalChartCache(
+            user_id=user.id,
+            profile_hash=NatalContextService.compute_profile_hash(profile),
+            engine_version=ENGINE_VERSION,
+            calculation_version=CALCULATION_VERSION,
+            house_system=HOUSE_SYSTEM_DEFAULT,
+            raw_chart_json="{}",
+            normalized_context_json=natal_ctx.model_dump_json(),
+            summary_json="{}",
+        )
+    )
+    await db_session.commit()
+
+    snapshot = _snapshot(user.id)
+    _install_access(monkeypatch, "full")
+    _install_profile_hash(monkeypatch)
+    _install_local_today(monkeypatch)
+    _install_current_snapshot(monkeypatch, None)
+    _install_publication(monkeypatch, snapshot)
+    _install_lease(monkeypatch, snapshot)
+    built = object.__new__(TodayConvergenceCalculationBuilt)
+    monkeypatch.setattr("app.api.day.calculate_today_convergence", AsyncMock(return_value=built))
+    monkeypatch.setattr(
+        "app.api.day.build_today_convergence_snapshot_document",
+        lambda profile, result: object(),
+    )
+    generate = AsyncMock(
+        return_value=TodayNarrativeSuccess(content_json={}, output_tokens=1, latency_ms=1)
+    )
+    monkeypatch.setattr("app.api.day.generate_today_narrative", generate)
+
+    response = await async_client.get(f"/api/day/{TARGET_DATE.isoformat()}")
+    assert response.status_code == 200, response.text
+    assert generate.await_count == 1
+    person = generate.await_args.kwargs["person"]
+    assert person is not None
+    assert person.natal_summary["sunSign"] == "Capricorn"
+    assert person.natal_summary["sunHouse"] == 10
 # END_BLOCK: FULL_PATH
 
 

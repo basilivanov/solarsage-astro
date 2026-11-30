@@ -18,9 +18,9 @@
 # side_effects: none; pure validation.
 # emitted_logs: none (the narrative service owns claim-null instrumentation).
 # invariants: rejected text is never returned as a sanitized value; an unknown
-#   sphere, facet, or polarity fails closed; hard cross-sphere/domain language
-#   and forbidden tokens remain fail-closed; soft connective words do not
-#   authorize a foreign hard facet.
+#   sphere, facet, or polarity fails closed; clear cross-sphere domain drift
+#   and forbidden tokens remain fail-closed; natural intra-sphere vocabulary
+#   within the same allowed sphere is permitted.
 # failure_policy: fail closed with None for blank or forbidden text.
 # END_MODULE_CONTRACT: M-NARRATIVE-SANITIZER
 
@@ -163,14 +163,13 @@ _HARD_FACET_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
     "admin_documents": (re.compile(r"(?:заявлен\w*|справк\w*|оформлен\w*|переписк\w*)", re.IGNORECASE),),
     "legal_foreign_education_documents": (re.compile(r"(?:юридическ\w*|иностран\w* документ\w*|виз\w*|образовательн\w* документ\w*)", re.IGNORECASE),),
     "contracts": (re.compile(r"(?:контракт\w*|договор\w* между|договорн\w* отношен\w*)", re.IGNORECASE),),
-    "financial_documents": (re.compile(r"(?:сч[её]т\w*|кредитн\w* документ\w*|налогов\w* документ\w*|страхов\w* документ\w*)", re.IGNORECASE),),
+    "financial_documents": (re.compile(r"(?:(?<!\w)сч[её]т\w*|кредитн\w* документ\w*|налогов\w* документ\w*|страхов\w* документ\w*)", re.IGNORECASE),),
     "property_documents": (re.compile(r"(?:жиль\w* документ\w*|недвижим\w*|имущественн\w* документ\w*)", re.IGNORECASE),),
     "romance": (re.compile(r"(?:симпат\w*|свидан\w*|романтик\w*|романтическ\w*)", re.IGNORECASE),),
     "partnership": (re.compile(r"(?:партнёр\w*|партнер\w*|брак\w*|супруг\w*)", re.IGNORECASE),),
     "physical_energy": (re.compile(r"(?:телесн\w* энерг\w*|готовност\w* действ\w*)", re.IGNORECASE),),
     "training_routine": (re.compile(r"(?:трениров\w*|режим активност\w*)", re.IGNORECASE),),
     "competition_performance": (re.compile(r"(?:соревн\w*|спортивн\w* выступ\w*|результат\w* выступ\w*)", re.IGNORECASE),),
-    "everyday_contacts": (re.compile(r"романтическ\w*\s+(?:разговор\w*|переписк\w*)", re.IGNORECASE),),
     "negotiations": (re.compile(r"(?:переговор\w*|договорённост\w*|договоренност\w*)", re.IGNORECASE),),
     "groups_audience": (re.compile(r"(?:групп\w*|аудитор\w*|сообществ\w*)", re.IGNORECASE),),
     "public_speech_teaching": (re.compile(r"(?:публичн\w* выступ\w*|преподав\w*|лекц\w*)", re.IGNORECASE),),
@@ -339,13 +338,15 @@ def _grounding_rule_hits(
     polarity: str,
     allowed_facets: Collection[str],
 ) -> tuple[dict[str, str], ...]:
-    """Return safe reason metadata for the current facet-exclusive policy.
+    """Return safe reason metadata for cross-sphere grounding rules.
 
-    S21's A1 matrix showed that generic body/communication words were being
-    treated as hard domain leaks. Soft words now remain available for natural
-    copy, while hard domain vocabulary and explicit sphere claims still fail
-    closed. This helper is also the single reason source for production claim
-    instrumentation; it never returns the candidate text.
+    Natural Russian words inside the same product sphere remain allowed even
+    when they belong to a neighbouring facet of that sphere (e.g. «разговор»/
+    «партнёр» inside relationships/romance, «бюджет»/«покупка» inside
+    finance/personal_money, or «карьера» inside work/daily_work). Clear
+    cross-sphere domain drift, health diagnoses, broad-scope polarity leaps,
+    and polarity antonyms still fail closed. This helper is also the single
+    reason source for production claim instrumentation; it never returns text.
     """
     if not isinstance(text, str) or not isinstance(polarity, str):
         return ({"reason_class": "sphere_conflict", "pattern_id": "invalid_input", "pair": "input"},)
@@ -376,6 +377,8 @@ def _grounding_rule_hits(
     hard_facets = _pattern_matches(masked_text, _HARD_FACET_PATTERNS, prefix="facet")
     for facet, pattern_ids in hard_facets.items():
         if facet in normalized_facets:
+            continue
+        if _FACET_TO_SPHERE.get(facet) in normalized_spheres:
             continue
         for pattern_id in pattern_ids:
             hits.append(
