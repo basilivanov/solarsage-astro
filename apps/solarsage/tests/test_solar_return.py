@@ -500,3 +500,107 @@ def test_calculate_solar_return_missing_natal_sun_raises(monkeypatch):
             target_year=2026,
             house_system="PLACIDUS",
         )
+
+
+def test_solar_return_evening_birthday_selects_same_day_year():
+    """Bug 4B: On birthday when SR occurs after target_time (e.g. 23:17 MSK > 12:00 MSK), choose new year's SR."""
+    # Basil 2026 SR occurs at 2026-10-30T20:17:07Z == 2026-10-30T23:17:07+03:00 (after 12:00 MSK).
+    birthday_resp = client.post("/v1/activation-layer", json={
+        **BASIL_AUDIT_REQUEST,
+        "target": {"date": "2026-10-30", "time": "12:00", "tz": "Europe/Moscow"},
+        "techniques": ["solar_return"],
+    })
+    assert birthday_resp.status_code == 200
+    birthday_sr = next(
+        a for a in birthday_resp.json()["activation_layer"]["activations"]
+        if a["technique"] == "solar_return"
+    )
+    assert birthday_sr["active_from"].startswith("2026-10-30T20:17:")
+    assert birthday_sr["exact_at"] == birthday_sr["active_from"]
+    assert birthday_sr["debug"]["next_return_utc_iso"].startswith("2027-10-31T02:04:")
+
+    # The day before the birthday still resolves to the 2025 Solar Return.
+    eve_resp = client.post("/v1/activation-layer", json={
+        **BASIL_AUDIT_REQUEST,
+        "target": {"date": "2026-10-29", "time": "12:00", "tz": "Europe/Moscow"},
+        "techniques": ["solar_return"],
+    })
+    assert eve_resp.status_code == 200
+    eve_sr = next(
+        a for a in eve_resp.json()["activation_layer"]["activations"]
+        if a["technique"] == "solar_return"
+    )
+    assert eve_sr["active_from"].startswith("2025-10-30T14:24:")
+    assert eve_sr["debug"]["next_return_utc_iso"] == birthday_sr["active_from"]
+
+
+def test_solar_return_afternoon_1314_birthday_selects_new_year(monkeypatch):
+    """Bug 4B: Mocked 13:14 MSK Solar Return on target_date selects same day's SR even at target_time=12:00."""
+    from solarsage.services import activation_builder as ab
+    from solarsage.services.returns import SolarReturnResult
+    from solarsage.utils.ephemeris import calculate_julian_day
+
+    sr_1314_jd = calculate_julian_day("2026-05-15", "13:14", "Europe/Moscow")
+    next_sr_jd = calculate_julian_day("2027-05-15", "19:02", "Europe/Moscow")
+    seen_years: list[int] = []
+
+    def fake_find_sr_jd(*, natal_sun_longitude, birth_month, birth_day, target_year):
+        if target_year == 2026:
+            return sr_1314_jd
+        if target_year == 2027:
+            return next_sr_jd
+        raise AssertionError(f"Unexpected SR year requested: {target_year}")
+
+    def fake_calc_sr(*, target_year, **kwargs):
+        seen_years.append(target_year)
+        return SolarReturnResult(
+            return_jd=sr_1314_jd,
+            return_utc_iso="2026-05-15T10:14:00Z",
+            natal_sun_lon=kwargs["natal_sun_longitude"],
+            return_sun_lon=kwargs["natal_sun_longitude"],
+            asc_lon=120.0,
+            mc_lon=30.0,
+            house_system="PLACIDUS",
+            chart_angles={"ASC": 120.0, "MC": 30.0, "DSC": 300.0, "IC": 210.0},
+            special_points=[],
+            chart_houses=[{"number": i + 1, "cusp": float(i * 30), "sign": "Aries"} for i in range(12)],
+            chart_planets=[{"name": "Moon", "longitude": 10.0}],
+        )
+
+    monkeypatch.setattr(ab, "find_solar_return_jd", fake_find_sr_jd)
+    monkeypatch.setattr(ab, "calculate_solar_return", fake_calc_sr)
+
+    layer = ab.build_activation_layer(
+        birth_date="1990-05-15",
+        birth_time="12:00",
+        birth_lat=55.7558,
+        birth_lon=37.6173,
+        birth_tz="Europe/Moscow",
+        target_date="2026-05-15",
+        target_time="12:00",
+        target_tz="Europe/Moscow",
+        house_system="PLACIDUS",
+        techniques=["solar_return"],
+    )
+    assert seen_years == [2026]
+    sr_act = next(a for a in layer.activations if a.technique == "solar_return")
+    assert sr_act.exact_at == "2026-05-15T10:14:00Z"
+
+
+def test_solar_return_asc_and_mc_same_natal_house_preserve_distinct_angles():
+    """Bug 5B: When SR ASC and SR MC fall in the same natal house, angle is set to ASC/MC."""
+    resp = client.post("/v1/activation-layer", json={
+        **BASIL_AUDIT_REQUEST,
+        "techniques": ["solar_return"],
+    })
+    assert resp.status_code == 200
+    sr_acts = [a for a in resp.json()["activation_layer"]["activations"] if a["technique"] == "solar_return"]
+    by_id = {a["id"]: a for a in sr_acts}
+
+    asc_act = by_id["solar_return__ANGLE_ASC__NATAL_HOUSE_7"]
+    mc_act = by_id["solar_return__ANGLE_MC__NATAL_HOUSE_7"]
+    assert asc_act["house"] == mc_act["house"] == 7
+    assert asc_act["target_key"] == mc_act["target_key"] == "7"
+    assert asc_act["kind"] == mc_act["kind"] == "return_angle_in_natal_house"
+    assert asc_act["angle"] == "ASC"
+    assert mc_act["angle"] == "MC"

@@ -301,16 +301,47 @@ class TransitTimingSolver:
         target_longitude: float,
         aspect_angle: float,
         max_orb: float,
+        anchor_jd: float | None = None,
     ) -> TransitTimingResult:
         # START_FUNCTION_CONTRACT: F-M-SIDECAR-TRANSIT-TIMING.TransitTimingSolver.solve
         # purpose: Find the active window boundaries and exact return moment for a transit.
-        # inputs: source_planet - name; target_longitude - float; aspect_angle - float; max_orb - float.
+        # inputs: source_planet - name; target_longitude - float; aspect_angle - float; max_orb - float;
+        #   anchor_jd - optional in-day anchor Julian Day when aspect enters orb away from target_jd.
         # returns: TransitTimingResult.
         # side_effects: mutates request-scoped position cache/coarse grids and may
         #   call Swiss Ephemeris on cache misses.
         # emitted_logs: none.
         # error_behavior: raises TransitTimingError on bracket or search failures.
         # END_FUNCTION_CONTRACT: F-M-SIDECAR-TRANSIT-TIMING.TransitTimingSolver.solve
+        if anchor_jd is not None and abs(anchor_jd - self.target_jd) > 1e-9:
+            anchored_solver = TransitTimingSolver(
+                target_jd=anchor_jd,
+                position_cache=self.cache,
+            )
+            return anchored_solver._solve_impl(
+                source_planet=source_planet,
+                target_longitude=target_longitude,
+                aspect_angle=aspect_angle,
+                max_orb=max_orb,
+                phase_reference_jd=self.target_jd,
+            )
+        return self._solve_impl(
+            source_planet=source_planet,
+            target_longitude=target_longitude,
+            aspect_angle=aspect_angle,
+            max_orb=max_orb,
+            phase_reference_jd=self.target_jd,
+        )
+
+    def _solve_impl(
+        self,
+        *,
+        source_planet: str,
+        target_longitude: float,
+        aspect_angle: float,
+        max_orb: float,
+        phase_reference_jd: float,
+    ) -> TransitTimingResult:
         planet_id = self._get_planet_id(source_planet)
 
         # 1. Select exact target branch (plus or minus)
@@ -479,7 +510,7 @@ class TransitTimingSolver:
             exact_at_utc = exact_hits_in_window[closest_root_idx]
             occurrence_index = closest_root_idx
 
-            diff_sec = (selected_root_jd - self.target_jd) * 86400.0
+            diff_sec = (selected_root_jd - phase_reference_jd) * 86400.0
             if abs(diff_sec) <= 60.0:
                 phase = "exact"
                 applying = False
@@ -508,11 +539,11 @@ class TransitTimingSolver:
         # Invariant checks
         if exact_at_utc:
             sel_jd = deduped_roots[occurrence_index]
-            if phase == "applying" and sel_jd < self.target_jd - 60.0 / 86400.0:
+            if phase == "applying" and sel_jd < phase_reference_jd - 60.0 / 86400.0:
                 raise RuntimeError("Phase invariant violated: applying exact_at is before target")
-            if phase == "separating" and sel_jd > self.target_jd + 60.0 / 86400.0:
+            if phase == "separating" and sel_jd > phase_reference_jd + 60.0 / 86400.0:
                 raise RuntimeError("Phase invariant violated: separating exact_at is after target")
-            if phase == "exact" and abs(sel_jd - self.target_jd) > 60.0 / 86400.0:
+            if phase == "exact" and abs(sel_jd - phase_reference_jd) > 60.0 / 86400.0:
                 raise RuntimeError("Phase invariant violated: exact phase mismatch")
 
         # Format result boundaries

@@ -395,4 +395,66 @@ def test_solver_determinism_includes_timing_debug_fields():
     ).solve(source_planet="Moon", target_longitude=10.0, aspect_angle=0.0, max_orb=0.5)
 
     assert result_1 == result_2
+
+
+def test_solve_with_anchor_jd_preserves_phase_reference_and_reuses_cache():
+    """anchor_jd solves windows peaking away from noon while computing phase relative to target_jd."""
+    noon_jd = 2461230.0  # 2026-07-08T12:00:00Z
+
+    def mock_calc(jd: float, planet_id: int):
+        # Use 15 deg/day so noon orb is 6.0° (> max_orb=5.0°) and exact occurs +0.40d later at 21:36Z.
+        lon = (4.0 + (jd - noon_jd) * 15.0) % 360.0
+        return lon, 15.0
+
+    cache = TransitPositionCache(calc_func=mock_calc)
+    solver = TransitTimingSolver(target_jd=noon_jd, position_cache=cache)
+
+    # Without anchor_jd, noon_jd is outside 5.0° orb.
+    with pytest.raises(TransitTimingError) as exc:
+        solver.solve(
+            source_planet="Moon",
+            target_longitude=10.0,
+            aspect_angle=0.0,
+            max_orb=5.0,
+        )
+    assert exc.value.code == "target_outside_orb"
+
+    # Anchoring at exact evening hit succeeds, keeps phase="applying" relative to noon_jd, and reuses cache.
+    evening_anchor_jd = noon_jd + 0.40
+    evening_res = solver.solve(
+        source_planet="Moon",
+        target_longitude=10.0,
+        aspect_angle=0.0,
+        max_orb=5.0,
+        anchor_jd=evening_anchor_jd,
+    )
+    assert seconds_between(evening_res.exact_at_utc, "2026-07-08T21:36:00Z") <= 1.0
+    assert utc_z_to_jd(evening_res.active_from_utc) <= evening_anchor_jd <= utc_z_to_jd(evening_res.active_until_utc)
+    assert evening_res.phase == "applying"
+    assert evening_res.applying is True
+    assert cache.hits > 0
+
+    # Anchoring before noon_jd when exact hit happened in the morning gives phase="separating" relative to noon_jd.
+    morning_anchor_jd = noon_jd - 0.40
+    morning_res = solver.solve(
+        source_planet="Moon",
+        target_longitude=-2.0 % 360.0,
+        aspect_angle=0.0,
+        max_orb=5.0,
+        anchor_jd=morning_anchor_jd,
+    )
+    assert seconds_between(morning_res.exact_at_utc, "2026-07-08T02:24:00Z") <= 1.0
+    assert utc_z_to_jd(morning_res.active_from_utc) <= morning_anchor_jd <= utc_z_to_jd(morning_res.active_until_utc)
+    assert morning_res.phase == "separating"
+    assert morning_res.applying is False
+
+    # anchor_jd matching solver.target_jd delegates identically to direct solve.
+    direct_res = solver.solve(
+        source_planet="Moon",
+        target_longitude=4.0,
+        aspect_angle=0.0,
+        max_orb=5.0,
+        anchor_jd=noon_jd,
+    )
+    assert direct_res.phase == "exact"
 # END_BLOCK: SOLVER_TESTS

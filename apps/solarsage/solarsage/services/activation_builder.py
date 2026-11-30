@@ -223,41 +223,34 @@ def _load_aspect_rules() -> dict[str, Any]:
 
 
 def _get_orb(rules: dict, source_planet: str, target_key: str | None) -> float | None:
-    """Determine max orb for a transit->target pair."""
+    """Determine unified max orb min(src_orb, tgt_orb) for a transit->target pair."""
     profile = rules.get("orb_profile_default", {})
     src_key = _canonical_body_key(source_planet)
     tgt_key = _canonical_body_key(target_key) if target_key else None
 
     src_fictional = src_key in _FICTIONAL_CANONICAL_SET
     tgt_fictional = bool(tgt_key and tgt_key in _FICTIONAL_CANONICAL_SET)
-    if src_fictional or tgt_fictional:
-        orbs: list[float] = []
-        if src_fictional:
-            src_orb = _fictional_profile_orb(profile, src_key)
-            if src_orb is None:
+    orbs: list[float] = []
+    if src_fictional:
+        src_orb = _fictional_profile_orb(profile, src_key)
+        if src_orb is None:
+            return None
+        orbs.append(src_orb)
+    elif src_key in profile:
+        val = profile[src_key]
+        if not isinstance(val, bool) and isinstance(val, (int, float)) and float(val) > 0.0:
+            orbs.append(float(val))
+    if tgt_key:
+        if tgt_fictional:
+            tgt_orb = _fictional_profile_orb(profile, tgt_key)
+            if tgt_orb is None:
                 return None
-            orbs.append(src_orb)
-        elif src_key in profile:
-            val = profile[src_key]
+            orbs.append(tgt_orb)
+        elif tgt_key in profile:
+            val = profile[tgt_key]
             if not isinstance(val, bool) and isinstance(val, (int, float)) and float(val) > 0.0:
                 orbs.append(float(val))
-        if tgt_key:
-            if tgt_fictional:
-                tgt_orb = _fictional_profile_orb(profile, tgt_key)
-                if tgt_orb is None:
-                    return None
-                orbs.append(tgt_orb)
-            elif tgt_key in profile:
-                val = profile[tgt_key]
-                if not isinstance(val, bool) and isinstance(val, (int, float)) and float(val) > 0.0:
-                    orbs.append(float(val))
-        return min(orbs) if orbs else None
-
-    if target_key and target_key in profile:
-        return float(profile[target_key])
-    if source_planet.upper() in profile:
-        return float(profile[source_planet.upper()])
-    return None
+    return min(orbs) if orbs else None
 
 
 def _get_aspect_weight(rules: dict, aspect_name: str) -> float:
@@ -414,6 +407,56 @@ def _jd_to_local_date(jd: float, tz_str: str) -> Date:
     unix_seconds = (jd - 2440587.5) * 86400.0
     dt_utc = datetime.fromtimestamp(unix_seconds, tz=timezone.utc)
     return dt_utc.astimezone(ZoneInfo(tz_str)).date()
+
+
+def _utc_iso_to_local_date(utc_iso: str, tz_str: str) -> Date:
+    """Convert a UTC ISO timestamp to a calendar date in the target timezone."""
+    parsed = datetime.fromisoformat(utc_iso.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(ZoneInfo(tz_str)).date()
+
+
+def _scan_day_min_orb(
+    samples: list[tuple[float, float]],
+    target_lon: float,
+    aspect_angle: float,
+    reference_jd: float,
+) -> tuple[float, float]:
+    """Compute minimum orb over local-day samples and best in-day anchor JD."""
+    branches = [(target_lon + aspect_angle) % 360.0]
+    minus_branch = (target_lon - aspect_angle) % 360.0
+    if abs(signed_delta(minus_branch, branches[0])) > 1e-9:
+        branches.append(minus_branch)
+
+    min_orb: float | None = None
+    min_sample_jd = samples[0][0]
+    for sjd, slon in samples:
+        cur_orb = abs(_angular_distance(slon, target_lon) - aspect_angle)
+        if min_orb is None or cur_orb < min_orb:
+            min_orb = cur_orb
+            min_sample_jd = sjd
+
+    best_cross_jd: float | None = None
+    for branch_lon in branches:
+        deltas = [signed_delta(slon, branch_lon) for _, slon in samples]
+        for idx, (jd1, _lon1) in enumerate(samples):
+            d1 = deltas[idx]
+            if abs(d1) <= 1e-9:
+                return 0.0, jd1
+            if idx == len(samples) - 1:
+                continue
+            jd2, _ = samples[idx + 1]
+            d2 = deltas[idx + 1]
+            if abs(d1) < 90.0 and abs(d2) < 90.0 and abs(d1 - d2) < 20.0 and d1 * d2 < 0.0:
+                frac = abs(d1) / (abs(d1) + abs(d2))
+                cross_jd = jd1 + frac * (jd2 - jd1)
+                if best_cross_jd is None or abs(cross_jd - reference_jd) < abs(best_cross_jd - reference_jd):
+                    best_cross_jd = cross_jd
+
+    if best_cross_jd is not None:
+        return 0.0, best_cross_jd
+    return (min_orb if min_orb is not None else 180.0), min_sample_jd
 
 
 # END_BLOCK: CANON_AND_MATH
@@ -694,11 +737,39 @@ class _FictionalTimingSolver:
         target_longitude: float,
         aspect_angle: float,
         max_orb: float,
+        anchor_jd: float | None = None,
     ) -> TransitTimingResult:
         canonical = _canonical_body_key(source_name)
         if canonical not in _FICTIONAL_TIMING_POLICIES:
             raise TransitTimingError("unsupported_planet", f"Fictional body '{source_name}' is not supported")
 
+        if anchor_jd is not None and abs(anchor_jd - self.target_jd) > 1e-9:
+            anchored = _FictionalTimingSolver(target_jd=anchor_jd)
+            anchored._cache = self._cache
+            return anchored._solve_impl(
+                canonical=canonical,
+                target_longitude=target_longitude,
+                aspect_angle=aspect_angle,
+                max_orb=max_orb,
+                phase_reference_jd=self.target_jd,
+            )
+        return self._solve_impl(
+            canonical=canonical,
+            target_longitude=target_longitude,
+            aspect_angle=aspect_angle,
+            max_orb=max_orb,
+            phase_reference_jd=self.target_jd,
+        )
+
+    def _solve_impl(
+        self,
+        *,
+        canonical: str,
+        target_longitude: float,
+        aspect_angle: float,
+        max_orb: float,
+        phase_reference_jd: float,
+    ) -> TransitTimingResult:
         cur_lon, _ = self.get_point(self.target_jd, canonical)
         target_plus = (target_longitude + aspect_angle) % 360.0
         target_minus = (target_longitude - aspect_angle) % 360.0
@@ -826,7 +897,7 @@ class _FictionalTimingSolver:
             selected_root_jd = deduped_roots[closest_idx]
             exact_at_utc = exact_hits_in_window[closest_idx]
             occurrence_index = closest_idx
-            diff_sec = (selected_root_jd - self.target_jd) * 86400.0
+            diff_sec = (selected_root_jd - phase_reference_jd) * 86400.0
             if abs(diff_sec) <= 60.0:
                 phase = "exact"
                 applying = False
@@ -997,15 +1068,19 @@ def _append_transit_aspect_activations(
     natal_by_name: dict[str, dict[str, Any]],
     natal_fictional_by_key: dict[str, dict[str, Any]],
     natal_houses_raw: list[dict[str, Any]],
+    resolved_house_system: str,
     angles: dict[str, float],
     ruled_houses_by_planet: dict[str, list[int]],
     chart_ruler: str | None,
     transit_by_name: dict[str, dict[str, Any]],
     transit_fictional_by_key: dict[str, dict[str, Any]],
+    target_date: str,
+    target_tz: str,
     target_jd: float,
     timing_solver: TransitTimingSolver | None,
     fictional_timing_solver: _FictionalTimingSolver | None,
     convergence_timing_thresholds: tuple[float, float] | None,
+    day_samples_by_body: dict[str, list[tuple[float, float]]] | None,
     activations: list[ActivationEvidence],
     by_planet: dict[str, list[str]],
     by_angle: dict[str, list[str]],
@@ -1047,6 +1122,29 @@ def _append_transit_aspect_activations(
     else:
         raise ValueError(f"Unsupported transit aspect technique: {tech}")
 
+    target_local_date = _local_date(target_date, target_tz)
+    day_start_jd = calculate_julian_day(target_date, "00:00", target_tz)
+    day_end_jd = calculate_julian_day((target_local_date + timedelta(days=1)).isoformat(), "00:00", target_tz)
+    day_len = day_end_jd - day_start_jd
+    raw_sample_jds = [
+        day_start_jd,
+        day_start_jd + 0.25 * day_len,
+        day_start_jd + 0.50 * day_len,
+        day_start_jd + 0.75 * day_len,
+        day_end_jd,
+    ]
+    if day_start_jd - 1e-9 <= target_jd <= day_end_jd + 1e-9:
+        if abs(target_jd - raw_sample_jds[2]) <= 0.1:
+            raw_sample_jds[2] = target_jd
+        else:
+            raw_sample_jds.append(target_jd)
+    sample_jds: list[float] = []
+    for jd_candidate in sorted(raw_sample_jds):
+        if not sample_jds or abs(jd_candidate - sample_jds[-1]) > 1e-9:
+            sample_jds.append(jd_candidate)
+    if day_samples_by_body is None:
+        day_samples_by_body = {}
+
     sources: list[tuple[str, dict[str, Any]]] = list(transit_by_name.items())
     if tech == "transit_to_natal":
         for ckey, fpos in transit_fictional_by_key.items():
@@ -1059,6 +1157,32 @@ def _append_transit_aspect_activations(
         tlon = tpos["longitude"]
         src_canonical = _canonical_body_key(tname)
         src_is_fictional = _is_fictional_body(tname)
+        speed = float(tpos.get("speed", 0.0) or 0.0)
+        scan_day = (not src_is_fictional) or (abs(speed) * 0.65 > 0.1)
+
+        body_key = src_canonical if src_is_fictional else tname
+        body_samples: list[tuple[float, float]] | None = day_samples_by_body.get(body_key)
+        if body_samples is None and scan_day:
+            if not src_is_fictional and tname in PLANETS and timing_solver is not None:
+                planet_id = PLANETS[tname]
+                computed_samples: list[tuple[float, float]] = []
+                for sjd in sample_jds:
+                    if abs(sjd - target_jd) <= 1e-9:
+                        computed_samples.append((sjd, tlon))
+                    else:
+                        computed_samples.append((sjd, timing_solver.cache.get(planet_id, sjd).longitude))
+                day_samples_by_body[body_key] = computed_samples
+                body_samples = computed_samples
+            elif src_is_fictional and fictional_timing_solver is not None:
+                computed_samples = []
+                for sjd in sample_jds:
+                    if abs(sjd - target_jd) <= 1e-9:
+                        computed_samples.append((sjd, tlon))
+                    else:
+                        flon, _ = fictional_timing_solver.get_point(sjd, tname)
+                        computed_samples.append((sjd, flon))
+                day_samples_by_body[body_key] = computed_samples
+                body_samples = computed_samples
 
         for tkey, (ttype, tlon_target) in targets.items():
             tgt_is_fictional = ttype == "planet" and _is_fictional_body(tkey)
@@ -1066,203 +1190,244 @@ def _append_transit_aspect_activations(
                 continue
 
             adist = _angular_distance(tlon, tlon_target)
-            max_orb = _get_orb(aspect_rules, tname, tkey if ttype == "planet" else None)
+            max_orb = _get_orb(aspect_rules, tname, tkey)
             if max_orb is None:
                 warning = f"orb_profile_missing:{src_canonical}"
                 if warning not in warnings_list:
                     warnings_list.append(warning)
                 continue
 
-            best_aspect: str | None = None
-            best_adiff: float | None = None
+            if body_samples is not None:
+                max_day_displacement = max(abs(signed_delta(slon, tlon)) for _, slon in body_samples)
+                search_orb = max_orb + max_day_displacement + 2.5
+            else:
+                search_orb = max_orb
+            qualifying_aspects: list[tuple[str, float, float, float]] = []
             for aname, aangle in ASPECT_ANGLES.items():
                 if (src_is_fictional or tgt_is_fictional) and aname not in _FICTIONAL_ALLOWED_ASPECTS:
                     continue
-                diff = abs(adist - aangle)
-                if diff <= max_orb and (best_adiff is None or diff < best_adiff):
-                    best_aspect = aname
-                    best_adiff = diff
+                diff_at_noon = abs(adist - aangle)
+                if diff_at_noon > search_orb:
+                    continue
+                if body_samples is not None:
+                    day_min_orb, best_sample_jd = _scan_day_min_orb(
+                        body_samples,
+                        tlon_target,
+                        aangle,
+                        target_jd,
+                    )
+                else:
+                    day_min_orb = diff_at_noon
+                    best_sample_jd = target_jd
+                if diff_at_noon <= max_orb or day_min_orb <= max_orb:
+                    qualifying_aspects.append((aname, diff_at_noon, day_min_orb, best_sample_jd))
 
-            if best_aspect is None or best_adiff is None:
-                continue
-
-            orb = round(best_adiff, 4)
-            aspect_weight = _get_aspect_weight(aspect_rules, best_aspect)
-            orb_factor = max(0.0, 1.0 - orb / max_orb)
-            strength = round(min(1.0, aspect_weight * orb_factor), 4)
-            polarity = _classify_polarity(
-                best_aspect,
-                source_planet=src_canonical if src_is_fictional else tname,
-                target_key=tkey,
-            )
-
-            timing_result = None
-            timing_error_code: str | None = None
-            timing_requested = True
-            if convergence_timing_thresholds is not None:
-                min_weight, max_orb_ratio = convergence_timing_thresholds
-                timing_requested = (
-                    aspect_weight >= min_weight
-                    and max_orb > 0.0
-                    and orb / max_orb <= max_orb_ratio
-                )
-            try:
-                if timing_requested:
-                    if src_is_fictional and fictional_timing_solver is not None:
-                        timing_result = fictional_timing_solver.solve(
-                            source_name=tname,
-                            target_longitude=tlon_target,
-                            aspect_angle=ASPECT_ANGLES[best_aspect],
-                            max_orb=max_orb,
-                        )
-                    elif not src_is_fictional and timing_solver is not None:
-                        timing_result = timing_solver.solve(
-                            source_planet=tname,
-                            target_longitude=tlon_target,
-                            aspect_angle=ASPECT_ANGLES[best_aspect],
-                            max_orb=max_orb,
-                        )
-            except TransitTimingError as e:
-                aid_for_warning = _build_aspect_id(
-                    "t2n" if tech == "transit_to_natal" else "t2a",
-                    src_canonical if src_is_fictional else tname,
+            for best_aspect, diff_at_noon, day_min_orb, best_sample_jd in qualifying_aspects:
+                aspect_weight = _get_aspect_weight(aspect_rules, best_aspect)
+                effective_orb = min(diff_at_noon, day_min_orb)
+                polarity = _classify_polarity(
                     best_aspect,
-                    tkey,
+                    source_planet=src_canonical if src_is_fictional else tname,
+                    target_key=tkey,
                 )
-                timing_error_code = e.code
-                warnings_list.append(f"transit_timing:{aid_for_warning}:{timing_error_code}")
 
-            if timing_result:
-                applying = timing_result.applying
-                phase = timing_result.phase
-                active_from = timing_result.active_from_utc
-                exact_at = timing_result.exact_at_utc
-                active_until = timing_result.active_until_utc
-            else:
-                if timing_requested:
-                    probe_jd = target_jd + 0.1
-                    if src_is_fictional:
-                        if fictional_timing_solver is not None:
-                            probe_tlon, _ = fictional_timing_solver.get_point(probe_jd, tname)
-                        else:
-                            probe_map = {
-                                _canonical_body_key(item["name"]): item
-                                for item in calculate_fictional_points(probe_jd)
+                timing_result: TransitTimingResult | None = None
+                timing_error_code: str | None = None
+                timing_requested = True
+                if convergence_timing_thresholds is not None:
+                    min_weight, max_orb_ratio = convergence_timing_thresholds
+                    timing_requested = (
+                        aspect_weight >= min_weight
+                        and max_orb > 0.0
+                        and effective_orb / max_orb <= max_orb_ratio
+                    )
+
+                use_day_anchor = diff_at_noon > max_orb and body_samples is not None
+                try:
+                    if timing_requested:
+                        if src_is_fictional and fictional_timing_solver is not None:
+                            fict_kwargs: dict[str, Any] = {
+                                "source_name": tname,
+                                "target_longitude": tlon_target,
+                                "aspect_angle": ASPECT_ANGLES[best_aspect],
+                                "max_orb": max_orb,
                             }
-                            probe_tlon = probe_map.get(src_canonical, {}).get("longitude", tlon)
+                            if use_day_anchor:
+                                fict_kwargs["anchor_jd"] = best_sample_jd
+                            timing_result = fictional_timing_solver.solve(**fict_kwargs)
+                        elif not src_is_fictional and timing_solver is not None:
+                            solve_kwargs: dict[str, Any] = {
+                                "source_planet": tname,
+                                "target_longitude": tlon_target,
+                                "aspect_angle": ASPECT_ANGLES[best_aspect],
+                                "max_orb": max_orb,
+                            }
+                            if use_day_anchor:
+                                solve_kwargs["anchor_jd"] = best_sample_jd
+                            timing_result = timing_solver.solve(**solve_kwargs)
+                except TransitTimingError as e:
+                    aid_for_warning = _build_aspect_id(
+                        "t2n" if tech == "transit_to_natal" else "t2a",
+                        src_canonical if src_is_fictional else tname,
+                        best_aspect,
+                        tkey,
+                    )
+                    timing_error_code = e.code
+                    warnings_list.append(f"transit_timing:{aid_for_warning}:{timing_error_code}")
+
+                if timing_result and timing_result.exact_at_utc:
+                    if _utc_iso_to_local_date(timing_result.exact_at_utc, target_tz) == target_local_date:
+                        day_min_orb = 0.0
+
+                orb = round(diff_at_noon if diff_at_noon <= max_orb else day_min_orb, 4)
+                orb_factor = max(0.0, 1.0 - orb / max_orb)
+                strength = round(min(1.0, aspect_weight * orb_factor), 4)
+
+                if timing_result:
+                    applying = timing_result.applying
+                    phase = timing_result.phase
+                    active_from = timing_result.active_from_utc
+                    exact_at = timing_result.exact_at_utc
+                    active_until = timing_result.active_until_utc
+                else:
+                    if timing_requested:
+                        probe_jd = target_jd + 0.1
+                        if src_is_fictional:
+                            if fictional_timing_solver is not None:
+                                probe_tlon, _ = fictional_timing_solver.get_point(probe_jd, tname)
+                            else:
+                                probe_map = {
+                                    _canonical_body_key(item["name"]): item
+                                    for item in calculate_fictional_points(probe_jd)
+                                }
+                                probe_tlon = probe_map.get(src_canonical, {}).get("longitude", tlon)
+                        else:
+                            probe_positions = calculate_positions(probe_jd)
+                            probe_by_name = {pp["name"]: pp for pp in probe_positions}
+                            probe_tlon = probe_by_name.get(tname, {}).get("longitude", tlon)
                     else:
-                        probe_positions = calculate_positions(probe_jd)
-                        probe_by_name = {pp["name"]: pp for pp in probe_positions}
-                        probe_tlon = probe_by_name.get(tname, {}).get("longitude", tlon)
-                else:
-                    speed = float(tpos.get("speed", 0.0) or 0.0)
-                    probe_tlon = (tlon + speed * 0.1) % 360.0
-                probe_adist = _angular_distance(probe_tlon, tlon_target)
+                        probe_tlon = (tlon + speed * 0.1) % 360.0
+                    probe_adist = _angular_distance(probe_tlon, tlon_target)
 
-                aspect_angle = ASPECT_ANGLES[best_aspect]
-                current_orb = abs(adist - aspect_angle)
-                probe_orb = abs(probe_adist - aspect_angle)
+                    aspect_angle = ASPECT_ANGLES[best_aspect]
+                    current_orb = abs(adist - aspect_angle)
+                    probe_orb = abs(probe_adist - aspect_angle)
 
-                tolerance = 1e-6
-                if abs(probe_orb - current_orb) < tolerance:
-                    applying = False
-                    phase = "exact"
-                elif probe_orb < current_orb:
-                    applying = True
-                    phase = "applying"
-                else:
-                    applying = False
-                    phase = "separating"
-                active_from = None
-                exact_at = None
-                active_until = None
+                    tolerance = 1e-6
+                    if abs(probe_orb - current_orb) < tolerance:
+                        applying = False
+                        phase = "exact"
+                    elif probe_orb < current_orb:
+                        applying = True
+                        phase = "applying"
+                    else:
+                        applying = False
+                        phase = "separating"
+                    active_from = None
+                    exact_at = None
+                    active_until = None
 
-            src_display = _display_name(src_canonical) if src_is_fictional else tname
-            tgt_display = _display_name(tkey)
-            evidence = f"Transit {src_display} {best_aspect} natal {tgt_display}, orb {orb}°"
+                src_display = _display_name(src_canonical) if src_is_fictional else tname
+                tgt_display = _display_name(tkey)
+                evidence = f"Transit {src_display} {best_aspect} natal {tgt_display}, orb {orb}°"
 
-            extra_kw: dict[str, Any] = {}
-            if ttype == "planet" and natal_houses_raw:
-                extra_kw["house"] = _find_house(tlon_target, list(natal_houses_raw))
-            if ttype == "angle":
-                extra_kw["angle"] = tkey
-                angle_house = {"ASC": 1, "MC": 10, "DSC": 7}.get(tkey)
-                if angle_house is not None:
-                    extra_kw["house"] = angle_house
+                extra_kw: dict[str, Any] = {}
+                if ttype == "planet" and natal_houses_raw:
+                    extra_kw["house"] = _find_house(tlon_target, list(natal_houses_raw))
+                if ttype == "angle":
+                    extra_kw["angle"] = tkey
+                    if resolved_house_system == "WHOLE_SIGN":
+                        if tkey == "ASC":
+                            angle_house: int | None = 1
+                        elif tkey == "DSC":
+                            angle_house = 7
+                        elif tkey in ("MC", "IC") and natal_houses_raw:
+                            angle_house = _find_house(tlon_target, list(natal_houses_raw))
+                        else:
+                            angle_house = {"MC": 10, "IC": 4}.get(tkey)
+                    else:
+                        angle_house = {"ASC": 1, "IC": 4, "DSC": 7, "MC": 10}.get(tkey)
+                    if angle_house is not None:
+                        extra_kw["house"] = angle_house
 
-            meta = target_meta[tkey]
-            debug_info: dict[str, Any] = {
-                "source_longitude": round(tlon, 4),
-                "source_retrograde": bool(tpos.get("retrograde", False)),
-                "target_longitude": round(tlon_target, 4),
-                "target_sign": meta["sign"],
-                "target_house": extra_kw.get("house"),
-                "target_ruled_houses": list(meta["ruled_houses"]),
-                "target_retrograde": meta["retrograde"],
-                "chart_ruler": chart_ruler,
-                "applying": bool(applying),
-                "angular_distance": round(adist, 4),
-                "max_orb": round(max_orb, 4),
-                "aspect_angle": ASPECT_ANGLES[best_aspect],
-                "aspect_weight": aspect_weight,
-            }
-            if timing_result:
-                debug_info["timing"] = {
-                    "selected_branch": timing_result.selected_branch,
-                    "selected_exact_longitude": round(timing_result.selected_exact_longitude, 6),
-                    "occurrence_index": timing_result.occurrence_index,
-                    "exact_hits_in_window": list(timing_result.exact_hits_in_window),
-                    "warning_code": timing_result.warning_code,
-                    "boundary_tolerance_seconds": 300,
-                    "exact_tolerance_seconds": 60,
+                meta = target_meta[tkey]
+                debug_info: dict[str, Any] = {
+                    "source_longitude": round(tlon, 4),
+                    "source_retrograde": bool(tpos.get("retrograde", False)),
+                    "target_longitude": round(tlon_target, 4),
+                    "target_sign": meta["sign"],
+                    "target_house": extra_kw.get("house"),
+                    "target_ruled_houses": list(meta["ruled_houses"]),
+                    "target_retrograde": meta["retrograde"],
+                    "chart_ruler": chart_ruler,
+                    "applying": bool(applying),
+                    "angular_distance": round(adist, 4),
+                    "max_orb": round(max_orb, 4),
+                    "day_min_orb": round(day_min_orb, 4),
+                    "aspect_angle": ASPECT_ANGLES[best_aspect],
+                    "aspect_weight": aspect_weight,
                 }
-            elif timing_error_code:
-                debug_info["applying_probe_days"] = 0.1
-                debug_info["timing"] = {
-                    "warning_code": timing_error_code,
-                    "boundary_tolerance_seconds": 300,
-                    "exact_tolerance_seconds": 60,
-                }
-            elif not timing_requested:
-                debug_info["applying_probe_days"] = 0.1
-                debug_info["timing"] = {
-                    "status": "not_requested",
-                    "scope": "convergence_eligible",
-                    "reason": "below_convergence_significance_gate",
-                }
+                if diff_at_noon > max_orb:
+                    debug_info["noon_orb"] = round(diff_at_noon, 4)
+                    debug_info["sampled_from_local_day"] = True
 
-            ev_source_id_token = src_canonical if src_is_fictional else tname
-            ev_prefix = "t2n" if tech == "transit_to_natal" else "t2a"
-            ev = ActivationEvidence(
-                id=_build_aspect_id(ev_prefix, ev_source_id_token, best_aspect, tkey),
-                technique=tech,
-                technique_family="transit",
-                target_type=ttype,
-                target_key=tkey,
-                kind=best_aspect,
-                source_planet=ev_source_id_token,
-                source_frame="transit",
-                target_frame=target_frame,
-                target_planet=tkey if ttype == "planet" else None,
-                aspect=best_aspect,
-                orb=orb,
-                applying=applying,
-                active_from=active_from,
-                exact_at=exact_at,
-                active_until=active_until,
-                phase=phase,
-                strength=strength,
-                polarity=polarity,
-                evidence=evidence,
-                debug=debug_info,
-                **extra_kw,
-            )
-            activations.append(ev)
+                if timing_result:
+                    debug_info["timing"] = {
+                        "selected_branch": timing_result.selected_branch,
+                        "selected_exact_longitude": round(timing_result.selected_exact_longitude, 6),
+                        "occurrence_index": timing_result.occurrence_index,
+                        "exact_hits_in_window": list(timing_result.exact_hits_in_window),
+                        "warning_code": timing_result.warning_code,
+                        "boundary_tolerance_seconds": 300,
+                        "exact_tolerance_seconds": 60,
+                    }
+                elif timing_error_code:
+                    debug_info["applying_probe_days"] = 0.1
+                    debug_info["timing"] = {
+                        "warning_code": timing_error_code,
+                        "boundary_tolerance_seconds": 300,
+                        "exact_tolerance_seconds": 60,
+                    }
+                elif not timing_requested:
+                    debug_info["applying_probe_days"] = 0.1
+                    debug_info["timing"] = {
+                        "status": "not_requested",
+                        "scope": "convergence_eligible",
+                        "reason": "below_convergence_significance_gate",
+                    }
 
-            if ttype == "planet":
-                by_planet.setdefault(tkey.upper(), []).append(ev.id)
-            elif ttype == "angle":
-                by_angle.setdefault(tkey.upper(), []).append(ev.id)
+                ev_source_id_token = src_canonical if src_is_fictional else tname
+                ev_prefix = "t2n" if tech == "transit_to_natal" else "t2a"
+                ev = ActivationEvidence(
+                    id=_build_aspect_id(ev_prefix, ev_source_id_token, best_aspect, tkey),
+                    technique=tech,
+                    technique_family="transit",
+                    target_type=ttype,
+                    target_key=tkey,
+                    kind=best_aspect,
+                    source_planet=ev_source_id_token,
+                    source_frame="transit",
+                    target_frame=target_frame,
+                    target_planet=tkey if ttype == "planet" else None,
+                    aspect=best_aspect,
+                    orb=orb,
+                    applying=applying,
+                    active_from=active_from,
+                    exact_at=exact_at,
+                    active_until=active_until,
+                    phase=phase,
+                    strength=strength,
+                    polarity=polarity,
+                    evidence=evidence,
+                    debug=debug_info,
+                    **extra_kw,
+                )
+                activations.append(ev)
+
+                if ttype == "planet":
+                    by_planet.setdefault(tkey.upper(), []).append(ev.id)
+                elif ttype == "angle":
+                    by_angle.setdefault(tkey.upper(), []).append(ev.id)
 
 
 def _append_profection_activations(
@@ -1539,7 +1704,8 @@ def _append_return_activations(
 
     location_policy = "current_location_if_known_else_birth_location"
 
-    target_year = _local_date(target_date, target_tz).year
+    target_local_date = _local_date(target_date, target_tz)
+    target_year = target_local_date.year
     natal_sun_lon_tmp = natal_sun.get("longitude", 0.0)
     birth_parts = birth_date.split("-")
     birth_month = int(birth_parts[1])
@@ -1551,7 +1717,8 @@ def _append_return_activations(
         birth_day=birth_day,
         target_year=target_year,
     )
-    sr_year = target_year - 1 if candidate_jd > target_jd else target_year
+    candidate_local_date = _jd_to_local_date(candidate_jd, target_tz)
+    sr_year = target_year - 1 if candidate_local_date > target_local_date else target_year
 
     sr = calculate_solar_return(
         birth_date=birth_date,
@@ -1576,8 +1743,13 @@ def _append_return_activations(
     active_from_iso = julian_day_to_utc_iso(sr.return_jd)
     exact_at_iso = active_from_iso
     active_until_iso = julian_day_to_utc_iso(next_sr_jd - 1.0 / 86400.0)
-    if not sr.return_jd <= target_jd < next_sr_jd:
-        raise ValueError(f"Solar return window invariant violated: {sr.return_jd} <= {target_jd} < {next_sr_jd}")
+    sr_local_date = _jd_to_local_date(sr.return_jd, target_tz)
+    next_sr_local_date = _jd_to_local_date(next_sr_jd, target_tz)
+    if not (sr_local_date <= target_local_date < next_sr_local_date and sr.return_jd < next_sr_jd):
+        raise ValueError(
+            f"Solar return window invariant violated: {sr_local_date} <= {target_local_date} < {next_sr_local_date} "
+            f"({sr.return_jd} <= {target_jd} < {next_sr_jd})"
+        )
 
     sr_asc_natal_house = _find_house(sr.asc_lon, natal_houses_raw)
     sr_mc_natal_house = _find_house(sr.mc_lon, natal_houses_raw)
@@ -1622,6 +1794,7 @@ def _append_return_activations(
         source_frame="solar_return",
         target_frame="natal",
         house=sr_asc_natal_house,
+        angle="ASC",
         active_from=active_from_iso,
         exact_at=exact_at_iso,
         active_until=active_until_iso,
@@ -1644,6 +1817,7 @@ def _append_return_activations(
         source_frame="solar_return",
         target_frame="natal",
         house=sr_mc_natal_house,
+        angle="MC",
         active_from=active_from_iso,
         exact_at=exact_at_iso,
         active_until=active_until_iso,
@@ -1905,6 +2079,8 @@ def build_activation_layer(
             float(significance_rules["orb_ratio_max"]),
         )
 
+    day_samples_by_body: dict[str, list[tuple[float, float]]] = {}
+
     for tech in active:
         if tech in ("transit_to_natal", "transit_to_angle"):
             _append_transit_aspect_activations(
@@ -1913,15 +2089,19 @@ def build_activation_layer(
                 natal_by_name=natal_by_name,
                 natal_fictional_by_key=natal_fictional_by_key,
                 natal_houses_raw=natal_houses_raw,
+                resolved_house_system=resolved_house_system,
                 angles=angles,
                 ruled_houses_by_planet=ruled_houses_by_planet,
                 chart_ruler=chart_ruler,
                 transit_by_name=transit_by_name,
                 transit_fictional_by_key=transit_fictional_by_key,
+                target_date=target_date,
+                target_tz=target_tz,
                 target_jd=target_jd,
                 timing_solver=timing_solver,
                 fictional_timing_solver=fictional_timing_solver,
                 convergence_timing_thresholds=convergence_timing_thresholds,
+                day_samples_by_body=day_samples_by_body,
                 activations=activations,
                 by_planet=by_planet,
                 by_angle=by_angle,

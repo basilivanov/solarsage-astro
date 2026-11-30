@@ -850,4 +850,67 @@ def test_activation_builder_nodal_axis_deduplicates_south_node_and_canonicalizes
     )
     assert transits_resp.status_code == 200
     assert any(sp["name"] == "SouthNode" for sp in transits_resp.json()["special_points"])
+
+
+@pytest.mark.usefixtures("moshier_mode")
+def test_fast_fictional_body_local_day_peak_detection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fast synthetic fictional body (speed > 0.16°/day) uses local-day sampling & anchored timing."""
+    from dataclasses import replace
+
+    rules = deepcopy(ab._load_aspect_rules())
+    rules["orb_profile_default"].update({"LILITH": 1.0, "SELENA": 1.0, "NORTH_NODE": 1.0, "SOUTH_NODE": 1.0})
+    monkeypatch.setattr(ab, "_load_aspect_rules", lambda: deepcopy(rules))
+
+    target_jd = eph.calculate_julian_day("2026-07-08", "12:00", "Europe/Moscow")
+
+    def fake_fictional_points(jd: float):
+        # Move NorthNode at +3.0 deg/day: at noon_jd lon = 98.5° (1.5° > max_orb=1.0°), hits 100.0° at +0.50d (24:00 MSK) / +0.40d.
+        nnode_lon = (98.8 + (jd - target_jd) * 3.0) % 360.0
+        return [
+            {"name": "Lilith", "longitude": 10.0, "latitude": 0.0, "speed": 0.1, "sign": eph.get_sign(10.0), "retrograde": False},
+            {"name": "Selena", "longitude": 70.0, "latitude": 0.0, "speed": 0.14, "sign": eph.get_sign(70.0), "retrograde": False},
+            {"name": "NorthNode", "longitude": nnode_lon, "latitude": 0.0, "speed": 3.0, "sign": eph.get_sign(nnode_lon), "retrograde": False},
+            {"name": "SouthNode", "longitude": (nnode_lon + 180.0) % 360.0, "latitude": 0.0, "speed": 3.0, "sign": eph.get_sign((nnode_lon + 180.0) % 360.0), "retrograde": False},
+        ]
+
+    monkeypatch.setattr(ab, "calculate_fictional_points", fake_fictional_points)
+
+    base_natal, _ = _synthetic_contexts(
+        natal_planets={"Sun": 100.0},
+        natal_fictional={"NorthNode": 200.0},
+        transit_planets={"Mars": 20.0},
+        transit_fictional={"NorthNode": 98.8},
+    )
+    target_fict = fake_fictional_points(target_jd)
+    target_ctx = ab.TargetCalculationContext(
+        target_date="2026-07-08",
+        target_time="12:00",
+        target_tz="Europe/Moscow",
+        target_jd=target_jd,
+        transit_positions=base_natal.natal_positions,
+        transit_by_name=base_natal.natal_by_name,
+        transit_fictional_points=tuple(target_fict),
+        transit_fictional_by_key={ab._canonical_body_key(p["name"]): p for p in target_fict},
+    )
+    layer = ab.build_activation_layer(
+        birth_date="1980-10-30",
+        birth_time="19:50",
+        birth_lat=67.9394,
+        birth_lon=32.8144,
+        birth_tz="Europe/Moscow",
+        target_date="2026-07-08",
+        target_time="12:00",
+        target_tz="Europe/Moscow",
+        house_system="PLACIDUS",
+        techniques=["transit_to_natal"],
+        natal_context=replace(base_natal),
+        target_context=target_ctx,
+        timing_scope="convergence_eligible",
+    )
+    hit = next(a for a in layer.activations if a.id == "t2n__NORTH_NODE__CONJUNCTION__SUN")
+    assert hit.debug["day_min_orb"] == 0.0
+    assert hit.debug["noon_orb"] == pytest.approx(1.2, abs=1e-4)
+    assert hit.debug["sampled_from_local_day"] is True
+    assert hit.exact_at is not None
+    assert hit.phase == "applying" and hit.applying is True
 # END_BLOCK: TRANSITS_AND_ACTIVATIONS

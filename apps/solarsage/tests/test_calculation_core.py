@@ -134,7 +134,9 @@ def test_convergence_timing_scope_preserves_relevant_timing_and_raw_facts() -> N
         full_item = full_by_id[activation_id]
         max_orb = float(scoped_item.debug["max_orb"])
         aspect_weight = float(scoped_item.debug["aspect_weight"])
-        is_eligible = aspect_weight >= 0.55 and scoped_item.orb / max_orb <= 0.5
+        day_min_orb = float(scoped_item.debug.get("day_min_orb", scoped_item.orb))
+        effective_orb = min(scoped_item.orb, day_min_orb)
+        is_eligible = aspect_weight >= 0.55 and effective_orb / max_orb <= 0.5
         if is_eligible:
             timed += 1
             assert scoped_item.active_from == full_item.active_from

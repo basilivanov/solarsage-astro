@@ -374,7 +374,7 @@ def test_all_evidence_strings_include_frames():
 
 
 def test_s15_transit_targets_carry_natal_house():
-    """S15/F1: transit_to_natal and transit_to_angle activations expose the natal target house."""
+    """S15/F1 + Bug 5A: transit_to_natal and transit_to_angle expose accurate natal target houses."""
     layer = _basil_layer()
     activations = layer["activations"]
 
@@ -382,13 +382,36 @@ def test_s15_transit_targets_carry_natal_house():
     assert t2n, "fixture must produce transit_to_natal activations"
     assert all(isinstance(a.get("house"), int) and 1 <= a["house"] <= 12 for a in t2n)
 
-    t2a = [a for a in activations if a["technique"] == "transit_to_angle"]
-    assert t2a, "fixture must produce transit_to_angle activations"
-    expected_angle_house = {"ASC": 1, "MC": 10, "DSC": 7}
-    for a in t2a:
-        assert a.get("house") == expected_angle_house.get(a.get("angle")), (
-            f"angle {a.get('angle')} must map to its cusp house"
+    # Basil resolves to WHOLE_SIGN (lat 67.94): ASC=1, DSC=7, MC=8, IC=2.
+    assert layer["house_system"] == "WHOLE_SIGN"
+    t2a_basil = [a for a in activations if a["technique"] == "transit_to_angle"]
+    assert t2a_basil, "Basil fixture must produce transit_to_angle activations"
+    expected_basil_angle_house = {"ASC": 1, "MC": 8, "DSC": 7, "IC": 2}
+    seen_basil_angles = set()
+    for a in t2a_basil:
+        ang = a.get("angle")
+        seen_basil_angles.add(ang)
+        assert a.get("house") == expected_basil_angle_house.get(ang), (
+            f"WHOLE_SIGN angle {ang} must map to whole-sign house {expected_basil_angle_house.get(ang)}, got {a.get('house')}"
         )
+    assert {"ASC", "DSC", "MC", "IC"}.issubset(seen_basil_angles)
+
+    # Moscow fixture resolves to PLACIDUS: ASC=1, IC=4, DSC=7, MC=10.
+    moscow_resp = client.post("/v1/activation-layer", json=MOSCOW_FIXTURE_REQUEST)
+    assert moscow_resp.status_code == 200
+    moscow_layer = moscow_resp.json()["activation_layer"]
+    assert moscow_layer["house_system"] == "PLACIDUS"
+    expected_placidus_angle_house = {"ASC": 1, "IC": 4, "DSC": 7, "MC": 10}
+    seen_placidus_angles = set()
+    for a in moscow_layer["activations"]:
+        if a["technique"] != "transit_to_angle":
+            continue
+        ang = a.get("angle")
+        seen_placidus_angles.add(ang)
+        assert a.get("house") == expected_placidus_angle_house.get(ang), (
+            f"PLACIDUS angle {ang} must map to cusp house {expected_placidus_angle_house.get(ang)}, got {a.get('house')}"
+        )
+    assert {"ASC", "DSC", "MC", "IC"}.issubset(seen_placidus_angles)
 
 
 def test_s15_transit_house_matches_natal_longitude():
@@ -486,3 +509,254 @@ def test_conjunction_polarity_classification():
     assert by_id["t2n__JUPITER__CONJUNCTION__MOON"]["polarity"] == "supportive"
     assert by_id["t2a__JUPITER__CONJUNCTION__ASC"]["polarity"] == "supportive"
     assert by_id["t2a__MERCURY__CONJUNCTION__ASC"]["polarity"] == "mixed"
+
+
+def test_unified_pair_orb_min_source_target_audit_bug3():
+    """Bug 3: _get_orb returns min(src_orb, tgt_orb) for all planet, angle, and fictional pairs."""
+    from copy import deepcopy
+    from dataclasses import replace
+    from solarsage.services import activation_builder as ab
+    from solarsage.utils.ephemeris import get_sign
+
+    rules = ab._load_aspect_rules()
+    assert ab._get_orb(rules, "Mars", "JUPITER") == 6.0
+    assert ab._get_orb(rules, "Jupiter", "MARS") == 6.0
+    assert ab._get_orb(rules, "Neptune", "JUPITER") == 5.0
+    assert ab._get_orb(rules, "Sun", "ASC") == 8.0
+    assert ab._get_orb(rules, "Saturn", "PLUTO") == 5.0
+    assert ab._get_orb(rules, "Mars", None) == 6.0
+
+    rules_with_lilith = deepcopy(rules)
+    rules_with_lilith["orb_profile_default"]["LILITH"] = 3.0
+    assert ab._get_orb(rules_with_lilith, "Moon", "LILITH") == 3.0
+    assert ab._get_orb(rules_with_lilith, "Lilith", "MOON") == 3.0
+
+    # End-to-end Basil fixture: Neptune opposition Jupiter uses min(5.0, 7.0) == 5.0, not 7.0.
+    layer = _basil_layer()
+    nep_jup = next(a for a in layer["activations"] if a["id"] == "t2n__NEPTUNE__OPPOSITION__JUPITER")
+    assert nep_jup["debug"]["max_orb"] == 5.0
+
+    # Synthetic check: Mars (6°) -> natal Jupiter (7°) at 6.5° trine must be excluded (6.5 > 6.0).
+    base_natal = ab.prepare_natal_context(
+        birth_date="1980-10-30",
+        birth_time="19:50",
+        birth_lat=67.9394,
+        birth_lon=32.8144,
+        birth_tz="Europe/Moscow",
+        house_system="PLACIDUS",
+    )
+    target_ctx = ab.prepare_target_context(
+        target_date="2026-07-08",
+        target_time="12:00",
+        target_tz="Europe/Moscow",
+    )
+    mars_lon = target_ctx.transit_by_name["Mars"]["longitude"]
+    # Mars is direct (~+0.64°/day) on 2026-07-08; put natal Jupiter at +126.8° so orb stays > 6.4° all day.
+    jup_lon = (mars_lon + 126.8) % 360.0
+    modified_natal_pos = tuple(
+        {**p, "longitude": jup_lon, "sign": get_sign(jup_lon)} if p["name"] == "Jupiter" else dict(p)
+        for p in base_natal.natal_positions
+    )
+    modified_natal_by_name = {p["name"]: dict(p) for p in modified_natal_pos}
+    natal_ctx = replace(
+        base_natal,
+        natal_positions=modified_natal_pos,
+        natal_by_name=modified_natal_by_name,
+    )
+    mars_jup_excluded = ab.build_activation_layer(
+        birth_date="1980-10-30",
+        birth_time="19:50",
+        birth_lat=67.9394,
+        birth_lon=32.8144,
+        birth_tz="Europe/Moscow",
+        target_date="2026-07-08",
+        target_time="12:00",
+        target_tz="Europe/Moscow",
+        house_system="PLACIDUS",
+        techniques=["transit_to_natal"],
+        natal_context=natal_ctx,
+        target_context=target_ctx,
+        timing_scope="convergence_eligible",
+    )
+    assert not any(
+        a.id == "t2n__MARS__TRINE__JUPITER" for a in mars_jup_excluded.activations
+    ), "Mars (6°) trine Jupiter (7°) at >6.4° all day must be excluded under min(6,7)=6°"
+
+
+def _layer_with_custom_natal_pluto(*, natal_pluto_lon: float, target_date: str, target_time: str, target_tz: str, timing_scope: str):
+    from dataclasses import replace
+    from solarsage.services import activation_builder as ab
+    from solarsage.utils.ephemeris import get_sign
+
+    base_natal = ab.prepare_natal_context(
+        birth_date="1980-10-30",
+        birth_time="19:50",
+        birth_lat=67.9394,
+        birth_lon=32.8144,
+        birth_tz="Europe/Moscow",
+        house_system="WHOLE_SIGN",
+    )
+    modified_natal_pos = tuple(
+        {**p, "longitude": natal_pluto_lon, "sign": get_sign(natal_pluto_lon)} if p["name"] == "Pluto" else dict(p)
+        for p in base_natal.natal_positions
+    )
+    natal_ctx = replace(
+        base_natal,
+        natal_positions=modified_natal_pos,
+        natal_by_name={p["name"]: dict(p) for p in modified_natal_pos},
+    )
+    return ab.build_activation_layer(
+        birth_date="1980-10-30",
+        birth_time="19:50",
+        birth_lat=67.9394,
+        birth_lon=32.8144,
+        birth_tz="Europe/Moscow",
+        target_date=target_date,
+        target_time=target_time,
+        target_tz=target_tz,
+        house_system="WHOLE_SIGN",
+        techniques=["transit_to_natal"],
+        natal_context=natal_ctx,
+        timing_scope=timing_scope,
+    )
+
+
+def test_full_local_day_peak_detection_audit_bug4a():
+    """Bug 4A: Detect evening/morning peaks over [00:00, 24:00) local day, time them, and expose day_min_orb."""
+    from zoneinfo import ZoneInfo
+
+    # 1. Real Basil fixture (2026-07-08 12:00 MSK): every transit activation includes debug['day_min_orb'].
+    #    Moon trine natal Neptune peaks at 07:33 MSK (day_min_orb=0.0), noon_orb ~2.53 > 2.5 => timed even in convergence_eligible.
+    from solarsage.services.calculation_core import calculate_activation_layer
+
+    scoped_basil = calculate_activation_layer(
+        birth_date="1980-10-30",
+        birth_time="19:50",
+        birth_lat=67.9394,
+        birth_lon=32.8144,
+        birth_tz="Europe/Moscow",
+        target_date="2026-07-08",
+        target_time="12:00",
+        target_tz="Europe/Moscow",
+        house_system="WHOLE_SIGN",
+        techniques=["transit_to_natal", "transit_to_angle"],
+        timing_scope="convergence_eligible",
+    )
+    for act in scoped_basil.activations:
+        assert "day_min_orb" in act.debug
+        assert isinstance(act.debug["day_min_orb"], float)
+
+    moon_nep = next(a for a in scoped_basil.activations if a.id == "t2n__MOON__TRINE__NEPTUNE")
+    assert moon_nep.orb > 2.5
+    assert moon_nep.debug["day_min_orb"] == 0.0
+    assert "noon_orb" not in moon_nep.debug
+    assert "sampled_from_local_day" not in moon_nep.debug
+    assert abs((_parse_utc_z(moon_nep.exact_at) - _parse_utc_z("2026-07-08T04:33:47Z")).total_seconds()) <= 5.0
+    assert moon_nep.active_from is not None and moon_nep.active_until is not None
+
+    # 2. Evening Moon square Pluto exact at 18:43 MSK (noon orb ~3.7° > 2.5°):
+    #    noon orb preserved, convergence_eligible still runs timing_solver because day_min_orb == 0.0.
+    jd_1843 = calculate_julian_day("2026-07-08", "18:43", "Europe/Moscow")
+    moon_1843 = swe.calc_ut(jd_1843, PLANETS["Moon"], swe.FLG_SWIEPH | swe.FLG_SPEED)[0][0] % 360.0
+    pluto_for_1843 = (moon_1843 - 90.0) % 360.0
+    layer_1843 = _layer_with_custom_natal_pluto(
+        natal_pluto_lon=pluto_for_1843,
+        target_date="2026-07-08",
+        target_time="12:00",
+        target_tz="Europe/Moscow",
+        timing_scope="convergence_eligible",
+    )
+    sq_1843 = next(a for a in layer_1843.activations if a.id == "t2n__MOON__SQUARE__PLUTO")
+    assert 2.5 < sq_1843.orb <= 5.0
+    assert sq_1843.debug["day_min_orb"] == 0.0
+    assert "noon_orb" not in sq_1843.debug
+    assert sq_1843.exact_at is not None
+    assert abs(_utc_z_to_jd(sq_1843.exact_at) - jd_1843) * 86400.0 <= 5.0
+    assert sq_1843.phase == "applying" and sq_1843.applying is True
+
+    # 3. Late-evening Moon square Pluto exact at 22:45 MSK (noon orb > 5.0°):
+    #    previously completely missed at 12:00! Now recovered via local-day sampling & anchored solve.
+    jd_2245 = calculate_julian_day("2026-07-08", "22:45", "Europe/Moscow")
+    moon_2245 = swe.calc_ut(jd_2245, PLANETS["Moon"], swe.FLG_SWIEPH | swe.FLG_SPEED)[0][0] % 360.0
+    pluto_for_2245 = (moon_2245 - 90.0) % 360.0
+    layer_2245 = _layer_with_custom_natal_pluto(
+        natal_pluto_lon=pluto_for_2245,
+        target_date="2026-07-08",
+        target_time="12:00",
+        target_tz="Europe/Moscow",
+        timing_scope="convergence_eligible",
+    )
+    sq_2245 = next(a for a in layer_2245.activations if a.id == "t2n__MOON__SQUARE__PLUTO")
+    assert sq_2245.orb == 0.0
+    assert sq_2245.debug["day_min_orb"] == 0.0
+    assert sq_2245.debug["noon_orb"] > 5.0
+    assert sq_2245.debug["sampled_from_local_day"] is True
+    assert sq_2245.exact_at is not None
+    assert abs(_utc_z_to_jd(sq_2245.exact_at) - jd_2245) * 86400.0 <= 5.0
+    assert _parse_utc_z(sq_2245.exact_at).astimezone(ZoneInfo("Europe/Moscow")).date().isoformat() == "2026-07-08"
+    assert sq_2245.phase == "applying" and sq_2245.applying is True
+
+    # Also recovered even if API passes target_time="00:00" on the same day.
+    layer_midnight = _layer_with_custom_natal_pluto(
+        natal_pluto_lon=pluto_for_2245,
+        target_date="2026-07-08",
+        target_time="00:00",
+        target_tz="Europe/Moscow",
+        timing_scope="convergence_eligible",
+    )
+    sq_midnight = next(a for a in layer_midnight.activations if a.id == "t2n__MOON__SQUARE__PLUTO")
+    assert sq_midnight.debug["day_min_orb"] == 0.0
+    assert abs(_utc_z_to_jd(sq_midnight.exact_at) - jd_2245) * 86400.0 <= 5.0
+
+    # 4. Early-morning Moon square Pluto exact at 02:15 MSK (noon orb > 5.0°):
+    #    recovered with phase="separating" relative to 12:00 MSK.
+    jd_0215 = calculate_julian_day("2026-07-08", "02:15", "Europe/Moscow")
+    moon_0215 = swe.calc_ut(jd_0215, PLANETS["Moon"], swe.FLG_SWIEPH | swe.FLG_SPEED)[0][0] % 360.0
+    pluto_for_0215 = (moon_0215 - 90.0) % 360.0
+    layer_0215 = _layer_with_custom_natal_pluto(
+        natal_pluto_lon=pluto_for_0215,
+        target_date="2026-07-08",
+        target_time="12:00",
+        target_tz="Europe/Moscow",
+        timing_scope="convergence_eligible",
+    )
+    sq_0215 = next(a for a in layer_0215.activations if a.id == "t2n__MOON__SQUARE__PLUTO")
+    assert sq_0215.debug["day_min_orb"] == 0.0
+    assert sq_0215.debug["noon_orb"] > 5.0
+    assert sq_0215.debug["sampled_from_local_day"] is True
+    assert abs(_utc_z_to_jd(sq_0215.exact_at) - jd_0215) * 86400.0 <= 5.0
+    assert sq_0215.phase == "separating" and sq_0215.applying is False
+
+    # 5. Late-night orb entry (exact at 02:00 MSK the NEXT day) keeps 0.0 < day_min_orb <= max_orb.
+    jd_next_0200 = calculate_julian_day("2026-07-09", "02:00", "Europe/Moscow")
+    moon_next_0200 = swe.calc_ut(jd_next_0200, PLANETS["Moon"], swe.FLG_SWIEPH | swe.FLG_SPEED)[0][0] % 360.0
+    pluto_for_next = (moon_next_0200 - 90.0) % 360.0
+    layer_next = _layer_with_custom_natal_pluto(
+        natal_pluto_lon=pluto_for_next,
+        target_date="2026-07-08",
+        target_time="12:00",
+        target_tz="Europe/Moscow",
+        timing_scope="convergence_eligible",
+    )
+    sq_next = next(a for a in layer_next.activations if a.id == "t2n__MOON__SQUARE__PLUTO")
+    assert 0.0 < sq_next.debug["day_min_orb"] < 2.5
+    assert sq_next.orb == sq_next.debug["day_min_orb"]
+    assert sq_next.debug["noon_orb"] > 5.0
+    assert sq_next.debug["sampled_from_local_day"] is True
+    assert abs(_utc_z_to_jd(sq_next.exact_at) - jd_next_0200) * 86400.0 <= 5.0
+
+    # 6. DST transition local days (America/New_York spring-forward 23h and fall-back 25h).
+    for dst_date, exact_hm in (("2026-03-08", "22:30"), ("2026-11-01", "22:30")):
+        jd_dst = calculate_julian_day(dst_date, exact_hm, "America/New_York")
+        moon_dst = swe.calc_ut(jd_dst, PLANETS["Moon"], swe.FLG_SWIEPH | swe.FLG_SPEED)[0][0] % 360.0
+        layer_dst = _layer_with_custom_natal_pluto(
+            natal_pluto_lon=(moon_dst - 90.0) % 360.0,
+            target_date=dst_date,
+            target_time="12:00",
+            target_tz="America/New_York",
+            timing_scope="convergence_eligible",
+        )
+        sq_dst = next(a for a in layer_dst.activations if a.id == "t2n__MOON__SQUARE__PLUTO")
+        assert sq_dst.debug["day_min_orb"] == 0.0
+        assert abs(_utc_z_to_jd(sq_dst.exact_at) - jd_dst) * 86400.0 <= 5.0
+
