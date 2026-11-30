@@ -437,3 +437,46 @@ def test_node_alias_variants_preserve_canonical_event_id() -> None:
     assert a.canonical_event_id == b.canonical_event_id == c.canonical_event_id
     assert a.source_key == "NORTH_NODE"
     assert a.target_key == "SOUTH_NODE"
+
+
+@pytest.mark.parametrize(
+    "lot_key",
+    ["FORTUNE", "EROS", "VICTORY", "MARRIAGE", "SPIRIT", "NECESSITY", "NEMESIS"],
+)
+def test_hermetic_lots_are_always_excluded_at_unit_admission(lot_key: str) -> None:
+    raw = fact(
+        technique="transit_to_lot",
+        source_key="Transit_JUPITER",
+        target_key=lot_key,
+        target_type="lot",
+        target_salience=1.0,
+        strength=1.0,
+        orb=0.1,
+        technical_spheres=("work_status_achievement",),
+    )
+    assert_excluded(raw, ExclusionReason.EXCLUDED_TARGET_TYPE)
+
+
+@pytest.mark.parametrize("lot_target_type", ["lot", "LOT", " Lot "])
+def test_lot_target_type_variants_and_non_aspect_lot_facts_fail_closed(lot_target_type: str) -> None:
+    assert_excluded(
+        fact(target_type=lot_target_type, target_key="FORTUNE"),
+        ExclusionReason.EXCLUDED_TARGET_TYPE,
+    )
+    assert_excluded(
+        fact(
+            technique="solar_return",
+            technique_family="solar_return",
+            source_key="SUN",
+            target_key="VICTORY",
+            target_type=lot_target_type,
+            aspect_type=None,
+            orb=None,
+            event_class="solar_return",
+        ),
+        ExclusionReason.EXCLUDED_TARGET_TYPE,
+    )
+    assert_excluded(
+        RawPhysicalFact(target_type=lot_target_type, target_key="EROS"),
+        ExclusionReason.EXCLUDED_TARGET_TYPE,
+    )

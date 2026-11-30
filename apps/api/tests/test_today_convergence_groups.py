@@ -265,7 +265,22 @@ def test_fast_confirmation_and_lot_target_rare_anchor_remain_medium() -> None:
     slow = fact(source_key="Transit_SATURN", target_key="Natal_SATURN", aspect_type="TRINE", temporal_role="supporting")
 
     fast_result = groups_for(ledger_for(rare, fast))
-    lot_result = groups_for(ledger_for(lot, slow))
+
+    # Real admission boundary drops target_type="lot" before grouping.
+    real_lot_ledger = ledger_for(lot, slow)
+    assert real_lot_ledger.audit.excluded_by_reason == (("excluded_target_type", 1),)
+    assert groups_for(real_lot_ledger).groups == ()
+
+    # Defensive C1 guard: even if a synthetic CanonicalUnit carries target_type="lot",
+    # canon.hero_target_types keeps the group non-hero medium.
+    lot_as_planet = replace(lot, target_type="natal_planet")
+    lot_unit = replace(unit_for(lot_as_planet), target_type="lot")
+    slow_unit = unit_for(slow)
+    synthetic_lot_ledger = replace(
+        ledger_for(lot_as_planet, slow),
+        units=tuple(sorted((lot_unit, slow_unit), key=lambda unit: unit.canonical_event_id)),
+    )
+    lot_result = groups_for(synthetic_lot_ledger)
 
     assert fast_result.groups[0].hero_eligible is False
     assert fast_result.groups[0].evidence_level == "medium"

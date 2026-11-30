@@ -73,6 +73,7 @@ class ExclusionReason(str, Enum):
     INVALID_EVENT_WINDOW = "invalid_event_window"
     EMPTY_DRIVER = "empty_driver"
     UNKNOWN_TARGET_TYPE = "unknown_target_type"
+    EXCLUDED_TARGET_TYPE = "excluded_target_type"
     INVALID_HOUSE = "invalid_house"
     INVALID_DATA_QUALITY = "invalid_data_quality"
     INVALID_BIRTH_TIME_ROBUSTNESS = "invalid_birth_time_robustness"
@@ -329,14 +330,16 @@ def _accepted_result(
     raw: RawPhysicalFact,
     canon: TodayConvergenceCanon,
 ) -> CanonicalUnitBuildResult:
+    target_type = _target_type(raw.target_type)
+    if target_type == "lot":
+        return _exclude(ExclusionReason.EXCLUDED_TARGET_TYPE)
     technique = _technique(raw.technique)
     family = _family(raw.technique_family)
     source = _source(raw.source_key)
     target = _key(raw.target_key)
-    target_type = _target_type(raw.target_type)
     if technique is None or family is None or target is None:
         return _exclude(ExclusionReason.UNMAPPED_FACTOR)
-    if target_type not in {"natal_planet", "house", "lot", "angle", "sphere"}:
+    if target_type not in {"natal_planet", "house", "angle", "sphere"}:
         return _exclude(ExclusionReason.UNKNOWN_TARGET_TYPE)
     if target_type == "house" and (not isinstance(raw.house, int) or isinstance(raw.house, bool) or not 1 <= raw.house <= 12):
         return _exclude(ExclusionReason.INVALID_HOUSE)

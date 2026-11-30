@@ -491,6 +491,133 @@ def test_background_and_fast_factor_do_not_create_groups_or_day_tone() -> None:
     assert fast.tone.day_tone == "steady"
 
 
+def test_hermetic_lots_never_enter_units_convergences_main_event_or_impulses() -> None:
+    lot_facts = [
+        fact(
+            technique="transit_to_lot",
+            source_key="Transit_JUPITER",
+            target_key="FORTUNE",
+            target_type="lot",
+            aspect_type="CONJUNCTION",
+            strength=1.0,
+            target_salience=1.0,
+            technical_spheres=("work_status_achievement",),
+            temporal_role="anchor_today",
+        ),
+        fact(
+            technique="transit_to_lot",
+            source_key="Transit_SATURN",
+            target_key="FORTUNE",
+            target_type="lot",
+            aspect_type="TRINE",
+            strength=0.95,
+            target_salience=1.0,
+            technical_spheres=("work_status_achievement",),
+            temporal_role="supporting",
+        ),
+        fact(
+            technique="transit_to_lot",
+            source_key="Transit_MOON",
+            target_key="EROS",
+            target_type="lot",
+            aspect_type="SEXTILE",
+            strength=0.99,
+            technical_spheres=("relationships_partnership",),
+            temporal_role="anchor_today",
+        ),
+        fact(
+            technique="transit_to_lot",
+            source_key="Transit_VENUS",
+            target_key="VICTORY",
+            target_type="lot",
+            aspect_type="TRINE",
+            strength=0.98,
+            technical_spheres=("work_status_achievement",),
+            temporal_role="anchor_today",
+        ),
+        fact(
+            technique="transit_to_lot",
+            source_key="Transit_MERCURY",
+            target_key="MARRIAGE",
+            target_type="lot",
+            aspect_type="SEXTILE",
+            strength=0.97,
+            technical_spheres=("relationships_partnership",),
+            temporal_role="anchor_today",
+        ),
+        fact(
+            technique="transit_to_lot",
+            source_key="Transit_MARS",
+            target_key="SPIRIT",
+            target_type="lot",
+            aspect_type="SQUARE",
+            strength=0.96,
+            technical_spheres=("direction_growth_meaning",),
+            temporal_role="anchor_today",
+        ),
+        fact(
+            technique="transit_to_lot",
+            source_key="Transit_SUN",
+            target_key="NECESSITY",
+            target_type="lot",
+            aspect_type="OPPOSITION",
+            strength=0.95,
+            technical_spheres=("structure_boundaries_control",),
+            temporal_role="anchor_today",
+        ),
+    ]
+
+    lots_only = run_canonical_today_pipeline(lot_facts, TARGET_DATE, "UTC", canon=CANON)
+    assert isinstance(lots_only, CanonicalPipelineBuilt)
+    assert lots_only.state == "quiet_day"
+    assert lots_only.ledger.units == ()
+    assert lots_only.ledger.audit.excluded_by_reason == (("excluded_target_type", len(lot_facts)),)
+    assert lots_only.grouping.groups == ()
+    assert lots_only.selection.convergences == ()
+    assert lots_only.selection.main_event is None
+    assert lots_only.selection.impulses == ()
+    assert lots_only.selection.selected_unit_ids == ()
+    assert lots_only.tone.day_tone == "steady"
+
+    real_jupiter = fact(source_key="Transit_JUPITER", target_key="Natal_SATURN", strength=0.7)
+    real_saturn = fact(
+        source_key="Transit_SATURN",
+        target_key="Natal_SATURN",
+        aspect_type="TRINE",
+        strength=0.65,
+        temporal_role="supporting",
+    )
+    real_angle = fact(
+        technique="transit_to_angle",
+        source_key="Transit_MOON",
+        target_key="ASC",
+        target_type="angle",
+        strength=0.6,
+        technical_spheres=("body_energy_health",),
+    )
+
+    with_real_factors = run_canonical_today_pipeline(
+        [*lot_facts, real_jupiter, real_saturn, real_angle],
+        TARGET_DATE,
+        "UTC",
+        canon=CANON,
+    )
+    assert isinstance(with_real_factors, CanonicalPipelineBuilt)
+    assert with_real_factors.ledger.audit.excluded_by_reason == (("excluded_target_type", len(lot_facts)),)
+    assert all(unit.target_type != "lot" for unit in with_real_factors.ledger.units)
+    assert with_real_factors.state == "convergence_today"
+    assert {
+        event_id
+        for convergence in with_real_factors.selection.convergences
+        for event_id in convergence.evidence_event_ids
+    } == {
+        unit_for(real_jupiter).canonical_event_id,
+        unit_for(real_saturn).canonical_event_id,
+    }
+    assert with_real_factors.selection.main_event is None
+    assert with_real_factors.selection.impulses == ()
+
+
 # END_BLOCK: MUTATIONS
 
 

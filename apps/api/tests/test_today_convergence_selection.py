@@ -464,6 +464,77 @@ def test_all_unmapped_quiet_candidates_produce_empty_quiet_day() -> None:
     assert result.audit.unmapped_sphere_exclusion_count == 2
 
 
+def test_real_planets_and_angles_rank_deterministically_while_lots_are_excluded() -> None:
+    lot_fortune = fact(
+        technique="transit_to_lot",
+        source_key="Transit_JUPITER",
+        target_key="FORTUNE",
+        target_type="lot",
+        strength=0.99,
+        target_salience=1.0,
+        technical_spheres=("money_security_resources",),
+    )
+    lot_victory = fact(
+        technique="transit_to_lot",
+        source_key="Transit_MOON",
+        target_key="VICTORY",
+        target_type="lot",
+        strength=0.98,
+        target_salience=1.0,
+        technical_spheres=("work_status_achievement",),
+    )
+    rare_planet = fact(
+        source_key="Transit_JUPITER",
+        target_key="Natal_SATURN",
+        target_type="natal_planet",
+        strength=0.75,
+        technical_spheres=("work_status_achievement",),
+    )
+    angle_impulse = fact(
+        technique="transit_to_angle",
+        source_key="Transit_MOON",
+        target_key="ASC",
+        target_type="angle",
+        strength=0.85,
+        exact_at=datetime(2026, 7, 31, 9, 0, tzinfo=timezone.utc),
+        technical_spheres=("body_energy_health",),
+    )
+    planet_impulse = fact(
+        source_key="Transit_MERCURY",
+        target_key="Natal_MERCURY",
+        target_type="natal_planet",
+        strength=0.70,
+        exact_at=datetime(2026, 7, 31, 14, 0, tzinfo=timezone.utc),
+        technical_spheres=("thinking_speech_learning",),
+    )
+
+    ledger, grouping, tone = pipeline(lot_fortune, lot_victory, rare_planet, angle_impulse, planet_impulse)
+    outputs = [
+        select_canonical_presentation(
+            replace(ledger, units=order),
+            grouping,
+            tone,
+            TARGET_DATE,
+            "UTC",
+            CANON,
+        )
+        for order in permutations(ledger.units)
+    ]
+
+    assert all(output == outputs[0] for output in outputs)
+    result = outputs[0]
+    assert ledger.audit.excluded_by_reason == (("excluded_target_type", 2),)
+    assert all(unit.target_type != "lot" for unit in ledger.units)
+    assert result.state == "quiet_day"
+    assert result.convergences == ()
+    assert result.main_event is not None
+    assert result.main_event.unit.canonical_event_id == unit_for(rare_planet).canonical_event_id
+    assert tuple(event.unit.canonical_event_id for event in result.impulses) == (
+        unit_for(angle_impulse).canonical_event_id,
+        unit_for(planet_impulse).canonical_event_id,
+    )
+
+
 # END_BLOCK: QUIET
 
 
