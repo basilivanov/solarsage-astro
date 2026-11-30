@@ -36,6 +36,7 @@ import { PROMO_PENDING_SESSION_KEY } from "@/lib/telegram/start-param"
 import {
   useTelegramAuth,
   AUTH_TIMEOUT_MS,
+  REFERRAL_CLAIM_WAIT_MS,
   __resetTelegramAuthForTests,
 } from "@/hooks/use-telegram-auth"
 
@@ -325,7 +326,30 @@ describe("useTelegramAuth error and routing behavior", () => {
     await waitFor(() => expect((window as any).__astro_referral_claimed).toBe(true))
   })
 
-  it("commits isAuthenticated=true immediately without blocking on referral claim", async () => {
+  it("commits isAuthenticated=true immediately with 0ms wait on normal open without referral", async () => {
+    vi.useFakeTimers()
+    ;(process.env as any).NODE_ENV = "production"
+    setupTelegram({
+      initDataUnsafe: { user: { id: 1 } },
+    })
+    mockTelegramAuthResponse(true)
+
+    const { result } = renderHook(() => useTelegramAuth())
+
+    await flushMicrotasks()
+    await flushMicrotasks()
+
+    expect(result.current.isAuthenticated).toBe(true)
+    expect(result.current.isLoading).toBe(false)
+    expect(result.current.error).toBeNull()
+    const referralCalls = (global.fetch as any).mock.calls.filter(
+      ([url]: [string]) => url === "/api/referral/claim"
+    )
+    expect(referralCalls).toHaveLength(0)
+  })
+
+  it("waits for referral claim before committing isAuthenticated=true so referred users never hit paywall", async () => {
+    vi.useFakeTimers()
     ;(process.env as any).NODE_ENV = "production"
     setupTelegram({
       initDataUnsafe: { start_param: "123456", user: { id: 1 } },
@@ -336,15 +360,9 @@ describe("useTelegramAuth error and routing behavior", () => {
 
     const { result } = renderHook(() => useTelegramAuth())
 
-    await waitFor(
-      () => {
-        expect(result.current.isAuthenticated).toBe(true)
-      },
-      { timeout: LONG_TIMEOUT }
-    )
+    await flushMicrotasks()
+    await flushMicrotasks()
 
-    expect(result.current.isLoading).toBe(false)
-    expect(result.current.error).toBeNull()
     expect(global.fetch).toHaveBeenCalledWith(
       "/api/referral/claim",
       expect.objectContaining({
@@ -352,9 +370,51 @@ describe("useTelegramAuth error and routing behavior", () => {
         body: JSON.stringify({ referrer_code: "123456" }),
       })
     )
+    // Auth must stay loading until the referral grant settles (bounded by REFERRAL_CLAIM_WAIT_MS).
+    expect(result.current.isAuthenticated).toBe(false)
+    expect(result.current.isLoading).toBe(true)
 
-    pendingReferral.resolve({ ok: true, status: 200, json: async () => ({}) })
-    await waitFor(() => expect((window as any).__astro_referral_claimed).toBe(true))
+    await act(async () => {
+      pendingReferral.resolve({ ok: true, status: 200, json: async () => ({}) })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(result.current.isAuthenticated).toBe(true)
+    expect(result.current.isLoading).toBe(false)
+    expect(result.current.error).toBeNull()
+    expect((window as any).__astro_referral_claimed).toBe(true)
+  })
+
+  it("bounds referral claim wait to REFERRAL_CLAIM_WAIT_MS when /api/referral/claim stalls", async () => {
+    vi.useFakeTimers()
+    ;(process.env as any).NODE_ENV = "production"
+    window.localStorage.setItem("__astro_referral_code", "246810")
+    setupTelegram({
+      initDataUnsafe: { user: { id: 1 } },
+    })
+    mockTelegramAuthResponse(true)
+    ;(global.fetch as any).mockReturnValueOnce(new Promise(() => {}))
+
+    const { result } = renderHook(() => useTelegramAuth())
+
+    await flushMicrotasks()
+    await flushMicrotasks()
+
+    expect(result.current.isAuthenticated).toBe(false)
+    expect(result.current.isLoading).toBe(true)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REFERRAL_CLAIM_WAIT_MS - 1)
+    })
+    expect(result.current.isAuthenticated).toBe(false)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    expect(result.current.isAuthenticated).toBe(true)
+    expect(result.current.isLoading).toBe(false)
+    expect(result.current.error).toBeNull()
   })
 
   it("keeps isAuthenticated=true when background referral claim rejects", async () => {

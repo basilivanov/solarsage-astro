@@ -235,7 +235,7 @@ describe("Today Convergence screen fixture matrix", () => {
     expect(screen.getByTestId("today-narrative").getAttribute("data-state")).toBe("pending");
     expect(screen.getByTestId("today-narrative").getAttribute("role")).toBeNull();
     expect(screen.getByRole("status").getAttribute("aria-label")).toBe("Готовим персональный разбор");
-    expect(screen.queryByTestId("today-loading-skeleton")).toBeNull();
+    expect(screen.queryByTestId("cosmic-loader")).toBeNull();
   });
 
   it("shows content-unavailable retry only inside the narrative zone", () => {
@@ -281,7 +281,7 @@ describe("Today Convergence transport, access, and accessibility contract", () =
     const loader = screen.getByTestId("cosmic-loader");
     expect(loader.getAttribute("role")).toBe("status");
     expect(loader.getAttribute("aria-label")).toBe("Загружаем разбор дня");
-    expect(screen.queryByTestId("today-loading-skeleton")).toBeNull();
+    expect(screen.queryByTestId("today-content-stack")).toBeNull();
   });
 
   it("renders CosmicLoader during loading even when a pending payload is passed", () => {
@@ -289,7 +289,7 @@ describe("Today Convergence transport, access, and accessibility contract", () =
     const loader = screen.getByTestId("cosmic-loader");
     expect(loader.getAttribute("role")).toBe("status");
     expect(loader.getAttribute("aria-label")).toBe("Загружаем разбор дня");
-    expect(screen.queryByTestId("today-loading-skeleton")).toBeNull();
+    expect(screen.queryByTestId("today-narrative")).toBeNull();
   });
 
   it("renders retry and hard reload controls on error", () => {
@@ -299,6 +299,7 @@ describe("Today Convergence transport, access, and accessibility contract", () =
     expect(root.getAttribute("role")).toBe("alert");
     expect(root.getAttribute("data-screen-state")).toBe("error");
     expect(root.hasAttribute("data-access-state")).toBe(false);
+    expect(screen.queryByTestId("cosmic-loader")).toBeNull();
     expect(screen.getAllByRole("button")).toHaveLength(2);
     expect(screen.getByTestId("today-error-retry").getAttribute("aria-label")).toBe("Повторить");
     expect(screen.getByTestId("today-error-reload").getAttribute("aria-label")).toBe("Обновить полностью");

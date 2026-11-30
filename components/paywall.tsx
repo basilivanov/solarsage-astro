@@ -15,7 +15,7 @@
 //   - components/paywall.tsx
 // inputs: title/description/compact/className, optional onUnlocked.
 // outputs: TSX render; purchase flow side effects via the shared hook.
-// dependencies: useShareInvite, useSubscriptionPurchase.
+// dependencies: useShareInvite, useSubscriptionPurchase, M-HOOK-TODAY-CONVERGENCE (clearTodaySwrCache).
 // side_effects: credentialed billing API calls, provider checkout open.
 // emitted_logs: paywall.shown
 // invariants:
@@ -39,6 +39,7 @@
 import { Lock, Crown, UserPlus } from "lucide-react"
 import { useCallback, useEffect, useRef } from "react"
 import { cn } from "@/lib/utils"
+import { clearTodaySwrCache } from "@/lib/grace/hooks/useTodayConvergence"
 import { useShareInvite } from "@/lib/hooks/use-share-invite"
 import { logEvent } from "@/lib/log"
 import {
@@ -64,18 +65,7 @@ export function Paywall({
 }: Props) {
   const share = useShareInvite()
   const handleUnlocked = useCallback(() => {
-    if (typeof window !== "undefined") {
-      try {
-        for (let i = window.sessionStorage.length - 1; i >= 0; i -= 1) {
-          const key = window.sessionStorage.key(i)
-          if (key && key.startsWith("solarsage:today_swr:v1:")) {
-            window.sessionStorage.removeItem(key)
-          }
-        }
-      } catch {
-        // Storage unavailable or restricted — fail open.
-      }
-    }
+    clearTodaySwrCache()
     if (onUnlocked) {
       onUnlocked()
     } else {

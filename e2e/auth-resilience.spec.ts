@@ -315,6 +315,8 @@ test.describe('Auth resilience', () => {
       if (callNumber === 1) {
         return { status: 500, body: { detail: 'auth temporarily unavailable' } };
       }
+      // Deterministic retry delay so the loading surface is reliably observable before 200 settles.
+      await new Promise((resolve) => setTimeout(resolve, 250));
       return { status: 200, body: AUTH_OK };
     });
 

@@ -633,7 +633,7 @@ describe("useTodayConvergence SWR cache and paywall prefetch", () => {
 
   it("validates 'today' cache against current local date and rejects after midnight rollover", async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date(2026, 7, 1, 23, 55, 0));
+    vi.setSystemTime(new Date("2026-08-01T20:55:00Z"));
 
     mocks.fetchTodayConvergence.mockResolvedValueOnce(heroSupportive);
     const first = renderHook(() => useTodayConvergence("today"));
@@ -641,12 +641,110 @@ describe("useTodayConvergence SWR cache and paywall prefetch", () => {
     expect(first.result.current.screenState).toBe("ready");
     first.unmount();
 
-    vi.setSystemTime(new Date(2026, 7, 2, 0, 5, 0));
+    vi.setSystemTime(new Date("2026-08-01T21:05:00Z"));
     mocks.fetchTodayConvergence.mockReturnValueOnce(new Promise(() => undefined));
     const rolledOver = renderHook(() => useTodayConvergence("today"));
     await flushPromises();
     expect(rolledOver.result.current.screenState).toBe("loading");
     expect(rolledOver.result.current.payload).toBeUndefined();
+  });
+
+  it("matches 'today' SWR cache using payload.timezone and falls back to local date on invalid timezone", async () => {
+    vi.useFakeTimers();
+    // 2026-08-02T01:30:00Z is 2026-08-01 21:30 in America/New_York, 2026-08-02 04:30 in Europe/Moscow.
+    vi.setSystemTime(new Date("2026-08-02T01:30:00Z"));
+
+    const nyPayload = { ...heroSupportive, targetDate: "2026-08-01", timezone: "America/New_York" };
+    mocks.fetchTodayConvergence.mockResolvedValueOnce(nyPayload);
+    const nyFirst = renderHook(() => useTodayConvergence("today"));
+    await flushPromises();
+    expect(nyFirst.result.current.screenState).toBe("ready");
+    nyFirst.unmount();
+
+    mocks.fetchTodayConvergence.mockReturnValueOnce(new Promise(() => undefined));
+    const nySecond = renderHook(() => useTodayConvergence("today"));
+    expect(nySecond.result.current.screenState).toBe("ready");
+    expect(nySecond.result.current.payload).toEqual(nyPayload);
+    nySecond.unmount();
+
+    resetTodaySwrCacheForTests();
+    const invalidTzDate = new Date(2026, 7, 1, 12, 0, 0);
+    vi.setSystemTime(invalidTzDate);
+    const invalidTzPayload = { ...heroSupportive, targetDate: "2026-08-01", timezone: "Invalid/Zone" };
+    mocks.fetchTodayConvergence.mockResolvedValueOnce(invalidTzPayload);
+    const fallbackFirst = renderHook(() => useTodayConvergence("today"));
+    await flushPromises();
+    fallbackFirst.unmount();
+
+    mocks.fetchTodayConvergence.mockReturnValueOnce(new Promise(() => undefined));
+    const fallbackSecond = renderHook(() => useTodayConvergence("today"));
+    expect(fallbackSecond.result.current.screenState).toBe("ready");
+    expect(fallbackSecond.result.current.payload).toEqual(invalidTzPayload);
+  });
+
+  it("never writes contentState=pending payloads to sessionStorage and refuses ready->pending regression for the same snapshotId", async () => {
+    vi.useFakeTimers();
+    mocks.fetchTodayConvergence
+      .mockResolvedValueOnce(contentPending)
+      .mockResolvedValueOnce({ ...contentPending, contentState: "ready" });
+    const first = renderHook(() => useTodayConvergence("2026-08-01"));
+
+    await flushPromises();
+    expect(first.result.current.screenState).toBe("ready");
+    expect(first.result.current.payload?.contentState).toBe("pending");
+    expect(window.sessionStorage.getItem(`${TODAY_SWR_CACHE_PREFIX}2026-08-01`)).toBeNull();
+
+    // Even if a pending entry is manually seeded in sessionStorage, hydration ignores it.
+    window.sessionStorage.setItem(
+      `${TODAY_SWR_CACHE_PREFIX}2026-08-01`,
+      JSON.stringify({
+        v: 1,
+        dateParam: "2026-08-01",
+        targetDate: contentPending.targetDate,
+        schemaVersion: 2,
+        ownerScope: "anon",
+        cachedAt: Date.now(),
+        payload: contentPending,
+      }),
+    );
+
+    // Let poll complete with ready for the same snapshotId -> now cached.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PENDING_POLL_INTERVAL_MS);
+    });
+    await flushPromises();
+    expect(first.result.current.payload?.contentState).toBe("ready");
+    expect(window.sessionStorage.getItem(`${TODAY_SWR_CACHE_PREFIX}2026-08-01`)).toBeTruthy();
+    first.unmount();
+
+    // Hydrate ready snapshot from cache while INITIAL_LOAD is in flight and later returns stale pending for same snapshotId.
+    let resolveLatePending!: (value: typeof contentPending) => void;
+    mocks.fetchTodayConvergence.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveLatePending = resolve;
+      }),
+    );
+    const second = renderHook(() => useTodayConvergence("2026-08-01"));
+    expect(second.result.current.screenState).toBe("ready");
+    expect(second.result.current.payload?.contentState).toBe("ready");
+
+    // While INITIAL_LOAD is in flight, no parallel PENDING_POLLING request fires.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PENDING_POLL_INTERVAL_MS * 2);
+    });
+    expect(mocks.fetchTodayConvergence).toHaveBeenCalledTimes(3);
+
+    await act(async () => {
+      resolveLatePending(contentPending);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Ready state and SWR cache must NOT regress back to pending for the same snapshotId.
+    expect(second.result.current.screenState).toBe("ready");
+    expect(second.result.current.payload?.contentState).toBe("ready");
+    expect(second.result.current.payload?.snapshotId).toBe(contentPending.snapshotId);
+    expect(window.sessionStorage.getItem(`${TODAY_SWR_CACHE_PREFIX}2026-08-01`)).toBeTruthy();
   });
 
   it("discards expired SWR cache entries past the 30-minute TTL", async () => {

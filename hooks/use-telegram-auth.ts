@@ -38,6 +38,7 @@
 //     in its POST body and its TIMEOUT/success/fail logs
 //   - promo tokens never hit referral claim endpoint or localStorage
 //   - only numeric referral codes are persisted to localStorage or claimed
+//   - pending referral claims are awaited (bounded to REFERRAL_CLAIM_WAIT_MS) before committing isAuthenticated=true
 //   - no raw initData, start_param, promo tokens or referral codes in log events
 //   - promo intent stored before setting isAuthenticated=true
 //   - dev auth is used only when NODE_ENV=development
@@ -48,6 +49,7 @@
 // public_entrypoints:
 //   - useTelegramAuth
 //   - AUTH_TIMEOUT_MS
+//   - REFERRAL_CLAIM_WAIT_MS
 //   - __resetTelegramAuthForTests
 // semantic_blocks:
 //   - AUTH_STORE: module-level state + listener set behind useSyncExternalStore
@@ -80,6 +82,9 @@ import {
 
 /** Deadline for the whole auth attempt chain (SDK wait + backend round-trip). */
 export const AUTH_TIMEOUT_MS = 12000;
+
+/** Max wait for a pending referral claim before letting the Day screen render. */
+export const REFERRAL_CLAIM_WAIT_MS = 2000;
 
 const AUTH_TIMEOUT_ERROR = 'Authentication timeout';
 
@@ -317,6 +322,47 @@ function storePromoIntentIfNeeded(intent: StartParamIntent): void {
   }
 }
 
+function resolvePendingReferralCode(
+  webApp: TelegramWebAppLike | null,
+  intent: StartParamIntent,
+  rawStartParam: string | undefined,
+): { code: string | null; isSelfReferral: boolean } {
+  if (typeof window === 'undefined') return { code: null, isSelfReferral: false };
+  const persistKey = '__astro_referral_code';
+  const alreadyClaimed = (window as any).__astro_referral_claimed;
+  if (alreadyClaimed) return { code: null, isSelfReferral: false };
+
+  let effectiveCode: string | null = null;
+  if (intent.kind === 'referral') {
+    effectiveCode = intent.code;
+  } else if (!rawStartParam) {
+    // Persisted fallback is ONLY allowed when raw start_param is absent
+    try {
+      const storedCode = localStorage.getItem(persistKey);
+      if (storedCode && /^\d+$/.test(storedCode)) {
+        effectiveCode = storedCode;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  if (!effectiveCode) return { code: null, isSelfReferral: false };
+  const ownId = webApp?.initDataUnsafe?.user?.id;
+  if (ownId !== undefined && String(effectiveCode) === String(ownId)) {
+    return { code: null, isSelfReferral: true };
+  }
+  return { code: effectiveCode, isSelfReferral: false };
+}
+
+function hasPendingReferralClaim(
+  webApp: TelegramWebAppLike | null,
+  intent: StartParamIntent,
+  rawStartParam: string | undefined,
+): boolean {
+  return resolvePendingReferralCode(webApp, intent, rawStartParam).code !== null;
+}
+
 async function claimReferralIfNeeded(
   webApp: TelegramWebAppLike | null,
   intent: StartParamIntent,
@@ -327,25 +373,13 @@ async function claimReferralIfNeeded(
   const claimKey = '__astro_referral_claimed';
 
   try {
-    const ownId = webApp?.initDataUnsafe?.user?.id;
-    const alreadyClaimed = (window as any)[claimKey];
+    const { code: effectiveCode, isSelfReferral } = resolvePendingReferralCode(
+      webApp,
+      intent,
+      rawStartParam,
+    );
 
-    let effectiveCode: string | null = null;
-    if (intent.kind === 'referral') {
-      effectiveCode = intent.code;
-    } else if (!rawStartParam && !alreadyClaimed) {
-      // Persisted fallback is ONLY allowed when raw start_param is absent
-      try {
-        const storedCode = localStorage.getItem(persistKey);
-        if (storedCode && /^\d+$/.test(storedCode)) {
-          effectiveCode = storedCode;
-        }
-      } catch {
-        // ignore
-      }
-    }
-
-    if (effectiveCode && String(effectiveCode) !== String(ownId) && !alreadyClaimed) {
+    if (effectiveCode) {
       logger.info('[TGAuth] Auto-claiming referral');
       const claimRes = await fetch('/api/referral/claim', {
         method: 'POST',
@@ -365,7 +399,7 @@ async function claimReferralIfNeeded(
       } else {
         logger.info('[TGAuth] Referral claimed successfully');
       }
-    } else if (effectiveCode && String(effectiveCode) === String(ownId)) {
+    } else if (isSelfReferral) {
       logger.info('[TGAuth] Skipping self-referral');
     }
   } catch {
@@ -399,7 +433,7 @@ function completeAuthRun(
 // purpose: Perform the Telegram backend auth for a non-empty initData and commit exactly one terminal state.
 // inputs: initData — resolved Telegram initData string
 // returns: Promise<void>
-// side_effects: POST /api/auth/telegram with a fresh auth_attempt_id, auth.ok beacon, non-blocking background POST /api/referral/claim, localStorage writes, URL cleanup
+// side_effects: POST /api/auth/telegram with a fresh auth_attempt_id, auth.ok beacon, bounded POST /api/referral/claim when a referral claim is pending, localStorage writes, URL cleanup
 // emitted_logs: auth.ok on success; frontend.flow_failed (promo intent storage failure)
 // error_behavior: network/backend failures commit isLoading=false with an error message
 // END_FUNCTION_CONTRACT: F-M-HOOK-TELEGRAM-AUTH.authenticate
@@ -513,10 +547,23 @@ async function authenticate(initData: string): Promise<void> {
     }
   }
 
-  finish({ isLoading: false, isAuthenticated: true, error: null });
+  if (hasPendingReferralClaim(webApp, intent, rawStartParam)) {
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    try {
+      await Promise.race([
+        claimReferralIfNeeded(webApp, intent, rawStartParam, myRun).catch(() => {}),
+        new Promise<void>((resolve) => {
+          timeoutId = setTimeout(resolve, REFERRAL_CLAIM_WAIT_MS);
+        }),
+      ]);
+    } finally {
+      if (timeoutId !== null) clearTimeout(timeoutId);
+    }
+  }
 
-  // Auto-claim referral in the background (only numeric referral code, and NEVER if promo or invalid raw start_param present)
-  void claimReferralIfNeeded(webApp, intent, rawStartParam, myRun).catch(() => {});
+  if (!isCurrent()) return;
+
+  finish({ isLoading: false, isAuthenticated: true, error: null });
 }
 
 // START_FUNCTION_CONTRACT: F-M-HOOK-TELEGRAM-AUTH.settleWithoutInitData

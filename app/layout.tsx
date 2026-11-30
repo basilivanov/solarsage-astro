@@ -32,7 +32,7 @@
 //   - Analytics renders only when shouldRenderVercelAnalyticsFromEnv() returns true.
 //   - No direct business API fetch owned by RootLayout.
 //   - ReleaseVersionCheck is mounted inside TelegramProvider and never blocks content.
-//   - Pre-injected window.Telegram.WebApp (e.g. E2E stubs) is preserved when /telegram-web-app.js runs.
+//   - Pre-injected window.Telegram.WebApp is preserved only when window.__E2E_TG_STUB is set or when pre-existing WebApp.initData is non-empty while incoming WebApp.initData is empty.
 // failure_policy: fail closed — analytics never renders outside actual Vercel.
 // END_MODULE_CONTRACT: M-APP-LAYOUT
 import type { Metadata, Viewport } from "next"
@@ -98,7 +98,7 @@ export default function RootLayout({
           id="telegram-web-app-sdk-guard"
           dangerouslySetInnerHTML={{
             __html:
-              "if(window.Telegram&&window.Telegram.WebApp){var _w=window.Telegram.WebApp;Object.defineProperty(window.Telegram,'WebApp',{get:function(){return _w;},set:function(){},configurable:true});}var _tgMark=function(e){if(e&&e.target&&e.target.id==='telegram-web-app-sdk')window.__tgSdkSettled=true;};document.addEventListener('load',_tgMark,true);document.addEventListener('error',_tgMark,true);",
+              "if(window.Telegram&&window.Telegram.WebApp){var _w=window.Telegram.WebApp;Object.defineProperty(window.Telegram,'WebApp',{get:function(){return _w;},set:function(v){if(window.__E2E_TG_STUB||(_w&&_w.initData&&!(v&&v.initData)))return;_w=v;},configurable:true});}var _tgMark=function(e){if(e&&e.target&&e.target.id==='telegram-web-app-sdk')window.__tgSdkSettled=true;};document.addEventListener('load',_tgMark,true);document.addEventListener('error',_tgMark,true);",
           }}
         />
         <script id="telegram-web-app-sdk" src="/telegram-web-app.js" defer />

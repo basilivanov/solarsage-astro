@@ -91,7 +91,7 @@ describe("TodayScreen generated payload states", () => {
     expect(screen.getByTestId("convergence-unified-list")).toBeTruthy();
     expect(screen.getByTestId("today-narrative").getAttribute("data-state")).toBe("pending");
     expect(screen.getByRole("status")).toBeTruthy();
-    expect(screen.queryByTestId("today-loading-skeleton")).toBeNull();
+    expect(screen.queryByTestId("cosmic-loader")).toBeNull();
   });
 
   it("renders a truthful content-unavailable retry in the narrative zone", () => {
@@ -147,7 +147,7 @@ describe("TodayScreen transport states", () => {
     const loader = screen.getByTestId("cosmic-loader");
     expect(loader.getAttribute("role")).toBe("status");
     expect(loader.getAttribute("aria-label")).toBe("Загружаем разбор дня");
-    expect(screen.queryByTestId("today-loading-skeleton")).toBeNull();
+    expect(screen.queryByTestId("today-content-stack")).toBeNull();
   });
 
   it("renders retry and hard reload controls for transport errors", () => {
@@ -156,6 +156,7 @@ describe("TodayScreen transport states", () => {
     const root = screen.getByTestId("today-screen");
     expect(root.getAttribute("data-screen-state")).toBe("error");
     expect(root.getAttribute("role")).toBe("alert");
+    expect(screen.queryByTestId("cosmic-loader")).toBeNull();
     expect(screen.getAllByRole("button")).toHaveLength(2);
     expect(screen.getByTestId("today-error-retry")).toBeTruthy();
     expect(screen.getByTestId("today-error-reload")).toBeTruthy();

@@ -15,7 +15,8 @@
 // invariants:
 //   - pending polling is bounded; impression is once per snapshot and never for preview/locked/unavailable.
 //   - the day API and SWR cache hydration never run while shared auth is loading or ended with an error.
-//   - SWR cache only serves matching dateParam/local-today entries within 30 min TTL, never caches unavailable payloads, and clears on retry/hardReload/401/logout.
+//   - SWR cache only serves matching dateParam/timezone-today entries within 30 min TTL, never caches unavailable or pending payloads, and clears on retry/hardReload/401/logout.
+//   - payload state never regresses from contentState=ready back to contentState=pending for the same targetDate and snapshotId, and pending polling waits for initial load to settle.
 //   - a 401 triggers at most one shared re-auth per mount; a 401 after that becomes screenState=error.
 //   - initial and retry follow-up day GETs have a 15 s deadline, one silent retry, then error.
 // failure_policy: request failures become error state on cold loads; storage failures are silently ignored; retry/poll aborts are ignored after cancellation or unmount.
@@ -28,6 +29,7 @@
 //   - TODAY_SWR_TTL_MS
 //   - TodayConvergenceScreenState
 //   - UseTodayConvergenceResult
+//   - clearTodaySwrCache
 //   - resetTodaySwrCacheForTests
 //   - useTodayConvergence
 // semantic_blocks:
@@ -115,11 +117,32 @@ function isCacheablePayload(payload: TodayConvergencePayload): boolean {
   return (
     payload.schemaVersion === 2 &&
     payload.state !== "unavailable" &&
+    payload.contentState !== "pending" &&
     payload.calculationVersion !== "transport" &&
     typeof payload.targetDate === "string" &&
     payload.targetDate.length > 0 &&
     Boolean(payload.access && typeof payload.access.state === "string")
   );
+}
+
+function getExpectedDateForCache(
+  dateParam: string,
+  payload: TodayConvergencePayload,
+  now: number,
+): string {
+  if (dateParam !== "today") return dateParam;
+  const tz = typeof payload.timezone === "string" ? payload.timezone.trim() : "";
+  if (tz) {
+    try {
+      const formatted = new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(new Date(now));
+      if (/^\d{4}-\d{2}-\d{2}$/.test(formatted)) {
+        return formatted;
+      }
+    } catch {
+      // Invalid or unsupported IANA timezone — fall back to local device date.
+    }
+  }
+  return toDateParam(new Date(now));
 }
 
 function removeTodaySwrCache(dateParam: string): void {
@@ -131,7 +154,7 @@ function removeTodaySwrCache(dateParam: string): void {
   }
 }
 
-function clearTodaySwrCache(): void {
+export function clearTodaySwrCache(): void {
   if (typeof window === "undefined") return;
   try {
     const storage = window.sessionStorage;
@@ -198,7 +221,7 @@ function readTodaySwrCache(dateParam: string): TodayConvergencePayload | null {
       removeTodaySwrCache(dateParam);
       return null;
     }
-    const expectedDate = dateParam === "today" ? toDateParam(new Date(now)) : dateParam;
+    const expectedDate = getExpectedDateForCache(dateParam, payload, now);
     if (entry.targetDate !== expectedDate) {
       removeTodaySwrCache(dateParam);
       return null;
@@ -341,6 +364,41 @@ export function useTodayConvergence(dateParam: string): UseTodayConvergenceResul
   const retryAfterRef = useRef(0);
   const reauthenticatedRef = useRef(false);
   const wasAuthenticatedRef = useRef(false);
+  const payloadRef = useRef<TodayConvergencePayload | undefined>(undefined);
+  const initialLoadInFlightRef = useRef(false);
+
+  const clearPayloadState = useCallback(() => {
+    payloadRef.current = undefined;
+    setPayload(undefined);
+  }, []);
+
+  const commitPayload = useCallback(
+    (next: TodayConvergencePayload): boolean => {
+      const current = payloadRef.current;
+      if (
+        current &&
+        current.contentState === "ready" &&
+        next.contentState === "pending" &&
+        current.targetDate === next.targetDate &&
+        current.snapshotId === next.snapshotId
+      ) {
+        return false;
+      }
+
+      if (isCacheablePayload(next)) {
+        writeTodaySwrCache(dateParam, next);
+      } else {
+        removeTodaySwrCache(dateParam);
+      }
+
+      payloadRef.current = next;
+      setPayload(next);
+      setScreenState("ready");
+      prefetchPaywallIfNeeded(next);
+      return true;
+    },
+    [dateParam],
+  );
 
   useEffect(() => {
     mountedRef.current = true;
@@ -427,6 +485,7 @@ export function useTodayConvergence(dateParam: string): UseTodayConvergenceResul
   useEffect(() => {
     const generation = generationRef.current + 1;
     generationRef.current = generation;
+    initialLoadInFlightRef.current = false;
     loadControllerRef.current?.abort();
     pollControllerRef.current?.abort();
     retryControllerRef.current?.abort();
@@ -443,7 +502,7 @@ export function useTodayConvergence(dateParam: string): UseTodayConvergenceResul
     setRetryAfterSeconds(0);
 
     if (authLoading) {
-      setPayload(undefined);
+      clearPayloadState();
       setScreenState("loading");
       return undefined;
     }
@@ -457,7 +516,7 @@ export function useTodayConvergence(dateParam: string): UseTodayConvergenceResul
     // renders auth-error with its own retry, so the day API must not be called.
     // Dev-skip (error === null, isAuthenticated === false) still loads the day.
     if (!isAuthenticated && authError !== null) {
-      setPayload(undefined);
+      clearPayloadState();
       setScreenState("loading");
       return undefined;
     }
@@ -470,66 +529,71 @@ export function useTodayConvergence(dateParam: string): UseTodayConvergenceResul
     const cachedPayload = hardReloadDetected ? null : readTodaySwrCache(dateParam);
     const hydratedFromCache = cachedPayload !== null;
     if (cachedPayload !== null) {
+      payloadRef.current = cachedPayload;
       setPayload(cachedPayload);
       setScreenState("ready");
       prefetchPaywallIfNeeded(cachedPayload);
     } else {
-      setPayload(undefined);
+      clearPayloadState();
       setScreenState("loading");
     }
 
+    initialLoadInFlightRef.current = true;
     const load = async () => {
-      const result = await fetchDayWithDayDeadline(generation, "initial_load");
-      if (result.kind === "cancelled") return;
-      if (result.kind === "ok") {
-        if (isCacheablePayload(result.payload)) {
-          writeTodaySwrCache(dateParam, result.payload);
-        } else {
-          removeTodaySwrCache(dateParam);
-        }
-        setPayload(result.payload);
-        setScreenState("ready");
-        prefetchPaywallIfNeeded(result.payload);
-        return;
-      }
-      if (result.kind === "timeout") {
-        logDayLoadTimeout("initial_load");
-        if (!hydratedFromCache) setScreenState("error");
-        return;
-      }
-
-      // A stale session: re-auth once per mount and keep loading. The effect
-      // restarts when shared auth becomes authenticated again.
-      if (isUnauthorizedFailure(result.error)) {
-        clearTodaySwrCache();
-        setPayload(undefined);
-        if (!reauthenticatedRef.current) {
-          reauthenticatedRef.current = true;
-          setScreenState("loading");
-          retryAuth();
+      try {
+        const result = await fetchDayWithDayDeadline(generation, "initial_load");
+        if (result.kind === "cancelled" || generation !== generationRef.current) return;
+        initialLoadInFlightRef.current = false;
+        if (result.kind === "ok") {
+          commitPayload(result.payload);
           return;
         }
-        setScreenState("error");
-        return;
+        if (result.kind === "timeout") {
+          logDayLoadTimeout("initial_load");
+          if (!hydratedFromCache) setScreenState("error");
+          return;
+        }
+
+        // A stale session: re-auth once per mount and keep loading. The effect
+        // restarts when shared auth becomes authenticated again.
+        if (isUnauthorizedFailure(result.error)) {
+          clearTodaySwrCache();
+          clearPayloadState();
+          if (!reauthenticatedRef.current) {
+            reauthenticatedRef.current = true;
+            setScreenState("loading");
+            retryAuth();
+            return;
+          }
+          setScreenState("error");
+          return;
+        }
+        if (isOnboardingFailure(result.error)) {
+          clearTodaySwrCache();
+          router.replace("/onboarding");
+          return;
+        }
+        if (result.afterTimeout) logDayLoadTimeout("initial_load");
+        if (!hydratedFromCache) setScreenState("error");
+      } finally {
+        if (generation === generationRef.current) {
+          initialLoadInFlightRef.current = false;
+        }
       }
-      if (isOnboardingFailure(result.error)) {
-        clearTodaySwrCache();
-        router.replace("/onboarding");
-        return;
-      }
-      if (result.afterTimeout) logDayLoadTimeout("initial_load");
-      if (!hydratedFromCache) setScreenState("error");
     };
 
     void load();
     return () => {
+      if (generation === generationRef.current) {
+        initialLoadInFlightRef.current = false;
+      }
       loadControllerRef.current?.abort();
       if (loadTimeoutTimerRef.current) clearTimeout(loadTimeoutTimerRef.current);
       if (loadRetryTimerRef.current) clearTimeout(loadRetryTimerRef.current);
       loadTimeoutTimerRef.current = null;
       loadRetryTimerRef.current = null;
     };
-  }, [authLoading, isAuthenticated, authError, dateParam, router, retryAuth, fetchDayWithDayDeadline]);
+  }, [authLoading, isAuthenticated, authError, dateParam, router, retryAuth, fetchDayWithDayDeadline, clearPayloadState, commitPayload]);
   // END_BLOCK: INITIAL_LOAD
 
   // START_BLOCK: IMPRESSION
@@ -561,7 +625,10 @@ export function useTodayConvergence(dateParam: string): UseTodayConvergenceResul
 
   // START_BLOCK: PENDING_POLLING
   useEffect(() => {
-    const isPending = screenState === "ready" && payload?.contentState === "pending";
+    const isPending =
+      screenState === "ready" &&
+      payload?.contentState === "pending" &&
+      !initialLoadInFlightRef.current;
     if (!isPending) {
       pendingStartedAtRef.current = null;
       return undefined;
@@ -572,7 +639,7 @@ export function useTodayConvergence(dateParam: string): UseTodayConvergenceResul
     let cancelled = false;
 
     const schedulePoll = () => {
-      if (cancelled || !mountedRef.current) return;
+      if (cancelled || !mountedRef.current || initialLoadInFlightRef.current) return;
       const startedAt = pendingStartedAtRef.current ?? Date.now();
       const elapsed = Date.now() - startedAt;
       if (elapsed >= PENDING_POLL_MAX_MS) {
@@ -582,21 +649,14 @@ export function useTodayConvergence(dateParam: string): UseTodayConvergenceResul
 
       const delay = Math.min(PENDING_POLL_INTERVAL_MS, PENDING_POLL_MAX_MS - elapsed);
       pollTimerRef.current = setTimeout(async () => {
-        if (cancelled || !mountedRef.current) return;
+        if (cancelled || !mountedRef.current || initialLoadInFlightRef.current) return;
         const controller = new AbortController();
         pollControllerRef.current = controller;
         try {
           const nextPayload = await fetchTodayConvergence(dateParam, controller.signal);
           if (!isCurrent(mountedRef.current, generation, generationRef.current, controller.signal)) return;
-          if (isCacheablePayload(nextPayload)) {
-            writeTodaySwrCache(dateParam, nextPayload);
-          } else {
-            removeTodaySwrCache(dateParam);
-          }
-          setPayload(nextPayload);
-          setScreenState("ready");
-          prefetchPaywallIfNeeded(nextPayload);
-          if (nextPayload.contentState === "pending") schedulePoll();
+          const committed = commitPayload(nextPayload);
+          if (committed && nextPayload.contentState === "pending") schedulePoll();
           else pendingStartedAtRef.current = null;
         } catch {
           if (isCurrent(mountedRef.current, generation, generationRef.current, controller.signal)) schedulePoll();
@@ -612,7 +672,7 @@ export function useTodayConvergence(dateParam: string): UseTodayConvergenceResul
       if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
       pollControllerRef.current?.abort();
     };
-  }, [dateParam, payload?.contentState, screenState]);
+  }, [dateParam, payload?.contentState, screenState, commitPayload]);
   // END_BLOCK: PENDING_POLLING
 
   // START_BLOCK: RETRY
@@ -647,14 +707,7 @@ export function useTodayConvergence(dateParam: string): UseTodayConvergenceResul
 
       if (result.payload) {
         beaconDayLoadOk("refetch", 1, retryStartedAt);
-        if (isCacheablePayload(result.payload)) {
-          writeTodaySwrCache(dateParam, result.payload);
-        } else {
-          removeTodaySwrCache(dateParam);
-        }
-        setPayload(result.payload);
-        setScreenState("ready");
-        prefetchPaywallIfNeeded(result.payload);
+        commitPayload(result.payload);
         return;
       }
 
@@ -673,14 +726,7 @@ export function useTodayConvergence(dateParam: string): UseTodayConvergenceResul
       const loadResult = await fetchDayWithDayDeadline(generation, "refetch");
       if (loadResult.kind === "cancelled" || !active()) return;
       if (loadResult.kind === "ok") {
-        if (isCacheablePayload(loadResult.payload)) {
-          writeTodaySwrCache(dateParam, loadResult.payload);
-        } else {
-          removeTodaySwrCache(dateParam);
-        }
-        setPayload(loadResult.payload);
-        setScreenState("ready");
-        prefetchPaywallIfNeeded(loadResult.payload);
+        commitPayload(loadResult.payload);
         return;
       }
       if (loadResult.kind === "timeout") {
@@ -693,7 +739,7 @@ export function useTodayConvergence(dateParam: string): UseTodayConvergenceResul
       // loading so the auth-error screen does not flash.
       if (isUnauthorizedFailure(loadResult.error)) {
         clearTodaySwrCache();
-        setPayload(undefined);
+        clearPayloadState();
         if (!reauthenticatedRef.current) {
           reauthenticatedRef.current = true;
           setScreenState("loading");
@@ -716,7 +762,7 @@ export function useTodayConvergence(dateParam: string): UseTodayConvergenceResul
       // auth-error screen does not flash. INITIAL_LOAD refetches after re-auth.
       if (isUnauthorizedFailure(error)) {
         clearTodaySwrCache();
-        setPayload(undefined);
+        clearPayloadState();
         if (!reauthenticatedRef.current) {
           reauthenticatedRef.current = true;
           setScreenState("loading");
@@ -741,7 +787,7 @@ export function useTodayConvergence(dateParam: string): UseTodayConvergenceResul
       }
       if (retryControllerRef.current === controller) retryControllerRef.current = null;
     }
-  }, [dateParam, router, retryAuth, fetchDayWithDayDeadline]);
+  }, [dateParam, router, retryAuth, fetchDayWithDayDeadline, clearPayloadState, commitPayload]);
   // END_BLOCK: RETRY
 
   return { screenState, payload, retryAfterSeconds, retrying, refetch };
