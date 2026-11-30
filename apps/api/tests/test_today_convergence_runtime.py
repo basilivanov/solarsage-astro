@@ -446,3 +446,89 @@ def test_runtime_source_has_no_legacy_or_analysis_imports_or_birth_noon_fallback
 
 
 # END_BLOCK: IMMUTABILITY
+
+
+class FakeFigureGridClient(FakeGridClient):
+    def __init__(
+        self,
+        *,
+        natal_data: dict | BaseException | None = None,
+        transit_data: dict | BaseException | None = None,
+    ):
+        super().__init__()
+        self._natal_data = natal_data
+        self._transit_data = transit_data
+
+    async def get_natal(self, **_kwargs):
+        if isinstance(self._natal_data, BaseException):
+            raise self._natal_data
+        return self._natal_data
+
+    async def get_transits(self, **_kwargs):
+        if isinstance(self._transit_data, BaseException):
+            raise self._transit_data
+        return self._transit_data
+
+
+@pytest.mark.asyncio
+async def test_figure_completion_emits_anchor_peak_and_supporting_facts() -> None:
+    natal = {
+        "planets": [
+            {"name": "Sun", "longitude": 0.0, "sign": "Aries", "house": 1, "retrograde": False},
+            {"name": "Jupiter", "longitude": 120.3, "sign": "Leo", "house": 5, "retrograde": False},
+        ],
+        "special_points": [],
+    }
+    peak_transits = {
+        "planets": [{"name": "Mars", "longitude": 240.0, "sign": "Sagittarius", "retrograde": False}],
+        "special_points": [],
+    }
+    peak_result = await calculate_today_convergence(
+        profile(),
+        TARGET_DATE,
+        client=FakeFigureGridClient(natal_data=natal, transit_data=peak_transits),
+    )
+    assert isinstance(peak_result, TodayConvergenceCalculationBuilt)
+    figure_units = [u for u in peak_result.pipeline.ledger.units if u.event_class == "figure_completion"]
+    assert len(figure_units) == 1
+    unit = figure_units[0]
+    assert unit.source_key == "MARS"
+    assert unit.target_key == "SUN"
+    assert unit.temporal_role == "anchor_today"
+    assert unit.phase == "exact"
+    assert unit.target_salience == 1.0
+    assert unit.figure_name == "Большой трин"
+
+    supporting_transits = {
+        "planets": [{"name": "Mars", "longitude": 240.8, "sign": "Sagittarius", "retrograde": False}],
+        "special_points": [],
+    }
+    supporting_result = await calculate_today_convergence(
+        profile(),
+        TARGET_DATE,
+        client=FakeFigureGridClient(natal_data=natal, transit_data=supporting_transits),
+    )
+    assert isinstance(supporting_result, TodayConvergenceCalculationBuilt)
+    supporting_units = [u for u in supporting_result.pipeline.ledger.units if u.event_class == "figure_completion"]
+    assert len(supporting_units) == 1
+    assert supporting_units[0].temporal_role == "supporting"
+    assert supporting_units[0].phase == "supporting"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        SolarSageClientError("solarsage_client:natal:down"),
+        httpx.TimeoutException("natal timeout"),
+    ],
+)
+async def test_figure_completion_fails_open_without_breaking_today(error: BaseException) -> None:
+    result = await calculate_today_convergence(
+        profile(),
+        TARGET_DATE,
+        client=FakeFigureGridClient(natal_data=error, transit_data={}),
+    )
+    assert isinstance(result, TodayConvergenceCalculationBuilt)
+    assert result.state == "quiet_day"
+    assert result.pipeline.ledger.units == ()

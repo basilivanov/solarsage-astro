@@ -116,8 +116,8 @@ def test_activation_layer_minimal():
         by_lot={},
         by_angle={},
     )
-    assert layer.schema_version == "activation-layer.v1"
-    assert layer.activation_layer_version == "al-1.1"
+    assert layer.schema_version == "activation-layer.v2"
+    assert layer.activation_layer_version == "al-2.0"
 
 
 def test_activation_layer_with_activations():

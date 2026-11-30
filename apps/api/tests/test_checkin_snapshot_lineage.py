@@ -116,7 +116,7 @@ def snapshot(
         profile_hash="p" * 64,
         input_hash=str(snapshot_id).replace("-", "")[:64].ljust(64, "0"),
         canon_hash="c" * 64,
-        formula_version="today-convergence-2",
+        formula_version="today-convergence-3",
         calculation_version="calc-1",
         ephemeris_artifact_id="artifact-1",
         birth_time_mode="exact",

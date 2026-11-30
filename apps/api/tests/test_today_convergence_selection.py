@@ -319,11 +319,11 @@ def test_single_rare_anchor_is_quiet_main_event_not_convergence() -> None:
 
 
 def test_main_event_and_three_impulses_are_unique_without_sphere_cap() -> None:
-    main = fact(source_key="Transit_JUPITER", target_key="Natal_SATURN", strength=0.95)
-    moon = fact(source_key="Transit_MOON", target_key="Natal_MOON", technical_spheres=("money_security_resources",), strength=0.9)
-    mercury = fact(source_key="Transit_MERCURY", target_key="Natal_MERCURY", technical_spheres=("relationships_partnership",), strength=0.8)
-    venus = fact(source_key="Transit_VENUS", target_key="Natal_VENUS", technical_spheres=("thinking_speech_learning",), strength=0.7)
-    fourth = fact(source_key="Transit_MOON", target_key="Natal_MARS", technical_spheres=("work_status_achievement",), strength=0.75)
+    main = fact(source_key="Transit_JUPITER", target_key="Natal_SATURN", orb=0.1, strength=0.95)
+    moon = fact(source_key="Transit_MOON", target_key="Natal_MOON", orb=0.2, technical_spheres=("money_security_resources",), strength=0.9)
+    mercury = fact(source_key="Transit_MERCURY", target_key="Natal_MERCURY", orb=0.2, technical_spheres=("relationships_partnership",), strength=0.8)
+    venus = fact(source_key="Transit_VENUS", target_key="Natal_VENUS", orb=0.5, technical_spheres=("thinking_speech_learning",), strength=0.7)
+    fourth = fact(source_key="Transit_MOON", target_key="Natal_MARS", orb=1.0, technical_spheres=("work_status_achievement",), strength=0.75)
 
     ledger, _, _ = pipeline(main, moon, mercury, venus, fourth)
     grouping = build_canonical_groups(ledger, CANON)
@@ -336,19 +336,21 @@ def test_main_event_and_three_impulses_are_unique_without_sphere_cap() -> None:
     assert len(result.impulses) == 3
     selected_ids = result.selected_unit_ids
     assert len(selected_ids) == len(set(selected_ids)) == 4
-    expected_impulse_ids = tuple(unit_for(row).canonical_event_id for row in (moon, mercury, fourth))
+    # v3 ranks by unit_effective_score and caps Moon impulses at 1 when non-Moon impulses exist.
+    expected_impulse_ids = tuple(unit_for(row).canonical_event_id for row in (mercury, venus, moon))
     assert tuple(event.unit.canonical_event_id for event in result.impulses) == expected_impulse_ids
-    assert unit_for(venus).canonical_event_id not in result.selected_unit_ids
-    assert len(result.selected_spheres) == 3
+    assert unit_for(fourth).canonical_event_id not in result.selected_unit_ids
+    assert len(result.selected_spheres) == 4
     assert result.selected_spheres[0] == result.main_event.sphere
     assert result.audit.selection_cap_exclusion_count >= 1
 
 
 def test_impulses_rank_strength_then_local_time_then_event_id_and_permute_stably() -> None:
-    early = fact(source_key="Transit_MOON", target_key="Natal_MOON", strength=0.8, exact_at=datetime(2026, 7, 30, 23, 30, tzinfo=timezone.utc))
-    late = fact(source_key="Transit_MERCURY", target_key="Natal_MERCURY", strength=0.8, exact_at=datetime(2026, 7, 31, 0, 30, tzinfo=timezone.utc), technical_spheres=("money_security_resources",))
-    weaker = fact(source_key="Transit_VENUS", target_key="Natal_VENUS", strength=0.7, technical_spheres=("relationships_partnership",))
-    ledger, grouping, tone = pipeline(early, late, weaker)
+    # Two exact MOON facts carry equal source/aspect/orb score so tie-breaking falls through to local exact_at.
+    early = fact(source_key="Transit_MOON", target_key="Natal_MOON", strength=0.8, orb=0.5, exact_at=datetime(2026, 7, 30, 23, 30, tzinfo=timezone.utc))
+    late = fact(source_key="Transit_MOON", target_key="Natal_VENUS", aspect_type="SEXTILE", strength=0.8, orb=0.5, exact_at=datetime(2026, 7, 31, 0, 30, tzinfo=timezone.utc), technical_spheres=("money_security_resources",))
+    weaker = fact(source_key="Transit_MARS", target_key="Natal_SATURN", strength=0.9, orb=0.4, technical_spheres=("work_status_achievement",))
+    ledger, grouping, tone = pipeline(weaker, early, late)
     outputs = [
         select_canonical_presentation(
             replace(ledger, units=order),
@@ -362,19 +364,24 @@ def test_impulses_rank_strength_then_local_time_then_event_id_and_permute_stably
     ]
 
     assert all(output == outputs[0] for output in outputs)
-    assert tuple(event.unit.canonical_event_id for event in outputs[0].impulses) == tuple(
-        event.unit.canonical_event_id for event in sorted(outputs[0].impulses, key=lambda event: (-event.unit.strength, event.unit.exact_at))
+    assert outputs[0].main_event is not None
+    assert outputs[0].main_event.unit.canonical_event_id == unit_for(weaker).canonical_event_id
+    # Among remaining non-main impulses: early Moon breaks score tie with late Moon via exact_at; Moon cap (max 2 alone) keeps both.
+    assert tuple(event.unit.canonical_event_id for event in outputs[0].impulses) == (
+        unit_for(early).canonical_event_id,
+        unit_for(late).canonical_event_id,
     )
     assert outputs[0].selected_spheres[0] == "work"
 
 
 def test_equal_strength_and_local_time_use_canonical_event_id_ascending() -> None:
-    left = fact(source_key="Transit_MOON", target_key="Natal_MOON", strength=0.8, exact_at=UTC_NOON)
-    right = fact(source_key="Transit_MERCURY", target_key="Natal_MERCURY", strength=0.8, exact_at=UTC_NOON)
+    left = fact(source_key="Transit_MOON", target_key="Natal_MOON", strength=0.8, orb=1.0, exact_at=UTC_NOON)
+    right = fact(source_key="Transit_MOON", target_key="Natal_VENUS", strength=0.8, orb=1.0, exact_at=UTC_NOON)
 
     result = select(left, right)
     selected_ids = tuple(event.unit.canonical_event_id for event in result.impulses)
 
+    assert len(selected_ids) == 2
     assert selected_ids == tuple(sorted(selected_ids))
 
 
@@ -400,7 +407,7 @@ def test_unmapped_top_impulse_is_skipped_and_next_resolvable_impulse_is_selected
         strength=0.95,
     )
     resolved = fact(
-        source_key="Transit_MERCURY",
+        source_key="Transit_MOON",
         target_key="Natal_MERCURY",
         technical_spheres=("money_security_resources",),
         strength=0.8,
@@ -530,9 +537,55 @@ def test_real_planets_and_angles_rank_deterministically_while_lots_are_excluded(
     assert result.main_event is not None
     assert result.main_event.unit.canonical_event_id == unit_for(rare_planet).canonical_event_id
     assert tuple(event.unit.canonical_event_id for event in result.impulses) == (
-        unit_for(angle_impulse).canonical_event_id,
         unit_for(planet_impulse).canonical_event_id,
+        unit_for(angle_impulse).canonical_event_id,
     )
+
+
+def test_v3_moon_sniper_cap_and_no_slow_non_exact_or_groundhog_main_repeat() -> None:
+    # 1 tight applying Mercury impulse + 3 exact Moon impulses -> Moon capped at 1 (total 2 impulses).
+    mercury_applying = fact(
+        source_key="Transit_MERCURY",
+        target_key="Natal_VENUS",
+        orb=0.4,
+        applying=True,
+        phase="applying",
+        exact_at=datetime(2026, 8, 1, 12, 0, tzinfo=timezone.utc),
+        temporal_role="supporting",
+        technical_spheres=("relationships_partnership",),
+        strength=0.8,
+    )
+    moon_1 = fact(source_key="Transit_MOON", target_key="Natal_SATURN", orb=0.3, technical_spheres=("work_status_achievement",), strength=0.9)
+    moon_2 = fact(source_key="Transit_MOON", target_key="Natal_SUN", orb=0.6, technical_spheres=("creativity_visibility",), strength=0.8)
+    moon_3 = fact(source_key="Transit_MOON", target_key="Natal_MARS", orb=1.0, technical_spheres=("body_energy_health",), strength=0.7)
+    # Slow applying non-exact planet MUST stay out of daily impulses and quiet main_event.
+    saturn_applying = fact(
+        source_key="Transit_SATURN",
+        target_key="Natal_PLUTO",
+        orb=0.4,
+        applying=True,
+        phase="applying",
+        exact_at=datetime(2026, 8, 5, 12, 0, tzinfo=timezone.utc),
+        temporal_role="supporting",
+        technical_spheres=("money_security_resources",),
+        strength=0.95,
+    )
+    # Moon with orb > 1.5° is ineligible for impulses even on exact date.
+    wide_moon = fact(source_key="Transit_MOON", target_key="Natal_JUPITER", orb=2.0, technical_spheres=("direction_growth_meaning",), strength=0.7)
+
+    with_non_moon = select(mercury_applying, moon_1, moon_2, moon_3, saturn_applying, wide_moon)
+    assert with_non_moon.state == "quiet_day"
+    assert with_non_moon.main_event is None  # applying Mercury and applying Saturn do NOT hijack main_event
+    impulse_sources = [event.unit.source_key for event in with_non_moon.impulses]
+    assert impulse_sources.count("MOON") == 1
+    assert "MERCURY" in impulse_sources
+    assert "SATURN" not in impulse_sources
+    assert unit_for(wide_moon).canonical_event_id not in with_non_moon.selected_unit_ids
+
+    # With 0 non-Moon impulses, Moon cap allows up to 2 Moon impulses (and drops 3rd).
+    moons_only = select(moon_1, moon_2, moon_3)
+    assert len(moons_only.impulses) == 2
+    assert all(event.unit.source_key == "MOON" for event in moons_only.impulses)
 
 
 # END_BLOCK: QUIET

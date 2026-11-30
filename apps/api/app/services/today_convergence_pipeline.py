@@ -175,7 +175,12 @@ def run_canonical_today_pipeline(
         return _unavailable(canon=resolved_canon, stage="ledger", error=exc)
 
     try:
-        grouping = build_canonical_groups(ledger, resolved_canon)
+        grouping = build_canonical_groups(
+            ledger,
+            resolved_canon,
+            target_date=target_date,
+            timezone_name=timezone_name,
+        )
     except TodayConvergenceGroupingError as exc:
         return _unavailable(canon=resolved_canon, stage="grouping", error=exc, ledger=ledger)
 

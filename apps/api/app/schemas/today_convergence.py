@@ -393,7 +393,7 @@ class TodayConvergencePayload(CamelModel):
     lookahead: TodayConvergenceLookahead | None
     events: list[TodayConvergenceEvent]
     content_state: ContentState
-    formula_version: Literal["today-convergence-2"]
+    formula_version: Literal["today-convergence-3", "today-convergence-2"]
     calculation_version: str = Field(..., min_length=1)
 
     _ROOT_KEYS: ClassVar[frozenset[str]] = frozenset({
@@ -523,7 +523,7 @@ class TodayConvergencePayload(CamelModel):
         if self.main_event is not None:
             presented_times.append(self.main_event.time)
         presented_times.extend(impulse.time for impulse in self.impulses)
-        if self.birth_time.mode == "bucket" and any(item.mode != "partofday" for item in presented_times):
+        if self.birth_time.mode == "bucket" and any(item.mode not in {"partofday", "date"} for item in presented_times):
             _fail("birth_event_time_precision")
         if self.birth_time.mode == "unknown" and any(item.mode not in {"partofday", "date"} for item in presented_times):
             _fail("birth_event_time_precision")

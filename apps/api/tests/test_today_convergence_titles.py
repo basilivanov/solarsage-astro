@@ -132,3 +132,116 @@ def test_fictional_points_and_nodes_produce_russian_titles(
     assert title == expected
     assert "Transit_" not in title
     assert "Natal_" not in title
+
+
+@pytest.mark.parametrize(
+    ("unit", "expected"),
+    [
+        (
+            {
+                "event_class": "planetary_station",
+                "source_key": "MERCURY",
+                "target_key": "MERCURY",
+                "target_type": "natal_planet",
+                "station_direction": "retrograde",
+            },
+            "Меркурий разворачивается в ретроградное движение",
+        ),
+        (
+            {
+                "event_class": "planetary_station",
+                "source_key": "SATURN",
+                "target_key": "SATURN",
+                "target_type": "natal_planet",
+                "station_direction": "direct",
+            },
+            "Сатурн возвращается в прямое движение",
+        ),
+        (
+            {
+                "event_class": "eclipse_window",
+                "source_key": "ECLIPSE",
+                "target_key": "SUN",
+                "target_type": "natal_planet",
+                "eclipse_kind": "solar",
+            },
+            "Солнечное затмение на твоём Солнце",
+        ),
+        (
+            {
+                "event_class": "eclipse_window",
+                "source_key": "ECLIPSE",
+                "target_key": "MOON",
+                "target_type": "natal_planet",
+                "eclipse_kind": "lunar",
+            },
+            "Лунное затмение на твоей Луне",
+        ),
+        (
+            {
+                "event_class": "eclipse_window",
+                "source_key": "ECLIPSE",
+                "target_key": "10",
+                "target_type": "house",
+                "house": 10,
+                "eclipse_kind": "solar",
+            },
+            "Солнечное затмение в твоём 10-м доме",
+        ),
+        (
+            {
+                "event_class": "figure_completion",
+                "source_key": "Transit_MARS",
+                "target_key": "SUN",
+                "target_type": "natal_planet",
+                "figure_name": "Большой трин",
+            },
+            "Транзитный Марс достраивает твой Большой трин",
+        ),
+        (
+            {
+                "event_class": "figure_completion",
+                "source_key": "VENUS",
+                "target_key": "MOON",
+                "target_type": "natal_planet",
+                "figure_name": "Парус",
+            },
+            "Транзитная Венера достраивает твой Парус",
+        ),
+        (
+            {
+                "event_class": "annual_profection",
+                "technique_horizon": "profection",
+                "target_key": "10",
+                "target_type": "house",
+                "profection_house": 10,
+                "lord_of_year": "SUN",
+            },
+            "Годовая профекция: 10-й дом",
+        ),
+        (
+            {
+                "event_class": "timelord_period_change",
+                "technique_horizon": "firdar",
+                "source_key": "JUPITER",
+                "target_key": "JUPITER",
+                "target_type": "natal_planet",
+            },
+            "Фирдар: Юпитер — тема периода",
+        ),
+        (
+            {
+                "event_class": "solar_return",
+                "technique_horizon": "return",
+                "source_key": "SOLAR",
+                "target_key": "7",
+                "target_type": "house",
+                "house": 7,
+            },
+            "Соляр: фокус на 7-м доме",
+        ),
+    ],
+)
+def test_v3_event_classes_produce_natural_russian_titles(unit: dict, expected: str) -> None:
+    title = build_today_convergence_event_title(unit)
+    assert title == expected

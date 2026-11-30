@@ -480,3 +480,128 @@ def test_lot_target_type_variants_and_non_aspect_lot_facts_fail_closed(lot_targe
         RawPhysicalFact(target_type=lot_target_type, target_key="EROS"),
         ExclusionReason.EXCLUDED_TARGET_TYPE,
     )
+
+
+def test_v3_house_themes_fallback_maps_houses_and_preserves_metadata_without_id_drift() -> None:
+    house_unit = build_canonical_unit(
+        fact(
+            technique="annual_profection",
+            technique_family="profection",
+            source_key=None,
+            target_key="10",
+            target_type="house",
+            house=10,
+            aspect_type=None,
+            orb=None,
+            event_class="annual_profection",
+            temporal_role="background",
+            technical_spheres=(),
+            profection_house=10,
+            lord_of_year="SUN",
+        ),
+        CANON,
+    ).unit
+    assert house_unit is not None
+    assert house_unit.theme_keys == ("structure_boundaries_control", "creativity_visibility")
+    assert house_unit.profection_house == 10
+    assert house_unit.lord_of_year == "SUN"
+
+    planet_house_fallback = build_canonical_unit(
+        fact(
+            technique="annual_profection",
+            technique_family="profection",
+            source_key=None,
+            target_key="CUSTOM_HOUSE_RULER",
+            target_type="natal_planet",
+            house=7,
+            aspect_type=None,
+            orb=None,
+            event_class="annual_profection",
+            temporal_role="supporting",
+            technical_spheres=(),
+        ),
+        CANON,
+    ).unit
+    assert planet_house_fallback is not None
+    assert planet_house_fallback.theme_keys == ("relationships_values_closeness",)
+
+    base_aspect = build_canonical_unit(fact(source_key="Transit_MARS", target_key="Natal_SUN", orb=1.0), CANON).unit
+    annotated_aspect = build_canonical_unit(
+        fact(
+            source_key="Transit_MARS",
+            target_key="Natal_SUN",
+            orb=1.0,
+            source_retrograde=True,
+            target_sign="Leo",
+            target_house=10,
+            target_ruled_houses=(1, 10),
+            target_retrograde=False,
+            chart_ruler="Transit_MARS",
+            applying=True,
+            profection_house=10,
+            lord_of_year="SUN",
+            station_direction="Retrograde",
+            station_sign="Aries",
+            eclipse_kind="Solar",
+            figure_name="Большой трин",
+        ),
+        CANON,
+    ).unit
+    assert base_aspect is not None and annotated_aspect is not None
+    assert base_aspect.canonical_event_id == annotated_aspect.canonical_event_id
+    assert base_aspect.semantic_key == annotated_aspect.semantic_key
+    assert annotated_aspect.source_retrograde is True
+    assert annotated_aspect.target_sign == "Leo"
+    assert annotated_aspect.target_house == 10
+    assert annotated_aspect.target_ruled_houses == (1, 10)
+    assert annotated_aspect.target_retrograde is False
+    assert annotated_aspect.chart_ruler == "MARS"
+    assert annotated_aspect.applying is True
+    assert annotated_aspect.station_direction == "retrograde"
+    assert annotated_aspect.eclipse_kind == "solar"
+    assert annotated_aspect.figure_name == "Большой трин"
+
+
+def test_v3_new_event_classes_and_eclipse_orb_pass_without_unknown_source_orb() -> None:
+    eclipse = build_canonical_unit(
+        fact(
+            technique="eclipse_window",
+            technique_family="transit",
+            source_key="ECLIPSE",
+            target_key="SUN",
+            aspect_type="conjunction",
+            orb=0.8,
+            event_class="eclipse_window",
+            eclipse_kind="solar",
+        ),
+        CANON,
+    ).unit
+    station_slow = build_canonical_unit(
+        fact(
+            technique="planetary_station",
+            technique_family="transit",
+            source_key="SATURN",
+            target_key="SATURN",
+            aspect_type=None,
+            orb=None,
+            event_class="planetary_station",
+            station_direction="retrograde",
+        ),
+        CANON,
+    ).unit
+    figure = build_canonical_unit(
+        fact(
+            technique="figure_completion",
+            technique_family="transit",
+            source_key="MOON",
+            target_key="SUN",
+            aspect_type=None,
+            orb=0.4,
+            event_class="figure_completion",
+            figure_name="Большой трин",
+        ),
+        CANON,
+    ).unit
+    assert eclipse is not None and eclipse.max_orb == 2.0 and eclipse.rare_anchor_eligible is True
+    assert station_slow is not None and station_slow.rare_anchor_eligible is True
+    assert figure is not None and figure.rare_anchor_eligible is True and figure.hero_confirmation_eligible is True

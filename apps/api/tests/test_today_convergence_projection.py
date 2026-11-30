@@ -343,6 +343,8 @@ def _snapshot(
     range_start: str = "12:34",
     range_end: str = "12:34",
     exact_timing: bool = True,
+    formula_version: str = "today-convergence-3",
+    calculation_version: str = "ss-calc-2.0.0",
 ) -> TodaySnapshot:
     canonical_input = _canonical_input(
         mode=mode,
@@ -360,8 +362,8 @@ def _snapshot(
         profile_hash="profile-hash",
         input_hash="input-hash",
         canon_hash="canon-hash",
-        formula_version="today-convergence-2",
-        calculation_version="ss-calc-1.3.0",
+        formula_version=formula_version,
+        calculation_version=calculation_version,
         ephemeris_artifact_id="ephemeris-1",
         birth_time_mode=mode,
         birth_time_range={"start": range_start, "end": range_end},
@@ -650,6 +652,119 @@ def test_quiet_without_content_gets_honest_no_strong_accent_context() -> None:
     # Preview keeps every content block hidden (04 §3.2) and stays valid.
     assert preview_payload.period_context is None
     assert preview_payload.preview_teaser is not None
+
+
+def test_historical_today_convergence_2_snapshot_projects_cleanly_while_empty_uses_v3() -> None:
+    historical = _snapshot(
+        _hero_result(),
+        [_factor("evt-1"), _factor("evt-2", event_class="structural")],
+        formula_version="today-convergence-2",
+        calculation_version="ss-calc-1.3.0",
+    )
+
+    payload = project_snapshot_payload(historical, _hero_narrative(historical), _access("full"))
+    empty = project_empty_payload(
+        target_date=TARGET_DATE,
+        timezone_name="Europe/Moscow",
+        birth_time=_empty_birth_time(),
+        access_state=_access("locked"),
+        unavailable=False,
+    )
+
+    assert payload.formula_version == "today-convergence-2"
+    assert payload.calculation_version == "ss-calc-1.3.0"
+    assert payload.state == "convergence_today"
+    assert empty.formula_version == "today-convergence-3"
+
+
+def test_v3_active_period_context_priority_hierarchy_and_event_ids_empty() -> None:
+    slow_peak = _factor(
+        "evt-slow-peak",
+        event_class="aspect",
+        source_key="SATURN",
+        target_key="VENUS",
+        target_type="natal_planet",
+        aspect_type="SQUARE",
+        exact_at="2026-08-03T12:00:00+00:00",
+        active_from="2026-07-20T00:00:00+00:00",
+        active_until="2026-08-15T00:00:00+00:00",
+    ) | {"orb": 0.6, "applying": True, "phase": "applying", "orb_ratio": 0.1, "target_salience": 0.8}
+    profection = _factor(
+        "evt-prof",
+        event_class="annual_profection",
+        source_key="MARS",
+        target_key="1",
+        target_type="house",
+        exact_at="2026-07-31",
+        active_from="2026-01-15",
+        active_until="2027-01-15",
+    ) | {"house": 1, "profection_house": 1, "lord_of_year": "MARS"}
+    firdar = _factor(
+        "evt-firdar",
+        event_class="timelord_period_change",
+        source_key="JUPITER",
+        target_key="JUPITER",
+        target_type="natal_planet",
+        exact_at="2026-07-31",
+        active_from="2025-01-01",
+        active_until="2030-01-01",
+    ) | {"semantic_key": "firdar_minor:jupiter:jupiter", "technique_horizon": "firdar"}
+
+    # Priority 1: tight slow peak beats annual profection and firdar on convergence_today too.
+    p1_snapshot = _snapshot(
+        _hero_result(),
+        [
+            _factor("evt-1", source_key="SATURN", target_key="VENUS", target_type="natal_planet", aspect_type="SQUARE"),
+            _factor("evt-2", source_key="SUN", target_key="VENUS", target_type="natal_planet", aspect_type="TRINE"),
+            slow_peak,
+            profection,
+            firdar,
+        ],
+    )
+    p1_payload = project_snapshot_payload(p1_snapshot, None, _access("full"))
+    assert p1_payload.period_context is not None
+    assert p1_payload.period_context.kind == "active_period"
+    assert p1_payload.period_context.event_ids == []
+    assert p1_payload.period_context.title == "Сатурн в напряжении с твоим Венерой"
+
+    # Priority 2: annual profection when no tight slow peak.
+    p2_snapshot = _snapshot(_quiet_result(with_main_and_impulses=False), [profection, firdar])
+    p2_payload = project_snapshot_payload(p2_snapshot, None, _access("full"))
+    assert p2_payload.period_context is not None
+    assert p2_payload.period_context.kind == "active_period"
+    assert p2_payload.period_context.event_ids == []
+    assert "Годовая профекция: 1-й дом" in p2_payload.period_context.title
+    assert "Марс" in p2_payload.period_context.title
+
+    # Priority 3: firdar when neither tight slow peak nor annual profection.
+    p3_snapshot = _snapshot(_quiet_result(with_main_and_impulses=False), [firdar])
+    p3_payload = project_snapshot_payload(p3_snapshot, None, _access("full"))
+    assert p3_payload.period_context is not None
+    assert p3_payload.period_context.kind == "active_period"
+    assert p3_payload.period_context.event_ids == []
+    assert "Фирдар" in p3_payload.period_context.title
+
+    # Bucket mode with date-only exact_at yields time.mode == "date".
+    bucket_date_snapshot = _snapshot(
+        _quiet_result(with_main_and_impulses=False)
+        | {
+            "selected": {
+                "convergences": [],
+                "main_event": {"event_id": "evt-b", "sphere": "work", "polarity": "supportive", "evidence_level": "medium"},
+                "impulses": [],
+                "selected_unit_ids": ["evt-b"],
+                "selected_spheres": ["work"],
+            }
+        },
+        [_factor("evt-b", exact_at="2026-07-31", active_from=None, active_until=None)],
+        mode="bucket",
+        bucket="morning",
+        range_start="06:00",
+        range_end="12:00",
+        exact_timing=False,
+    )
+    bucket_date_payload = project_snapshot_payload(bucket_date_snapshot, None, _access("full"))
+    assert bucket_date_payload.events[0].time.mode == "date"
 
 
 # END_BLOCK: MATRIX

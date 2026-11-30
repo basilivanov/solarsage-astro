@@ -313,23 +313,36 @@ def _is_fresh(unit: CanonicalUnit, target_date: date, local_zone: ZoneInfo) -> b
     if isinstance(exact_at, datetime):
         if exact_at.tzinfo is None or exact_at.utcoffset() is None:
             _fail("naive_exact_at")
-        if unit.temporal_role == "anchor_today":
-            return True
         return exact_at.astimezone(local_zone).date() == target_date
     if isinstance(exact_at, date):
-        if unit.temporal_role == "anchor_today":
-            return True
         return exact_at == target_date
     if exact_at is None:
-        if unit.temporal_role == "anchor_today":
-            return True
-        return False
+        return unit.temporal_role == "anchor_today"
     _fail("invalid_exact_at")
+
+
+_FICTIONAL_TONE_POINTS = frozenset({"LILITH", "SELENA", "NORTH_NODE", "SOUTH_NODE"})
+_SPECIAL_TONE_CLASSES = frozenset({"figure_completion", "eclipse_window", "planetary_station"})
+
+
+def _is_tone_medium_trigger(unit: CanonicalUnit) -> bool:
+    if unit.event_class in _SPECIAL_TONE_CLASSES:
+        return True
+    if unit.source_key not in {"MERCURY", "VENUS"}:
+        return True
+    return unit.temporal_role == "anchor_today" or (
+        unit.orb is not None
+        and unit.orb <= 0.6
+        and unit.strength >= 0.75
+    )
 
 
 def _hero_flags(
     groups: Sequence[CanonicalConvergenceGroup],
+    day_units: Sequence[_ToneUnit],
     unit_by_id: dict[str, CanonicalUnit],
+    target_date: date,
+    local_zone: ZoneInfo,
     canon: TodayConvergenceCanon,
 ) -> tuple[bool, bool]:
     high_conf_tense = False
@@ -341,12 +354,40 @@ def _hero_flags(
         anchor = unit_by_id.get(group.hero_anchor_id)
         if anchor is None:
             _fail("hero_anchor_reference")
+        if not _is_fresh(anchor, target_date, local_zone):
+            continue
         polarity = _unit_polarity(anchor, canon)
         if anchor.strength < threshold:
             continue
         if polarity == "tense":
             high_conf_tense = True
         elif polarity == "supportive":
+            high_conf_supportive = True
+    for row in day_units:
+        unit = row.unit
+        is_special = unit.event_class in _SPECIAL_TONE_CLASSES
+        is_strong_solar_mars = (
+            unit.source_key in {"SUN", "MARS"}
+            and unit.temporal_role == "anchor_today"
+            and unit.strength >= threshold
+        )
+        is_tight_personal_medium = (
+            unit.source_key in {"MERCURY", "VENUS"}
+            and unit.temporal_role == "anchor_today"
+            and unit.strength >= threshold
+            and unit.target_salience >= 0.80
+        )
+        if not unit.rare_anchor_eligible and not is_special and not is_strong_solar_mars and not is_tight_personal_medium:
+            continue
+        if unit.source_key in _FICTIONAL_TONE_POINTS and not is_special:
+            continue
+        if unit.source_key == "MOON" and not is_special:
+            continue
+        if unit.strength < threshold and not is_special:
+            continue
+        if row.polarity == "tense":
+            high_conf_tense = True
+        elif row.polarity == "supportive":
             high_conf_supportive = True
     return high_conf_supportive, high_conf_tense
 
@@ -367,11 +408,23 @@ def _day_tone(
     context = tuple(row for row in rows if not _is_fresh(row.unit, target_date, local_zone))
     context_ids = tuple(sorted(row.unit.canonical_event_id for row in context))
     context_polarities = _counts(tuple(row.polarity for row in context))
-    day_units = tuple(row for row in fresh if row.unit.source_key not in policy.fast_sources_detail_only)
+    day_units = tuple(
+        row
+        for row in fresh
+        if (row.unit.source_key != "MOON" or row.unit.event_class in {"figure_completion", "eclipse_window"})
+        and _is_tone_medium_trigger(row.unit)
+    )
     supportive_units = tuple(row for row in day_units if row.polarity == "supportive")
     tense_units = tuple(row for row in day_units if row.polarity == "tense")
     mixed_units = tuple(row for row in day_units if row.polarity == "mixed")
-    high_conf_supportive, high_conf_tense = _hero_flags(groups, unit_by_id, canon)
+    high_conf_supportive, high_conf_tense = _hero_flags(
+        groups,
+        day_units,
+        unit_by_id,
+        target_date,
+        local_zone,
+        canon,
+    )
     supportive_count = len(supportive_units)
     tense_count = len(tense_units)
     if mixed_units and len(day_units) > 1:
@@ -379,15 +432,27 @@ def _day_tone(
         tense_count += 1
     meaningful_supportive = high_conf_supportive or supportive_count >= policy.min_independent_supportive_units
     meaningful_tense = high_conf_tense or tense_count >= policy.min_independent_tense_units
-    supportive_weight = sum(row.weight for row in supportive_units)
-    tense_weight = sum(row.weight for row in tense_units)
-    fresh_pair_is_mixed = (
+    split = policy.role_weights["mixed_split"]
+    supportive_weight = sum(row.weight for row in supportive_units) + (
+        sum(row.weight * split for row in mixed_units) if len(day_units) > 1 else 0.0
+    )
+    tense_weight = sum(row.weight for row in tense_units) + (
+        sum(row.weight * split for row in mixed_units) if len(day_units) > 1 else 0.0
+    )
+    total_weight = supportive_weight + tense_weight
+    both_active = (
         policy.mixed_requires_fresh_support_and_tense
         and supportive_weight >= policy.min_side_weight
         and tense_weight >= policy.min_side_weight
     )
+    fresh_pair_is_mixed = (
+        both_active
+        and abs(supportive_weight - tense_weight) <= max(policy.mixed_margin, total_weight * 0.40)
+    )
     if fresh_pair_is_mixed:
         day_tone: DayTone = "mixed"
+    elif both_active and (meaningful_supportive or meaningful_tense):
+        day_tone = "supportive" if supportive_weight > tense_weight else "tense"
     elif meaningful_tense:
         day_tone = "tense"
     elif meaningful_supportive:

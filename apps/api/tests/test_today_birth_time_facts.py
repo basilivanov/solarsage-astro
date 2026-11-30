@@ -90,8 +90,8 @@ def activation(**overrides) -> ActivationEvidence:
 
 def layer(activations: list[ActivationEvidence], **overrides) -> ActivationLayer:
     values = {
-        "calculation_version": "ss-calc-1.3.0",
-        "activation_layer_version": "activation-layer-1.0.0",
+        "calculation_version": "ss-calc-2.0.0",
+        "activation_layer_version": "al-2.0",
         "target_date": TARGET_DATE,
         "target_time": "12:00",
         "target_tz": TARGET_TZ,
@@ -455,3 +455,183 @@ def test_s15_house_is_published_only_when_control_grid_is_unanimous() -> None:
 
     # House never splits cross-sample identity: one merged fact, no missing_control.
     assert result.audit.excluded_by_reason == ()
+
+
+def test_v3_event_classes_and_annual_profection_background_and_eclipse_fallback_orb() -> None:
+    exact = resolution("exact", None)
+    annual = activation(
+        id="prof-1",
+        technique="annual_profection",
+        technique_family="profection",
+        target_type="house",
+        target_key="10",
+        kind="profection_house",
+        source_planet=None,
+        aspect=None,
+        orb=None,
+        house=10,
+        active_from="2026-07-31",
+        exact_at=None,
+        active_until="2027-07-31",
+        phase="exact",
+        debug={"profection_house": 10, "lord_of_year": "SUN"},
+    )
+    eclipse_exact = activation(
+        id="ecl-1",
+        technique="eclipse_window",
+        technique_family="transit",
+        target_type="planet",
+        target_key="SUN",
+        kind="eclipse",
+        source_planet="ECLIPSE",
+        aspect="conjunction",
+        orb=0.8,
+        active_from="2026-07-30T00:00:00+00:00",
+        exact_at="2026-07-31T08:00:00+00:00",
+        active_until="2026-08-01T00:00:00+00:00",
+        phase="applying",
+        debug={"eclipse_kind": "solar"},
+    )
+    station_off_day = activation(
+        id="st-1",
+        technique="planetary_station",
+        technique_family="transit",
+        target_type="planet",
+        target_key="SATURN",
+        kind="station_retrograde",
+        source_planet="SATURN",
+        aspect=None,
+        orb=None,
+        active_from="2026-07-29T00:00:00+00:00",
+        exact_at="2026-08-02T00:00:00+00:00",
+        active_until="2026-08-04T00:00:00+00:00",
+        phase="applying",
+        debug={"station_direction": "retrograde", "station_sign": "Aries"},
+    )
+    fig = activation(
+        id="fig-1",
+        technique="figure_completion",
+        technique_family="transit",
+        target_type="planet",
+        target_key="SUN",
+        kind="figure_completion",
+        source_planet="MARS",
+        aspect=None,
+        orb=0.3,
+        phase="exact",
+        debug={"figure_name": "Большой трин"},
+    )
+
+    exact_result = build_birth_time_facts(
+        exact,
+        samples_for(exact, [[annual, eclipse_exact, station_off_day, fig]]),
+    )
+    by_class = {item.event_class: item for item in exact_result.facts}
+    assert set(by_class) == {
+        "annual_profection",
+        "eclipse_window",
+        "planetary_station",
+        "figure_completion",
+    }
+    assert by_class["annual_profection"].temporal_role == "background"
+    assert by_class["annual_profection"].profection_house == 10
+    assert by_class["annual_profection"].lord_of_year == "SUN"
+    assert by_class["eclipse_window"].temporal_role == "anchor_today"
+    assert by_class["eclipse_window"].eclipse_kind == "solar"
+    assert by_class["planetary_station"].temporal_role == "supporting"
+    assert by_class["planetary_station"].station_direction == "retrograde"
+    assert by_class["planetary_station"].station_sign == "Aries"
+    assert by_class["figure_completion"].figure_name == "Большой трин"
+
+    bucket_res = resolution("bucket", "morning")
+    bucket_eclipse = [
+        activation(
+            id=f"becl-{idx}",
+            technique="eclipse_window",
+            technique_family="transit",
+            target_type="planet",
+            target_key="SUN",
+            kind="eclipse",
+            source_planet="ECLIPSE",
+            aspect="conjunction",
+            orb=0.8,
+            debug={"eclipse_kind": "lunar"},
+        )
+        for idx in range(len(bucket_res.control_times))
+    ]
+    bucket_result = build_birth_time_facts(
+        bucket_res,
+        samples_for(bucket_res, [[row] for row in bucket_eclipse]),
+    )
+    assert len(bucket_result.facts) == 1
+    assert bucket_result.facts[0].event_class == "eclipse_window"
+    assert bucket_result.facts[0].eclipse_kind == "lunar"
+
+
+def test_v3_target_salience_tiers_and_rich_debug_metadata_preservation() -> None:
+    exact = resolution("exact", None)
+    rows = [
+        # 1.00: luminaries/angles or chart_ruler
+        activation(id="s-sun", source_planet="JUPITER", target_key="SUN", target_planet="SUN"),
+        activation(
+            id="s-ruler",
+            source_planet="MARS",
+            target_key="SATURN",
+            target_planet="SATURN",
+            debug={"chart_ruler": "SATURN"},
+        ),
+        # 0.80: inner planets / DSC / IC / target_ruled_houses intersects {1,2,7,10}
+        activation(id="s-venus", source_planet="MARS", target_key="VENUS", target_planet="VENUS"),
+        activation(
+            id="s-ruled",
+            source_planet="SUN",
+            target_key="JUPITER",
+            target_planet="JUPITER",
+            debug={"target_ruled_houses": [2, 11]},
+        ),
+        # 0.55: social/nodal/fictional without ruler/angular override
+        activation(id="s-saturn", source_planet="SUN", target_key="SATURN", target_planet="SATURN", debug={}),
+        # 0.35 vs 0.75: outer planet non-angular vs angular house
+        activation(
+            id="s-pluto-9",
+            source_planet="SUN",
+            target_key="PLUTO",
+            target_planet="PLUTO",
+            debug={"target_house": 9},
+        ),
+        activation(
+            id="s-pluto-10",
+            source_planet="MARS",
+            target_key="PLUTO",
+            target_planet="PLUTO",
+            applying=True,
+            debug={
+                "source_retrograde": True,
+                "target_sign": "Capricorn",
+                "target_house": 10,
+                "target_ruled_houses": [8],
+                "target_retrograde": False,
+                "chart_ruler": "VENUS",
+                "applying": True,
+            },
+        ),
+    ]
+    result = build_birth_time_facts(exact, samples_for(exact, [rows]))
+    by_prov = {fact.provenance_ids[0]: fact for fact in result.facts}
+
+    assert by_prov["s-sun"].target_salience == 1.00
+    assert by_prov["s-ruler"].target_salience == 1.00
+    assert by_prov["s-venus"].target_salience == 0.80
+    assert by_prov["s-ruled"].target_salience == 0.80
+    assert by_prov["s-saturn"].target_salience == 0.55
+    assert by_prov["s-pluto-9"].target_salience == 0.35
+
+    pluto_10 = by_prov["s-pluto-10"]
+    assert pluto_10.target_salience == 0.75
+    assert pluto_10.source_retrograde is True
+    assert pluto_10.target_sign == "Capricorn"
+    assert pluto_10.target_house == 10
+    assert pluto_10.target_ruled_houses == (8,)
+    assert pluto_10.target_retrograde is False
+    assert pluto_10.chart_ruler == "VENUS"
+    assert pluto_10.applying is True

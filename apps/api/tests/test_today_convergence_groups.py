@@ -32,8 +32,9 @@
 from __future__ import annotations
 
 from dataclasses import FrozenInstanceError, replace
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from itertools import permutations
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -42,6 +43,8 @@ from app.services.today_convergence_groups import (
     CanonicalGroupingResult,
     TodayConvergenceGroupingError,
     build_canonical_groups,
+    extract_timelords,
+    unit_effective_score,
 )
 from app.services.today_convergence_ledger import CanonicalLedger, build_canonical_ledger
 from app.services.today_convergence_units import RawPhysicalFact, build_canonical_unit
@@ -214,12 +217,13 @@ def test_two_ordinary_moon_events_same_target_do_not_form_group_or_hero() -> Non
 
 
 def test_anchor_selection_uses_strength_salience_then_event_id() -> None:
-    weaker = fact(source_key="Transit_MOON", target_salience=0.9, strength=0.4, temporal_role="anchor_today")
+    weaker = fact(source_key="Transit_MOON", orb=1.0, target_salience=0.9, strength=0.4, temporal_role="anchor_today")
     stronger = fact(
         source_key="Transit_MERCURY",
         aspect_type="TRINE",
-        target_salience=0.1,
-        strength=0.8,
+        orb=0.5,
+        target_salience=0.8,
+        strength=0.9,
         temporal_role="anchor_today",
     )
     result = groups_for(ledger_for(weaker, stronger))
@@ -516,3 +520,145 @@ def test_s15_anchor_house_wins_over_member_theme_union() -> None:
     assert anchor.house == 10
     assert group.sphere == "work"
     assert group.facet == "career_status"
+
+
+def test_v3_timelord_extract_and_unit_effective_score_multipliers() -> None:
+    profection = fact(
+        technique="annual_profection",
+        technique_family="profection",
+        source_key="VENUS",
+        target_key="10",
+        target_type="house",
+        house=10,
+        profection_house=10,
+        lord_of_year="VENUS",
+        aspect_type=None,
+        orb=None,
+        event_class="annual_profection",
+        phase="period",
+        temporal_role="background",
+        strength=0.7,
+    )
+    firdar = fact(
+        technique="firdar_minor",
+        technique_family="firdar",
+        source_key="MARS",
+        target_key="MARS",
+        target_type="natal_planet",
+        aspect_type=None,
+        orb=None,
+        event_class="timelord_period_change",
+        phase="period",
+        temporal_role="supporting",
+        strength=0.7,
+    )
+    venus_transit = fact(source_key="Transit_VENUS", target_key="Natal_SATURN", orb=0.0, strength=0.8)
+    mars_transit = fact(source_key="Transit_MARS", target_key="Natal_SATURN", orb=0.0, strength=0.8)
+    plain_sun = fact(source_key="Transit_SUN", target_key="Natal_SATURN", orb=0.0, strength=0.8)
+    figure = fact(
+        technique="figure_completion",
+        technique_family="transit",
+        source_key="Transit_MERCURY",
+        target_key="Natal_SATURN",
+        aspect_type=None,
+        orb=0.2,
+        event_class="figure_completion",
+        strength=0.9,
+    )
+    moon_on_slow = fact(source_key="Transit_MOON", target_key="Natal_SATURN", orb=0.5, strength=0.8)
+
+    ledger = ledger_for(profection, firdar, venus_transit, mars_transit, plain_sun, figure, moon_on_slow)
+    lord_of_year, firdar_lords = extract_timelords(ledger.units)
+    assert lord_of_year == "VENUS"
+    assert firdar_lords == frozenset({"MARS"})
+
+    target_date = date(2026, 7, 31)
+    utc = ZoneInfo("UTC")
+    base = unit_effective_score(
+        unit_for(plain_sun), CANON, target_date=target_date, local_zone=utc,
+        lord_of_year=lord_of_year, firdar_lords=firdar_lords,
+    )
+    lord_score = unit_effective_score(
+        unit_for(venus_transit), CANON, target_date=target_date, local_zone=utc,
+        lord_of_year=lord_of_year, firdar_lords=firdar_lords,
+    )
+    firdar_score = unit_effective_score(
+        unit_for(mars_transit), CANON, target_date=target_date, local_zone=utc,
+        lord_of_year=lord_of_year, firdar_lords=firdar_lords,
+    )
+    fig_score = unit_effective_score(
+        unit_for(figure), CANON, target_date=target_date, local_zone=utc,
+    )
+    moon_plain = unit_effective_score(unit_for(moon_on_slow), CANON, target_date=target_date, local_zone=utc)
+    moon_bonus = unit_effective_score(
+        unit_for(moon_on_slow), CANON, target_date=target_date, local_zone=utc,
+        active_slow_targets=frozenset({"SATURN"}),
+    )
+
+    assert round(lord_score / base, 4) == 1.35
+    assert round(firdar_score / base, 4) == 1.2
+    assert fig_score > base
+    assert round(moon_bonus - moon_plain, 4) == 0.25
+
+
+def test_v3_hero_branch_a2_slow_peak_plus_fresh_trigger_and_branch_b_multidriver() -> None:
+    slow_peak = fact(
+        source_key="Transit_SATURN",
+        target_key="Natal_VENUS",
+        aspect_type="SQUARE",
+        orb=0.5,
+        applying=True,
+        phase="applying",
+        exact_at=datetime(2026, 8, 3, 12, 0, tzinfo=timezone.utc),
+        temporal_role="supporting",
+        technical_spheres=("relationships_partnership",),
+        polarity="tense",
+        strength=0.85,
+    )
+    fast_trigger = fact(
+        source_key="Transit_SUN",
+        target_key="Natal_VENUS",
+        aspect_type="TRINE",
+        orb=0.4,
+        phase="exact",
+        exact_at=EXACT_AT,
+        temporal_role="anchor_today",
+        technical_spheres=("relationships_partnership",),
+        polarity="supportive",
+        strength=0.9,
+    )
+    a2_result = build_canonical_groups(
+        ledger_for(slow_peak, fast_trigger), CANON, target_date=date(2026, 7, 31), timezone_name="UTC"
+    )
+    assert len(a2_result.groups) == 1
+    assert a2_result.groups[0].hero_eligible is True
+    assert a2_result.groups[0].evidence_level == "high"
+    assert a2_result.groups[0].hero_anchor_id == unit_for(slow_peak).canonical_event_id
+    assert a2_result.groups[0].hero_confirmation_id == unit_for(fast_trigger).canonical_event_id
+
+    multi_1 = fact(
+        source_key="Transit_MERCURY",
+        target_key="Natal_MARS",
+        aspect_type="SQUARE",
+        orb=0.4,
+        temporal_role="anchor_today",
+        technical_spheres=("work_status_achievement",),
+        polarity="tense",
+        strength=0.9,
+    )
+    multi_2 = fact(
+        source_key="Transit_VENUS",
+        target_key="Natal_MARS",
+        aspect_type="OPPOSITION",
+        orb=0.5,
+        temporal_role="anchor_today",
+        technical_spheres=("work_status_achievement",),
+        polarity="tense",
+        strength=0.85,
+    )
+    b_result = build_canonical_groups(
+        ledger_for(multi_1, multi_2), CANON, target_date=date(2026, 7, 31), timezone_name="UTC"
+    )
+    assert len(b_result.groups) == 1
+    assert b_result.groups[0].hero_eligible is True
+    assert b_result.groups[0].evidence_level == "medium"

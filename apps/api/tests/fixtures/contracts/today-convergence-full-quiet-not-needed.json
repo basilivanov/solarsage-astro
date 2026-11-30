@@ -46,6 +46,6 @@
   },
   "events": [],
   "contentState": "not_needed",
-  "formulaVersion": "today-convergence-2",
-  "calculationVersion": "ss-calc-1.3.0"
+  "formulaVersion": "today-convergence-3",
+  "calculationVersion": "ss-calc-2.0.0"
 }

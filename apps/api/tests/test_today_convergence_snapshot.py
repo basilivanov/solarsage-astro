@@ -332,10 +332,44 @@ def test_quiet_document_has_normalized_result_and_single_factor_pack() -> None:
     assert document.deterministic_result_json["selected"]["convergences"] == []
     assert document.deterministic_result_json["selected"]["main_event"] is None
     assert document.canonical_input_json["schema_version"] == "today-canonical-input.v1"
+    assert document.canonical_input_json["versions"]["formula"] == "today-convergence-3"
     assert document.canonical_input_json["factor_units"] == []
     assert set(document.deterministic_result_json["audit"]) == {
         "birth_time_facts", "ledger", "grouping", "tone", "selection"
     }
+
+
+def test_snapshot_preserves_v3_formula_and_factor_unit_metadata() -> None:
+    pipeline = pipeline_for(
+        fact(
+            technique="figure_completion",
+            technique_family="transit",
+            source_key="Transit_MARS",
+            target_key="Natal_SUN",
+            aspect_type=None,
+            orb=0.2,
+            event_class="figure_completion",
+            source_retrograde=True,
+            target_sign="Capricorn",
+            target_house=10,
+            target_ruled_houses=(1, 10),
+            target_retrograde=False,
+            chart_ruler="SATURN",
+            applying=True,
+            figure_name="Большой трин",
+        )
+    )
+    document = document_for(pipeline=pipeline)
+    assert document.formula_version == "today-convergence-3"
+    assert document.canonical_input_json["versions"]["formula"] == "today-convergence-3"
+    serialized_unit = document.canonical_input_json["factor_units"][0]
+    assert serialized_unit["source_retrograde"] is True
+    assert serialized_unit["target_sign"] == "Capricorn"
+    assert serialized_unit["target_house"] == 10
+    assert serialized_unit["target_ruled_houses"] == [1, 10]
+    assert serialized_unit["chart_ruler"] == "SATURN"
+    assert serialized_unit["applying"] is True
+    assert serialized_unit["figure_name"] == "Большой трин"
 
 
 def test_quiet_document_accepts_main_and_three_impulses_across_four_spheres() -> None:

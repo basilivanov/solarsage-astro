@@ -22,17 +22,18 @@
 #   - theme_labels
 #   - technical_sphere_themes
 #   - target_planet_themes
+#   - house_themes
 # semantic_blocks:
 #   - THEME_ORDER: stable narrow-theme order.
 #   - THEME_LABELS: human Russian labels for canonical narrow themes.
-#   - FACTOR_MAPS: technical-sphere and target-planet projections.
+#   - FACTOR_MAPS: technical-sphere, target-planet, and house projections.
 # owned_tests:
 #   - apps/api/tests/test_today_convergence_canon.py
 # END_MODULE_MAP: M-TODAY-CONVERGENCE-THEMES
 
 schema_version: today_convergence_themes.v1
 status: frozen_w1
-formula_version: today-convergence-2
+formula_version: today-convergence-3
 
 canonical_order:
   - communication_learning_documents
@@ -115,4 +116,50 @@ target_planet_themes:
     - relationships_values_closeness
   SELENA:
     - direction_growth_meaning
+    - inner_clarity_recovery
+  ECLIPSE:
+    - direction_growth_meaning
+    - change_innovation
+  ASC:
+    - energy_body_pacing
+    - direction_growth_meaning
+  MC:
+    - structure_boundaries_control
+    - creativity_visibility
+  DSC:
+    - relationships_values_closeness
+  DESC:
+    - relationships_values_closeness
+  IC:
+    - home_belonging
+
+house_themes:
+  "1":
+    - energy_body_pacing
+    - direction_growth_meaning
+  "2":
+    - resources_security
+  "3":
+    - communication_learning_documents
+  "4":
+    - home_belonging
+  "5":
+    - creativity_visibility
+  "6":
+    - energy_body_pacing
+    - structure_boundaries_control
+  "7":
+    - relationships_values_closeness
+  "8":
+    - structure_boundaries_control
+    - resources_security
+  "9":
+    - direction_growth_meaning
+  "10":
+    - structure_boundaries_control
+    - creativity_visibility
+  "11":
+    - direction_growth_meaning
+    - change_innovation
+  "12":
     - inner_clarity_recovery

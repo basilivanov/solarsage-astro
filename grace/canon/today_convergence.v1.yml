@@ -1,14 +1,15 @@
 schema_version: today_convergence.v1
 status: frozen_w1
 description: >
-  Today Convergence Rewrite (formula today-convergence-2): пятислойная
-  evidence-модель, пороги значимости, трёхуровневая eligibility, hero-правило C1,
-  проекция сфер, birth-time robustness (sparse/oracle). Нормативный источник —
+  Today Convergence Rewrite (formula today-convergence-3): пятислойная
+  evidence-модель, пороги значимости, трёхуровневая eligibility, 3-слойный scoring
+  и две полки (период-контекст и дневные снайперские карточки), проекция сфер,
+  birth-time robustness (sparse/oracle). Нормативный источник —
   docs/work/2026-07-29_today-convergence-rewrite/00_MASTER_TZ.md (v1.8+).
   Проверка механики — docs/work/2026-07-29_today-convergence-rewrite/analysis/
   (owner probe 81 день + population replay 120 карт x 730 дней x 6 режимов).
 
-formula_version: today-convergence-2
+formula_version: today-convergence-3
 
 # ── Слой 2: значимый импульс ─────────────────────────────────────────────
 significance:
@@ -20,6 +21,9 @@ significance:
     solar_return: {significant: true}
     lunar_return: {significant: true}       # значим, но НЕ rare (см. ниже)
     monthly_profection: {significant: true} # значим, но НЕ rare
+    annual_profection: {significant: true}  # v3: годовая профекция (дом + управитель года)
+    eclipse_window: {significant: true}     # v3: окно затмения
+    planetary_station: {significant: true}  # v3: станция планеты (разворот ретро/директ)
     house_ingress: {significant: false}     # отсекается (ablation F6)
     figure_completion: {significant: true}
 
@@ -42,6 +46,8 @@ rare_anchor_eligible:
   - slow_major_transit_exact    # JUPITER..PLUTO, мажорный аспект, exact_at сегодня
   - structural_lunar_event      # eclipse / lunation — явные event class'ы
   - timelord_period_change      # смена периода time-lord техники
+  - eclipse_window              # v3: окно затмения
+  - figure_completion           # v3: достройка конфигурации аспектов транзитом
 rare_anchor_excluded:
   - lunar_return
   - monthly_profection          # остаются supporting/context, НЕ rare
@@ -125,6 +131,8 @@ inputs:
   orb:
     rule: explicit_max_orb_or_exclude       # ORB_FALLBACK запрещён
     excluded_sources: [SOLAR, PROGRESSED]   # до явного orb-профиля (ablation F7)
+    extra_source_max_orb:
+      ECLIPSE: 2.0                          # v3: орб затмения к натальной карте
   sect:
     rule: geometric_sun_altitude            # высота Солнца в дату/место рождения
     not_from: house_number                  # Whole Sign house ≠ altitude (баг ephemeris.py:168 + activation_builder.py:116)

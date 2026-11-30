@@ -44,6 +44,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timezone as dt_timezone
+import hashlib
 from typing import Any, NoReturn, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -56,14 +57,54 @@ from app.schemas.today_convergence import (
     TodayConvergenceBirthTime,
     TodayConvergencePayload,
 )
+from app.services.astro_utils import strip_prefix
+from app.services.focus_title_builder import PLANET_NOMINATIVE_RU
 from app.services.narrative_sanitizer import sanitize_narrative_text
+from app.services.today_convergence_canon import (
+    TodayConvergenceCanon,
+    load_today_convergence_canon,
+    resolve_product_sphere,
+)
 from app.services.today_convergence_titles import build_today_convergence_event_title
 
 
-_FORMULA_VERSION = "today-convergence-2"
+_FORMULA_VERSION = "today-convergence-3"
+_SUPPORTED_FORMULA_VERSIONS = frozenset({"today-convergence-3", "today-convergence-2"})
 # Versioned registry title for the honest quiet-day no_strong_accent context
 # (04 §3.3: deterministic registry text, never an LLM placeholder).
 _NO_STRONG_ACCENT_TITLE = "Ровный фон без сильного акцента"
+_SLOW_PERIOD_SOURCES = frozenset({"JUPITER", "SATURN", "URANUS", "NEPTUNE", "PLUTO", "ECLIPSE"})
+_PLANET_GENITIVE_RU: dict[str, str] = {
+    "SUN": "Солнца",
+    "MOON": "Луны",
+    "MERCURY": "Меркурия",
+    "VENUS": "Венеры",
+    "MARS": "Марса",
+    "JUPITER": "Юпитера",
+    "SATURN": "Сатурна",
+    "URANUS": "Урана",
+    "NEPTUNE": "Нептуна",
+    "PLUTO": "Плутона",
+    "NORTH_NODE": "Северного узла",
+    "SOUTH_NODE": "Южного узла",
+    "LILITH": "Лилит",
+    "SELENA": "Селены",
+}
+_PLANET_FALLBACK_SPHERE: dict[str, str] = {
+    "SUN": "creativity",
+    "MOON": "home_family",
+    "MERCURY": "communication",
+    "VENUS": "relationships",
+    "MARS": "sport",
+    "JUPITER": "study",
+    "SATURN": "work",
+    "URANUS": "friends_goals",
+    "NEPTUNE": "health",
+    "PLUTO": "work",
+    "NORTH_NODE": "friends_goals",
+    "SOUTH_NODE": "health",
+    "ECLIPSE": "work",
+}
 _MISSING = object()
 _SPHERES = frozenset({
     "work",
@@ -576,18 +617,29 @@ def _event_time(unit: Mapping[str, Any], birth_mode: object, timezone: ZoneInfo)
         bucket_peak: datetime | None = exact_at if isinstance(exact_at, datetime) else None
         if bucket_peak is None and isinstance(active_from, datetime) and isinstance(active_until, datetime):
             bucket_peak = _midpoint(active_from, active_until)
-        if bucket_peak is None:
-            _fail("event_time_bucket_missing")
-        return {
-            "mode": "partofday",
-            "peak": None,
-            "start": None,
-            "end": None,
-            "peak_at": None,
-            "start_at": None,
-            "end_at": None,
-            "part_of_day": _part_of_day(bucket_peak.hour),
-        }
+        if bucket_peak is not None:
+            return {
+                "mode": "partofday",
+                "peak": None,
+                "start": None,
+                "end": None,
+                "peak_at": None,
+                "start_at": None,
+                "end_at": None,
+                "part_of_day": _part_of_day(bucket_peak.hour),
+            }
+        if isinstance(exact_at, date) or isinstance(active_from, date) or isinstance(active_until, date):
+            return {
+                "mode": "date",
+                "peak": None,
+                "start": None,
+                "end": None,
+                "peak_at": None,
+                "start_at": None,
+                "end_at": None,
+                "part_of_day": None,
+            }
+        _fail("event_time_bucket_missing")
 
     date_only = exact_at
     if isinstance(date_only, datetime):
@@ -783,6 +835,295 @@ def _validate_payload(wire: Mapping[str, Any]) -> TodayConvergencePayload:
         _fail("payload_validation", exc)
 
 
+def _clean_point(value: object) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    cleaned = strip_prefix(value.strip()).upper()
+    return {
+        "NORTHNODE": "NORTH_NODE",
+        "NORTH NODE": "NORTH_NODE",
+        "SOUTHNODE": "SOUTH_NODE",
+        "SOUTH NODE": "SOUTH_NODE",
+        "DESC": "DSC",
+    }.get(cleaned, cleaned)
+
+
+def _valid_house_int(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int) and 1 <= value <= 12:
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        parsed = int(value.strip())
+        if 1 <= parsed <= 12:
+            return parsed
+    return None
+
+
+def _period_dates(
+    unit: Mapping[str, Any],
+    target_date: date,
+    timezone: ZoneInfo,
+) -> tuple[date, date]:
+    def to_local_date(raw: object) -> date | None:
+        if raw is None:
+            return None
+        try:
+            parsed = _iso_value(raw, "period_date")
+        except TodayConvergenceProjectionError:
+            return None
+        if isinstance(parsed, datetime):
+            return parsed.astimezone(timezone).date()
+        return parsed
+
+    active_from = to_local_date(unit.get("active_from", unit.get("activeFrom")))
+    active_until = to_local_date(unit.get("active_until", unit.get("activeUntil")))
+    exact_at = to_local_date(unit.get("exact_at", unit.get("exactAt")))
+    start = active_from or exact_at or target_date
+    end = active_until or exact_at or start
+    if end < start:
+        end = start
+    return start, end
+
+
+def _period_sphere(
+    unit: Mapping[str, Any],
+    canon: TodayConvergenceCanon,
+    *,
+    house_override: int | None = None,
+    planet_override: str | None = None,
+) -> str | None:
+    house = house_override or _valid_house_int(unit.get("house")) or _valid_house_int(unit.get("profection_house"))
+    if house is None and str(unit.get("target_type") or "").lower() == "house":
+        house = _valid_house_int(unit.get("target_key"))
+    raw_tech = unit.get("technical_spheres", unit.get("technicalSpheres")) or ()
+    tech_spheres = tuple(str(item) for item in raw_tech if isinstance(item, str) and item.strip())
+    raw_themes = unit.get("theme_keys", unit.get("themeKeys")) or ()
+    theme_keys = tuple(str(item) for item in raw_themes if isinstance(item, str) and item.strip())
+    source_key = _clean_point(unit.get("source_key")) or planet_override
+    target_key = _clean_point(unit.get("target_key"))
+    resolved = resolve_product_sphere(
+        canon,
+        house=house,
+        technical_spheres=tech_spheres,
+        theme_keys=theme_keys,
+        source_key=source_key,
+        target_key=target_key,
+    )
+    if resolved is not None:
+        return resolved[0]
+    for point in (planet_override, source_key, target_key):
+        if point and point in _PLANET_FALLBACK_SPHERE:
+            return _PLANET_FALLBACK_SPHERE[point]
+    return None
+
+
+def _factor_unit_score(unit: Mapping[str, Any], lord_of_year: str | None, firdar_lords: set[str]) -> float:
+    source = _clean_point(unit.get("source_key"))
+    target = _clean_point(unit.get("target_key"))
+    event_class = str(unit.get("event_class") or "").lower()
+    if source in {"PLUTO", "NEPTUNE", "URANUS"}:
+        source_w = 1.15
+    elif source in {"SATURN", "JUPITER", "ECLIPSE"} or event_class in {"eclipse_window", "figure_completion"}:
+        source_w = 1.10
+    elif source in {"MARS", "SUN", "VENUS", "MERCURY"}:
+        source_w = 0.95
+    elif source in {"NORTH_NODE", "SOUTH_NODE", "LILITH", "SELENA"}:
+        source_w = 0.90
+    elif source == "MOON":
+        source_w = 0.65
+    else:
+        source_w = 0.85
+    salience_raw = unit.get("target_salience")
+    salience = float(salience_raw) if isinstance(salience_raw, (int, float)) and not isinstance(salience_raw, bool) else 0.70
+    orb_ratio_raw = unit.get("orb_ratio")
+    strength_raw = unit.get("strength")
+    strength = float(strength_raw) if isinstance(strength_raw, (int, float)) and not isinstance(strength_raw, bool) else 0.70
+    orb_sharpness = (
+        max(0.05, 1.0 - float(orb_ratio_raw)) ** 1.5
+        if isinstance(orb_ratio_raw, (int, float)) and not isinstance(orb_ratio_raw, bool)
+        else strength
+    )
+    timelord_boost = (
+        1.35
+        if lord_of_year and (source == lord_of_year or target == lord_of_year)
+        else (1.20 if firdar_lords and (source in firdar_lords or target in firdar_lords) else 1.0)
+    )
+    return source_w * salience * orb_sharpness * timelord_boost
+
+
+def _active_period_context(
+    snapshot: TodaySnapshot,
+    factor_units: Mapping[str, Mapping[str, Any]],
+    timezone: ZoneInfo,
+) -> dict[str, Any] | None:
+    if not factor_units:
+        return None
+    canon = load_today_convergence_canon()
+
+    profection_units: list[Mapping[str, Any]] = []
+    firdar_units: list[Mapping[str, Any]] = []
+    lord_of_year: str | None = None
+    firdar_lords: set[str] = set()
+
+    for unit in factor_units.values():
+        exclusion = unit.get("exclusion_reason")
+        if exclusion == "time_sensitive_birth_time":
+            continue
+        event_class = str(unit.get("event_class") or "").lower()
+        semantic_lower = str(unit.get("semantic_key") or "").lower()
+        horizon_lower = str(unit.get("technique_horizon") or "").lower()
+        if event_class == "annual_profection":
+            profection_units.append(unit)
+            candidate = _clean_point(unit.get("lord_of_year"))
+            if candidate is None and str(unit.get("target_type") or "").lower() in {"natal_planet", "planet"}:
+                candidate = _clean_point(unit.get("target_key")) or _clean_point(unit.get("source_key"))
+            if lord_of_year is None and candidate is not None:
+                lord_of_year = candidate
+        if lord_of_year is None and unit.get("lord_of_year"):
+            lord_of_year = _clean_point(unit.get("lord_of_year"))
+        if event_class == "timelord_period_change" or "firdar" in semantic_lower or "firdar" in horizon_lower:
+            firdar_units.append(unit)
+            lord = _clean_point(unit.get("source_key")) or _clean_point(unit.get("target_key"))
+            if lord is not None:
+                firdar_lords.add(lord)
+
+    # Priority 1: Highest-scoring active slow transit in tight peak core (orb <= 1.0 applying/exact, <= 0.5 separating)
+    # or active eclipse_window.
+    p1_candidates: list[tuple[float, str, Mapping[str, Any], str, str]] = []
+    for event_id, unit in factor_units.items():
+        if unit.get("exclusion_reason") is not None or unit.get("temporal_role") == "background":
+            continue
+        event_class = str(unit.get("event_class") or "").lower()
+        source = _clean_point(unit.get("source_key"))
+        orb_raw = unit.get("orb")
+        orb = float(orb_raw) if isinstance(orb_raw, (int, float)) and not isinstance(orb_raw, bool) else None
+        is_eclipse = event_class == "eclipse_window"
+        if not is_eclipse:
+            if source not in _SLOW_PERIOD_SOURCES or orb is None:
+                continue
+            applying_val = unit.get("applying")
+            phase_str = str(unit.get("phase") or "").lower()
+            is_applying_or_exact = (
+                applying_val is True
+                or (applying_val is None and ("apply" in phase_str or phase_str == "exact"))
+                or phase_str == "exact"
+            )
+            max_allowed = 1.0 if is_applying_or_exact else 0.5
+            if orb > max_allowed:
+                continue
+        title = build_today_convergence_event_title(unit)
+        sphere = _period_sphere(unit, canon)
+        if not title or sphere not in _SPHERES:
+            continue
+        score = _factor_unit_score(unit, lord_of_year, firdar_lords)
+        p1_candidates.append((score, event_id, unit, title, sphere))
+
+    if p1_candidates:
+        p1_candidates.sort(key=lambda item: (-round(item[0], 9), item[1]))
+        _, event_id, unit, title, sphere = p1_candidates[0]
+        active_from, active_until = _period_dates(unit, snapshot.target_date, timezone)
+        return {
+            "id": f"pcx_v1_{event_id}",
+            "kind": "active_period",
+            "sphere": sphere,
+            "title": title,
+            "active_from": active_from,
+            "active_until": active_until,
+            "event_ids": [],
+        }
+
+    # Priority 2: Active annual_profection (house + Lord of Year)
+    if profection_units:
+        prof_house: int | None = None
+        for unit in profection_units:
+            prof_house = (
+                _valid_house_int(unit.get("profection_house"))
+                or _valid_house_int(unit.get("house"))
+                or (_valid_house_int(unit.get("target_key")) if str(unit.get("target_type") or "").lower() == "house" else None)
+            )
+            if prof_house is not None:
+                break
+        lord_ru = PLANET_NOMINATIVE_RU.get(lord_of_year) if lord_of_year else None
+        if prof_house is not None and lord_ru:
+            title: str | None = f"Годовая профекция: {prof_house}-й дом (управитель — {lord_ru})"
+        elif prof_house is not None:
+            title = f"Годовая профекция: {prof_house}-й дом"
+        elif lord_ru:
+            title = f"Годовая профекция: управитель года — {lord_ru}"
+        else:
+            title = None
+        rep = sorted(profection_units, key=lambda u: str(u.get("canonical_event_id") or ""))[0]
+        sphere = _period_sphere(rep, canon, house_override=prof_house, planet_override=lord_of_year)
+        if title and sphere in _SPHERES:
+            clean_title = sanitize_narrative_text(title)
+            if clean_title:
+                active_from, active_until = _period_dates(rep, snapshot.target_date, timezone)
+                digest = hashlib.sha256(f"profection:{prof_house}:{lord_of_year}".encode("utf-8")).hexdigest()[:16]
+                return {
+                    "id": f"pcx_v1_prof_{digest}",
+                    "kind": "active_period",
+                    "sphere": sphere,
+                    "title": clean_title,
+                    "active_from": active_from,
+                    "active_until": active_until,
+                    "event_ids": [],
+                }
+
+    # Priority 3: Active firdar_minor / firdar_major
+    if firdar_units:
+        minor_unit: Mapping[str, Any] | None = None
+        major_unit: Mapping[str, Any] | None = None
+        for unit in sorted(firdar_units, key=lambda u: str(u.get("canonical_event_id") or "")):
+            semantic_lower = str(unit.get("semantic_key") or "").lower()
+            if "firdar_minor" in semantic_lower and minor_unit is None:
+                minor_unit = unit
+            elif "firdar_major" in semantic_lower and major_unit is None:
+                major_unit = unit
+        primary_firdar = minor_unit or major_unit or sorted(
+            firdar_units, key=lambda u: str(u.get("canonical_event_id") or "")
+        )[0]
+        minor_lord = (
+            _clean_point(minor_unit.get("source_key")) or _clean_point(minor_unit.get("target_key"))
+            if minor_unit is not None
+            else None
+        )
+        major_lord = (
+            _clean_point(major_unit.get("source_key")) or _clean_point(major_unit.get("target_key"))
+            if major_unit is not None
+            else None
+        )
+        major_gen = _PLANET_GENITIVE_RU.get(major_lord) if major_lord else None
+        minor_gen = _PLANET_GENITIVE_RU.get(minor_lord) if minor_lord else None
+        if major_gen and minor_gen:
+            title = f"Фирдар: период {major_gen}, подпериод {minor_gen}"
+        elif minor_gen:
+            title = f"Фирдар: подпериод {minor_gen}"
+        elif major_gen:
+            title = f"Фирдар: период {major_gen}"
+        else:
+            fallback_lord = _clean_point(primary_firdar.get("source_key")) or _clean_point(primary_firdar.get("target_key"))
+            lord_nom = PLANET_NOMINATIVE_RU.get(fallback_lord) if fallback_lord else None
+            title = f"Фирдар: {lord_nom} — тема периода" if lord_nom else None
+        sphere = _period_sphere(primary_firdar, canon, planet_override=minor_lord or major_lord)
+        if title and sphere in _SPHERES:
+            clean_title = sanitize_narrative_text(title)
+            if clean_title:
+                active_from, active_until = _period_dates(primary_firdar, snapshot.target_date, timezone)
+                digest = hashlib.sha256(f"firdar:{major_lord}:{minor_lord}".encode("utf-8")).hexdigest()[:16]
+                return {
+                    "id": f"pcx_v1_firdar_{digest}",
+                    "kind": "active_period",
+                    "sphere": sphere,
+                    "title": clean_title,
+                    "active_from": active_from,
+                    "active_until": active_until,
+                    "event_ids": [],
+                }
+
+    return None
+
+
 def _snapshot_payload(
     snapshot: TodaySnapshot,
     narrative: TodaySnapshotNarrative | None,
@@ -799,7 +1140,8 @@ def _snapshot_payload(
         _fail("snapshot_id")
     if not isinstance(snapshot.published_at, datetime):
         _fail("published_at")
-    if snapshot.formula_version != _FORMULA_VERSION:
+    snapshot_formula_version = _text(snapshot.formula_version, "formula_version")
+    if snapshot_formula_version not in _SUPPORTED_FORMULA_VERSIONS:
         _fail("formula_version")
     calculation_version = _text(snapshot.calculation_version, "calculation_version")
     birth_time = _birth_time_from_snapshot(snapshot)
@@ -813,19 +1155,21 @@ def _snapshot_payload(
     )
 
     period_context: dict[str, Any] | None = None
-    if selection.state == "quiet_day" and main_event is None and not impulses:
-        # 04 §3.3: quiet without mainEvent/impulses must carry the honest
-        # no_strong_accent period context from the versioned registry —
-        # never an LLM placeholder and never a projection failure.
-        period_context = {
-            "id": "pcx_v1_no_strong_accent",
-            "kind": "no_strong_accent",
-            "sphere": None,
-            "title": _NO_STRONG_ACCENT_TITLE,
-            "active_from": None,
-            "active_until": None,
-            "event_ids": [],
-        }
+    if access_state.state == "full":
+        period_context = _active_period_context(snapshot, factor_units, timezone)
+        if period_context is None and selection.state == "quiet_day" and main_event is None and not impulses:
+            # 04 §3.3: quiet without mainEvent/impulses and without active period
+            # must carry the honest no_strong_accent period context from the
+            # versioned registry — never an LLM placeholder and never a failure.
+            period_context = {
+                "id": "pcx_v1_no_strong_accent",
+                "kind": "no_strong_accent",
+                "sphere": None,
+                "title": _NO_STRONG_ACCENT_TITLE,
+                "active_from": None,
+                "active_until": None,
+                "event_ids": [],
+            }
 
     if access_state.state == "preview":
         wire: dict[str, Any] = {
@@ -847,7 +1191,7 @@ def _snapshot_payload(
             "lookahead": None,
             "events": [],
             "content_state": "not_needed",
-            "formula_version": _FORMULA_VERSION,
+            "formula_version": snapshot_formula_version,
             "calculation_version": calculation_version,
         }
         return _validate_payload(wire)
@@ -878,7 +1222,7 @@ def _snapshot_payload(
         "lookahead": None,
         "events": events,
         "content_state": content_state,
-        "formula_version": _FORMULA_VERSION,
+        "formula_version": snapshot_formula_version,
         "calculation_version": calculation_version,
     }
     return _validate_payload(wire)

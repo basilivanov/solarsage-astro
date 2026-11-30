@@ -49,7 +49,13 @@ from app.services.today_convergence_canon import (
     load_today_convergence_canon,
     resolve_product_sphere,
 )
-from app.services.today_convergence_groups import CanonicalConvergenceGroup, CanonicalGroupingResult
+from app.services.today_convergence_groups import (
+    CanonicalConvergenceGroup,
+    CanonicalGroupingResult,
+    extract_timelords,
+    unit_effective_score,
+    unit_is_exact_today,
+)
 from app.services.today_convergence_ledger import CanonicalLedger
 from app.services.today_convergence_tone import CanonicalToneResult
 from app.services.today_convergence_units import CanonicalUnit
@@ -59,6 +65,20 @@ PublicPolarity = Literal["supportive", "tense", "mixed"]
 EvidenceLevel = Literal["high", "medium"]
 _PUBLIC_POLARITIES = frozenset({"supportive", "tense", "mixed"})
 _INTERNAL_POLARITIES = frozenset({"supportive", "tense", "mixed", "steady"})
+_MEDIUM_PLANET_SOURCES = frozenset({"SUN", "MARS", "VENUS", "MERCURY"})
+_SLOW_PLANET_SOURCES = frozenset({
+    "JUPITER",
+    "SATURN",
+    "URANUS",
+    "NEPTUNE",
+    "PLUTO",
+    "LILITH",
+    "SELENA",
+    "NORTH_NODE",
+    "SOUTH_NODE",
+})
+_SLOW_ACTIVE_SOURCES = frozenset({"JUPITER", "SATURN", "URANUS", "NEPTUNE", "PLUTO", "ECLIPSE"})
+_SPECIAL_ANCHOR_CLASSES = frozenset({"figure_completion", "eclipse_window", "planetary_station"})
 
 
 class TodayConvergenceSelectionError(ValueError):
@@ -117,6 +137,9 @@ class _ValidatedInputs:
     unit_by_id: dict[str, CanonicalUnit]
     local_zone: ZoneInfo
     tone_by_group_id: dict[str, str]
+    lord_of_year: str | None
+    firdar_lords: frozenset[str]
+    active_slow_targets: frozenset[str]
 
 
 def _fail(reason: str) -> NoReturn:
@@ -253,7 +276,26 @@ def _validate_inputs(
         tone_by_group_id[group_id] = group_tone.polarity
     if set(tone_by_group_id) != set(group_by_id):
         _fail("tone_group_ids")
-    return _ValidatedInputs(unit_by_id=unit_by_id, local_zone=local_zone, tone_by_group_id=tone_by_group_id)
+    lord_of_year, firdar_lords = extract_timelords(ledger.units)
+    active_slow_targets = frozenset(
+        unit.target_key
+        for unit in ledger.units
+        if unit.temporal_role != "background"
+        and unit.evidence_eligible
+        and unit.exclusion_reason is None
+        and unit.source_key in _SLOW_ACTIVE_SOURCES
+        and unit.orb is not None
+        and unit.orb <= 1.2
+        and unit.target_key
+    )
+    return _ValidatedInputs(
+        unit_by_id=unit_by_id,
+        local_zone=local_zone,
+        tone_by_group_id=tone_by_group_id,
+        lord_of_year=lord_of_year,
+        firdar_lords=firdar_lords,
+        active_slow_targets=active_slow_targets,
+    )
 
 
 # END_BLOCK: INPUT_VALIDATION
@@ -271,21 +313,75 @@ def _local_rank_time(unit: CanonicalUnit, local_zone: ZoneInfo) -> tuple[int, da
     _fail("invalid_exact_at")
 
 
-def _unit_rank(unit: CanonicalUnit, local_zone: ZoneInfo) -> tuple[float, int, datetime, str]:
-    return (-_finite_unit_strength(unit), *_local_rank_time(unit, local_zone), unit.canonical_event_id)
+def _unit_rank(
+    unit: CanonicalUnit,
+    local_zone: ZoneInfo,
+    canon: TodayConvergenceCanon | None = None,
+    *,
+    target_date: date | None = None,
+    lord_of_year: str | None = None,
+    firdar_lords: frozenset[str] = frozenset(),
+    active_slow_targets: frozenset[str] = frozenset(),
+) -> tuple[float, int, datetime, str]:
+    if canon is None:
+        return (-_finite_unit_strength(unit), *_local_rank_time(unit, local_zone), unit.canonical_event_id)
+    _finite_unit_strength(unit)
+    score = unit_effective_score(
+        unit,
+        canon,
+        target_date=target_date,
+        local_zone=local_zone,
+        lord_of_year=lord_of_year,
+        firdar_lords=firdar_lords,
+        active_slow_targets=active_slow_targets,
+    )
+    return (-round(score, 9), *_local_rank_time(unit, local_zone), unit.canonical_event_id)
+
+
+def _is_applying(unit: CanonicalUnit) -> bool:
+    if unit.applying is True:
+        return True
+    if unit.applying is False:
+        return False
+    return isinstance(unit.phase, str) and "apply" in unit.phase.lower()
 
 
 def _is_fresh(unit: CanonicalUnit, target_date: date, local_zone: ZoneInfo) -> bool:
-    if unit.temporal_role == "anchor_today":
-        return True
-    exact_at = unit.exact_at
-    if isinstance(exact_at, datetime):
-        return exact_at.astimezone(local_zone).date() == target_date
-    if type(exact_at) is date:
-        return exact_at == target_date
-    if exact_at is None:
+    if unit.exact_at is not None:
+        return unit_is_exact_today(unit, target_date, local_zone)
+    return unit.temporal_role == "anchor_today"
+
+
+def _is_moon_unit(unit: CanonicalUnit) -> bool:
+    return unit.source_key == "MOON" and unit.event_class not in _SPECIAL_ANCHOR_CLASSES
+
+
+def _is_quiet_main_eligible(unit: CanonicalUnit, target_date: date, local_zone: ZoneInfo) -> bool:
+    if unit.temporal_role == "background" or not unit.evidence_eligible or unit.exclusion_reason is not None:
         return False
-    _fail("invalid_exact_at")
+    if _is_moon_unit(unit):
+        return False
+    exact_today = _is_fresh(unit, target_date, local_zone)
+    if unit.rare_anchor_eligible or unit.source_key in _MEDIUM_PLANET_SOURCES:
+        return exact_today
+    return False
+
+
+def _is_quiet_impulse_eligible(unit: CanonicalUnit, target_date: date, local_zone: ZoneInfo) -> bool:
+    if not unit.impulse_eligible or unit.temporal_role == "background" or unit.exclusion_reason is not None:
+        return False
+    exact_today = _is_fresh(unit, target_date, local_zone)
+    if unit.event_class in _SPECIAL_ANCHOR_CLASSES:
+        return exact_today
+    if unit.source_key in _SLOW_PLANET_SOURCES:
+        return exact_today
+    if unit.source_key in _MEDIUM_PLANET_SOURCES:
+        return exact_today or (_is_applying(unit) and unit.orb is not None and unit.orb <= 1.0)
+    if _is_moon_unit(unit):
+        if unit.exact_at is None:
+            return unit.temporal_role == "anchor_today" and (unit.orb is None or unit.orb <= 1.5)
+        return unit_is_exact_today(unit, target_date, local_zone) and (unit.orb is None or unit.orb <= 1.5)
+    return exact_today
 
 
 def _public_polarity(unit: CanonicalUnit, canon: TodayConvergenceCanon) -> PublicPolarity | None:
@@ -323,16 +419,31 @@ def _group_rank(
     unit_by_id: dict[str, CanonicalUnit],
     canon: TodayConvergenceCanon,
     local_zone: ZoneInfo,
-) -> tuple[int, int, float, int, str]:
+    *,
+    target_date: date,
+    lord_of_year: str | None,
+    firdar_lords: frozenset[str],
+    active_slow_targets: frozenset[str],
+) -> tuple[int, float, int, int, str]:
     anchor = unit_by_id.get(group.anchor_unit_id)
     if anchor is None:
         _fail("group_anchor_reference")
+    _finite_unit_strength(anchor)
+    anchor_score = unit_effective_score(
+        anchor,
+        canon,
+        target_date=target_date,
+        local_zone=local_zone,
+        lord_of_year=lord_of_year,
+        firdar_lords=firdar_lords,
+        active_slow_targets=active_slow_targets,
+    )
     sphere_order = {sphere: index for index, sphere in enumerate(canon.canonical_spheres)}
     evidence_rank = 0 if group.evidence_level == "high" else 1
     return (
-        -len(group.independent_driver_keys),
         evidence_rank,
-        -_finite_unit_strength(anchor),
+        -round(anchor_score, 9),
+        -len(group.independent_driver_keys),
         sphere_order[group.sphere],
         group.group_id,
     )
@@ -346,7 +457,8 @@ def _evidence_pair(
     group: CanonicalConvergenceGroup,
     unit_by_id: dict[str, CanonicalUnit],
     canon: TodayConvergenceCanon,
-    local_zone: ZoneInfo,
+    inputs: _ValidatedInputs,
+    target_date: date,
 ) -> tuple[str, str] | None:
     if group.hero_eligible:
         if group.hero_anchor_id is None or group.hero_confirmation_id is None:
@@ -365,7 +477,18 @@ def _evidence_pair(
         ]
         if not candidates:
             return None
-        confirmation = min(candidates, key=lambda unit: _unit_rank(unit, local_zone))
+        confirmation = min(
+            candidates,
+            key=lambda unit: _unit_rank(
+                unit,
+                inputs.local_zone,
+                canon,
+                target_date=target_date,
+                lord_of_year=inputs.lord_of_year,
+                firdar_lords=inputs.firdar_lords,
+                active_slow_targets=inputs.active_slow_targets,
+            ),
+        )
         pair = (anchor.canonical_event_id, confirmation.canonical_event_id)
     if any(_public_polarity(unit_by_id[event_id], canon) is None for event_id in pair):
         return None
@@ -376,6 +499,7 @@ def _selected_convergences(
     grouping: CanonicalGroupingResult,
     inputs: _ValidatedInputs,
     canon: TodayConvergenceCanon,
+    target_date: date,
 ) -> tuple[tuple[CanonicalSelectedConvergence, ...], int, int, int, int]:
     # START_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-SELECTION._selected_convergences
     # purpose: Rank public convergence groups, preserve hero-first evidence pairs, and remove duplicate presentation groups before the cap.
@@ -393,19 +517,29 @@ def _selected_convergences(
             steady_exclusions += 1
             continue
         polarity = cast(PublicPolarity, group_polarity)
-        pair = _evidence_pair(group, inputs.unit_by_id, canon, inputs.local_zone)
+        pair = _evidence_pair(group, inputs.unit_by_id, canon, inputs, target_date)
         if pair is not None:
             public_groups.append((group, polarity, pair))
 
     heroes = [candidate for candidate in public_groups if candidate[0].hero_eligible]
     if any(group.hero_eligible for group in grouping.groups) and not heroes:
         _fail("hero_without_public_polarity")
-    ordered = sorted(
-        heroes,
-        key=lambda candidate: _group_rank(candidate[0], inputs.unit_by_id, canon, inputs.local_zone),
-    ) + sorted(
+
+    def group_sort_key(candidate: tuple[CanonicalConvergenceGroup, PublicPolarity, tuple[str, str]]):
+        return _group_rank(
+            candidate[0],
+            inputs.unit_by_id,
+            canon,
+            inputs.local_zone,
+            target_date=target_date,
+            lord_of_year=inputs.lord_of_year,
+            firdar_lords=inputs.firdar_lords,
+            active_slow_targets=inputs.active_slow_targets,
+        )
+
+    ordered = sorted(heroes, key=group_sort_key) + sorted(
         (candidate for candidate in public_groups if not candidate[0].hero_eligible),
-        key=lambda candidate: _group_rank(candidate[0], inputs.unit_by_id, canon, inputs.local_zone),
+        key=group_sort_key,
     )
 
     selected: list[CanonicalSelectedConvergence] = []
@@ -449,9 +583,7 @@ def _candidate_units(
     ledger: CanonicalLedger,
     grouping: CanonicalGroupingResult,
 ) -> tuple[CanonicalUnit, ...]:
-    if grouping.groups:
-        members = {member.canonical_event_id: member for group in grouping.groups for member in group.member_units}
-        return tuple(sorted(members.values(), key=lambda unit: unit.canonical_event_id))
+    del grouping
     return tuple(sorted(ledger.units, key=lambda unit: unit.canonical_event_id))
 
 
@@ -487,7 +619,7 @@ def _quiet_selection(
     int,
 ]:
     # START_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-SELECTION._quiet_selection
-    # purpose: Select one resolvable rare main event and fresh resolvable impulse events for a quiet day.
+    # purpose: Select one resolvable rare/medium main event and up to three fresh impulses with Moon sniper cap.
     # inputs: canonical ledger/grouping, validated local-time inputs, strict canon, and target date.
     # returns: main event, impulses, first-appearance spheres, and steady/unmapped-sphere/cap exclusion counts.
     # side_effects: none; product-sphere resolution is pure and no presentation records are written.
@@ -498,13 +630,21 @@ def _quiet_selection(
     candidates = _candidate_units(ledger, grouping)
     steady_exclusions = 0
     unmapped_exclusions = 0
-    rare_candidates: list[CanonicalUnit] = []
+
+    def rank_key(unit: CanonicalUnit) -> tuple[float, int, datetime, str]:
+        return _unit_rank(
+            unit,
+            inputs.local_zone,
+            canon,
+            target_date=target_date,
+            lord_of_year=inputs.lord_of_year,
+            firdar_lords=inputs.firdar_lords,
+            active_slow_targets=inputs.active_slow_targets,
+        )
+
+    main_candidates: list[CanonicalUnit] = []
     for unit in candidates:
-        if (
-            unit.temporal_role != "anchor_today"
-            or not unit.rare_anchor_eligible
-            or not _is_fresh(unit, target_date, inputs.local_zone)
-        ):
+        if not _is_quiet_main_eligible(unit, target_date, inputs.local_zone):
             continue
         polarity = _public_polarity(unit, canon)
         if polarity is None:
@@ -523,16 +663,14 @@ def _quiet_selection(
         ):
             unmapped_exclusions += 1
             continue
-        rare_candidates.append(unit)
-    main = _selected_event(min(rare_candidates, key=lambda unit: _unit_rank(unit, inputs.local_zone)), canon) if rare_candidates else None
+        main_candidates.append(unit)
+    main = _selected_event(min(main_candidates, key=rank_key), canon) if main_candidates else None
 
     impulse_by_semantic: dict[str, CanonicalUnit] = {}
     for unit in candidates:
-        if not unit.impulse_eligible or unit.temporal_role == "background":
-            continue
         if main is not None and unit.canonical_event_id == main.unit.canonical_event_id:
             continue
-        if not _is_fresh(unit, target_date, inputs.local_zone):
+        if not _is_quiet_impulse_eligible(unit, target_date, inputs.local_zone):
             continue
         polarity = _public_polarity(unit, canon)
         if polarity is None:
@@ -554,10 +692,12 @@ def _quiet_selection(
             unmapped_exclusions += 1
             continue
         previous = impulse_by_semantic.get(unit.semantic_key)
-        if previous is None or _unit_rank(unit, inputs.local_zone) < _unit_rank(previous, inputs.local_zone):
+        if previous is None or rank_key(unit) < rank_key(previous):
             impulse_by_semantic[unit.semantic_key] = unit
 
-    ordered_impulses = sorted(impulse_by_semantic.values(), key=lambda unit: _unit_rank(unit, inputs.local_zone))
+    ordered_impulses = sorted(impulse_by_semantic.values(), key=rank_key)
+    has_non_moon_impulse = any(not _is_moon_unit(unit) for unit in ordered_impulses)
+    moon_cap = 1 if has_non_moon_impulse else 2
     selected_events: list[CanonicalSelectedEvent] = []
     selected_spheres: list[str] = []
     if main is not None:
@@ -565,12 +705,19 @@ def _quiet_selection(
         selected_spheres.append(main.sphere)
     selection_cap_exclusions = 0
     max_event_count = 3 + (1 if main is not None else 0)
+    moon_impulses = 0
     for unit in ordered_impulses:
+        is_moon = _is_moon_unit(unit)
+        if is_moon and moon_impulses >= moon_cap:
+            selection_cap_exclusions += 1
+            continue
         if len(selected_events) >= max_event_count:
             selection_cap_exclusions += 1
             continue
         event = _selected_event(unit, canon)
         selected_events.append(event)
+        if is_moon:
+            moon_impulses += 1
         if event.sphere not in selected_spheres:
             selected_spheres.append(event.sphere)
     impulse_start = 1 if main is not None else 0
@@ -609,7 +756,7 @@ def select_canonical_presentation(
         _,
         group_duplicate_exclusions,
     ) = _selected_convergences(
-        grouping, inputs, resolved_canon
+        grouping, inputs, resolved_canon, target_date
     )
     if selected_convergences and any(group.group.hero_eligible for group in selected_convergences):
         selected_ids = tuple(

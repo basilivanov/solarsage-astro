@@ -118,6 +118,19 @@ class RawPhysicalFact:
     temporal_role: str = "anchor_today"
     producer: str | None = None
     provenance_ids: Sequence[str] = ()
+    source_retrograde: bool | None = None
+    target_sign: str | None = None
+    target_house: int | None = None
+    target_ruled_houses: Sequence[int] = ()
+    target_retrograde: bool | None = None
+    chart_ruler: str | None = None
+    applying: bool | None = None
+    profection_house: int | None = None
+    lord_of_year: str | None = None
+    station_direction: str | None = None
+    station_sign: str | None = None
+    eclipse_kind: str | None = None
+    figure_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -156,6 +169,19 @@ class CanonicalUnit:
     provenance_ids: tuple[str, ...]
     house: int | None
     temporal_role: str
+    source_retrograde: bool | None = None
+    target_sign: str | None = None
+    target_house: int | None = None
+    target_ruled_houses: tuple[int, ...] = ()
+    target_retrograde: bool | None = None
+    chart_ruler: str | None = None
+    applying: bool | None = None
+    profection_house: int | None = None
+    lord_of_year: str | None = None
+    station_direction: str | None = None
+    station_sign: str | None = None
+    eclipse_kind: str | None = None
+    figure_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -318,6 +344,26 @@ def _driver_key(canon: TodayConvergenceCanon, family: str, source: str | None) -
     return source
 
 
+def _optional_bool(value: Any) -> bool | None:
+    return value if isinstance(value, bool) else None
+
+
+def _optional_house(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 12:
+        return None
+    return value
+
+
+def _house_tuple(value: Any) -> tuple[int, ...]:
+    if value is None or isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+        return ()
+    houses: list[int] = []
+    for item in value:
+        if not isinstance(item, bool) and isinstance(item, int) and 1 <= item <= 12 and item not in houses:
+            houses.append(item)
+    return tuple(houses)
+
+
 def _target_type(value: str | None) -> str | None:
     normalized = _text(value)
     if normalized is None:
@@ -350,7 +396,14 @@ def _accepted_result(
     provenance_ids = _text_sequence(raw.provenance_ids, ExclusionReason.INVALID_PROVENANCE)
     if isinstance(provenance_ids, ExclusionReason):
         return _exclude(provenance_ids)
-    theme_keys = map_factor_to_theme_keys(canon, technical_spheres, source, target)
+    theme_keys = map_factor_to_theme_keys(
+        canon,
+        technical_spheres,
+        source,
+        target,
+        target_type=target_type,
+        house=_optional_house(raw.house),
+    )
     if not theme_keys:
         return _exclude(ExclusionReason.UNMAPPED_FACTOR)
 
@@ -479,10 +532,18 @@ def _accepted_result(
     else:
         impulse = True
         evidence = True
-        if fast:
+        if fast and event_class != "figure_completion":
             rare = False
             hero = False
         exclusion_reason = None
+
+    chart_ruler = _source(raw.chart_ruler)
+    lord_of_year = _source(raw.lord_of_year)
+    target_sign = _text(raw.target_sign)
+    station_direction = _text(raw.station_direction)
+    station_sign = _text(raw.station_sign)
+    eclipse_kind = _text(raw.eclipse_kind)
+    figure_name = _text(raw.figure_name)
 
     unit = CanonicalUnit(
         canonical_event_id=_canonical_id(payload),
@@ -517,6 +578,19 @@ def _accepted_result(
         provenance_ids=_provenance(provenance_ids),
         house=raw.house,
         temporal_role=temporal_role,
+        source_retrograde=_optional_bool(raw.source_retrograde),
+        target_sign=target_sign,
+        target_house=_optional_house(raw.target_house),
+        target_ruled_houses=_house_tuple(raw.target_ruled_houses),
+        target_retrograde=_optional_bool(raw.target_retrograde),
+        chart_ruler=chart_ruler,
+        applying=_optional_bool(raw.applying),
+        profection_house=_optional_house(raw.profection_house),
+        lord_of_year=lord_of_year,
+        station_direction=station_direction.lower() if station_direction is not None else None,
+        station_sign=station_sign,
+        eclipse_kind=eclipse_kind.lower() if eclipse_kind is not None else None,
+        figure_name=figure_name,
     )
     return CanonicalUnitBuildResult(unit=unit, exclusion_reason=exclusion_reason, accepted=True)
 

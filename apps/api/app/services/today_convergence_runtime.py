@@ -46,12 +46,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, time, timezone
 from math import isfinite
 from numbers import Number
-from typing import Literal, Protocol, TypeAlias
+from typing import Any, Literal, Protocol, TypeAlias
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
@@ -62,6 +62,7 @@ from app.clients.solarsage_client import (
     SolarSageClientError,
     get_solarsage_client,
 )
+from app.services.aspect_figures_service import detect_transit_completed_figures
 from app.services.today_birth_time import (
     BirthTimeResolution,
     TodayBirthTimeError,
@@ -77,6 +78,7 @@ from app.services.today_convergence_pipeline import (
     CanonicalPipelineUnavailable,
     run_canonical_today_pipeline,
 )
+from app.services.today_convergence_units import RawPhysicalFact
 
 
 CANONICAL_TARGET_TIME = "12:00"
@@ -139,6 +141,210 @@ TodayConvergenceCalculationResult: TypeAlias = (
 
 _MISSING = object()
 _RUNTIME_PREFIX = "today_convergence_runtime:"
+_FIGURE_COMPLETION_MAX_TRIGGER_ORB = 1.5
+_CANONICAL_BODY_UPPER = {
+    "Sun": "SUN",
+    "Moon": "MOON",
+    "Mercury": "MERCURY",
+    "Venus": "VENUS",
+    "Mars": "MARS",
+    "Jupiter": "JUPITER",
+    "Saturn": "SATURN",
+    "Uranus": "URANUS",
+    "Neptune": "NEPTUNE",
+    "Pluto": "PLUTO",
+    "Lilith": "LILITH",
+    "Selena": "SELENA",
+    "NorthNode": "NORTH_NODE",
+    "SouthNode": "SOUTH_NODE",
+    "ASC": "ASC",
+    "MC": "MC",
+    "DSC": "DSC",
+    "IC": "IC",
+}
+_ANGLE_BODY_UPPER = frozenset({"ASC", "MC", "DSC", "IC"})
+_FIGURE_POLARITY = {
+    "grand_cross": "tense",
+    "t_square": "tense",
+    "grand_trine": "supportive",
+    "kite": "mixed",
+    "yod": "mixed",
+}
+_FIGURE_SLOW_TRIGGERS = frozenset({"JUPITER", "SATURN", "URANUS", "NEPTUNE", "PLUTO"})
+_FIGURE_FICTIONAL_TRIGGERS = frozenset({"LILITH", "SELENA", "NORTH_NODE", "SOUTH_NODE"})
+
+
+def _is_figure_anchor_peak(source_upper: str, fig_type: str, trigger_orb: float) -> bool:
+    if source_upper in _FIGURE_FICTIONAL_TRIGGERS:
+        return False
+    if source_upper in _FIGURE_SLOW_TRIGGERS:
+        return trigger_orb <= 0.08
+    if source_upper == "MOON":
+        return trigger_orb <= (0.50 if fig_type == "yod" else 0.90)
+    return trigger_orb <= (0.25 if fig_type == "yod" else 0.45)
+
+
+def _figure_target_salience(body_upper: str, house: int | None) -> float:
+    if body_upper in {"SUN", "MOON", "ASC", "MC"}:
+        return 1.00
+    if body_upper in {"MERCURY", "VENUS", "MARS", "DSC", "IC"}:
+        return 0.80
+    if body_upper in {"JUPITER", "SATURN", "NORTH_NODE", "SOUTH_NODE", "LILITH", "SELENA"}:
+        return 0.55
+    if body_upper in {"URANUS", "NEPTUNE", "PLUTO"}:
+        return 0.75 if house in {1, 4, 7, 10} else 0.35
+    return 0.70
+
+
+def _body_metadata(entries: Sequence[Any]) -> dict[str, dict[str, Any]]:
+    result: dict[str, dict[str, Any]] = {}
+    for entry in entries:
+        if isinstance(entry, Mapping):
+            name = entry.get("name")
+            house = entry.get("house")
+            sign = entry.get("sign")
+            retrograde = entry.get("retrograde")
+        else:
+            name = getattr(entry, "name", None)
+            house = getattr(entry, "house", None)
+            sign = getattr(entry, "sign", None)
+            retrograde = getattr(entry, "retrograde", None)
+        if not isinstance(name, str) or not name.strip():
+            continue
+        cleaned = name.strip()
+        upper = _CANONICAL_BODY_UPPER.get(cleaned, cleaned.upper().replace(" ", "_"))
+        result[upper] = {
+            "house": house if not isinstance(house, bool) and isinstance(house, int) and 1 <= house <= 12 else None,
+            "sign": sign.strip() if isinstance(sign, str) and sign.strip() else None,
+            "retrograde": retrograde if isinstance(retrograde, bool) else None,
+        }
+    return result
+
+
+async def _figure_completion_facts(
+    *,
+    profile_values: dict[str, object],
+    resolution: BirthTimeResolution,
+    target_date: date,
+    target_timezone: str,
+    selected_client: object,
+) -> tuple[RawPhysicalFact, ...]:
+    if (
+        resolution.mode != "exact"
+        or resolution.birth_time is None
+        or not callable(getattr(selected_client, "get_natal", None))
+        or not callable(getattr(selected_client, "get_transits", None))
+    ):
+        return ()
+    try:
+        natal_data = await selected_client.get_natal(  # type: ignore[attr-defined]
+            birth_date=profile_values["birthday"].isoformat(),  # type: ignore[union-attr]
+            birth_time=resolution.birth_time,
+            birth_lat=_finite_coordinate(profile_values["birth_lat"], -90.0, 90.0),
+            birth_lon=_finite_coordinate(profile_values["birth_lon"], -180.0, 180.0),
+            birth_tz=str(profile_values["birth_tz"]),
+        )
+        transit_data = await selected_client.get_transits(  # type: ignore[attr-defined]
+            target_date=target_date.isoformat(),
+            target_time=CANONICAL_TARGET_TIME,
+            target_tz=target_timezone,
+        )
+    except (SolarSageClientError, httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
+        return ()
+    if not isinstance(natal_data, Mapping) or not isinstance(transit_data, Mapping):
+        return ()
+    natal_planets = natal_data.get("planets") or ()
+    natal_specials = natal_data.get("special_points") or natal_data.get("specialPoints") or ()
+    transit_planets = transit_data.get("planets") or ()
+    transit_specials = transit_data.get("special_points") or transit_data.get("specialPoints") or ()
+    try:
+        figures = detect_transit_completed_figures(
+            natal_planets=natal_planets,
+            natal_special_points=natal_specials,
+            transit_planets=transit_planets,
+            transit_special_points=transit_specials,
+        )
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return ()
+    if not figures:
+        return ()
+    natal_meta = _body_metadata([*natal_planets, *natal_specials])
+    transit_meta = _body_metadata([*transit_planets, *transit_specials])
+    exact_utc = datetime.combine(target_date, time(12, 0), tzinfo=ZoneInfo(target_timezone)).astimezone(timezone.utc)
+    seen_pairs: set[tuple[str, str]] = set()
+    facts: list[RawPhysicalFact] = []
+    for fig in figures:
+        trigger_raw = fig.trigger_body
+        if not trigger_raw:
+            continue
+        prefixed_label = f"Transit_{trigger_raw}"
+        trigger_edges = [
+            edge for edge in fig.edges
+            if edge.planet_a in {trigger_raw, prefixed_label} or edge.planet_b in {trigger_raw, prefixed_label}
+        ]
+        trigger_orb = max((float(edge.orb) for edge in trigger_edges), default=float(fig.avg_orb))
+        if trigger_orb > _FIGURE_COMPLETION_MAX_TRIGGER_ORB:
+            continue
+        source_upper = _CANONICAL_BODY_UPPER.get(trigger_raw, trigger_raw.upper())
+        # Pick tightest trigger-edge natal partner (prefer natal apex if present).
+        partner_candidates: list[tuple[float, str]] = []
+        for edge in trigger_edges:
+            if edge.planet_a in {trigger_raw, prefixed_label}:
+                other = edge.planet_b
+            else:
+                other = edge.planet_a
+            if other not in {trigger_raw, prefixed_label}:
+                partner_candidates.append((float(edge.orb), other))
+        target_raw = (
+            fig.apex
+            if fig.apex and fig.apex not in {trigger_raw, prefixed_label}
+            else (min(partner_candidates)[1] if partner_candidates else None)
+        )
+        if not target_raw:
+            continue
+        target_upper = _CANONICAL_BODY_UPPER.get(target_raw, target_raw.upper())
+        if (source_upper, target_upper) in seen_pairs:
+            continue
+        seen_pairs.add((source_upper, target_upper))
+        t_meta = natal_meta.get(target_upper, {})
+        s_meta = transit_meta.get(source_upper, {})
+        target_house = t_meta.get("house")
+        target_type = "angle" if target_upper in _ANGLE_BODY_UPPER else "natal_planet"
+        strength = round(max(0.65, min(1.0, 1.0 - 0.2 * (trigger_orb / _FIGURE_COMPLETION_MAX_TRIGGER_ORB))), 4)
+        is_peak = _is_figure_anchor_peak(source_upper, fig.type, trigger_orb)
+        facts.append(
+            RawPhysicalFact(
+                technique="figure_completion",
+                technique_family="transit",
+                source_key=source_upper,
+                target_key=target_upper,
+                target_type=target_type,
+                target_salience=_figure_target_salience(target_upper, target_house),
+                aspect_type=None,
+                orb=round(trigger_orb, 4),
+                event_class="figure_completion",
+                house=target_house,
+                exact_at=exact_utc if is_peak else None,
+                phase="exact" if is_peak else "supporting",
+                active_from=exact_utc,
+                active_until=exact_utc,
+                data_quality="valid",
+                birth_time_mode=resolution.mode,
+                birth_time_robustness="robust",
+                technical_spheres=(),
+                polarity=_FIGURE_POLARITY.get(fig.type, "mixed"),
+                strength=strength,
+                temporal_role="anchor_today" if is_peak else "supporting",
+                producer="activation",
+                provenance_ids=(fig.id,),
+                source_retrograde=s_meta.get("retrograde"),
+                target_sign=t_meta.get("sign"),
+                target_house=target_house,
+                target_retrograde=t_meta.get("retrograde"),
+                figure_name=fig.title_ru,
+            )
+        )
+    return tuple(facts)
 
 
 # START_BLOCK: PROFILE_BOUNDARY
@@ -297,6 +503,7 @@ async def calculate_today_convergence(
     except TodayConvergenceRuntimeError:
         return _unavailable(target_date=target_date, stage="profile", reason="profile:invalid")
 
+    selected_client = get_solarsage_client() if client is None else client
     try:
         batch = await _request_activation_grid(
             profile_values=values,
@@ -304,7 +511,7 @@ async def calculate_today_convergence(
             target_date=target_date,
             target_timezone=target_timezone,
             current_location=current_location,
-            client=client,
+            client=selected_client,
         )
     except SolarSageClientError:
         return _unavailable(
@@ -334,8 +541,17 @@ async def calculate_today_convergence(
             birth_time=resolution,
         )
 
+    figure_facts = await _figure_completion_facts(
+        profile_values=values,
+        resolution=resolution,
+        target_date=target_date,
+        target_timezone=target_timezone,
+        selected_client=selected_client,
+    )
+    pipeline_facts = facts.facts + figure_facts if figure_facts else facts.facts
+
     pipeline = run_canonical_today_pipeline(
-        facts.facts,
+        pipeline_facts,
         target_date,
         target_timezone,
         delta_trigger_semantic_keys,

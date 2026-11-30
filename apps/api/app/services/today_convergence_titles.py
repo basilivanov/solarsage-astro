@@ -51,6 +51,41 @@ _SLOW_TECHNIQUES = frozenset({
     "solar_return",
     "lunar_return",
 })
+_V3_EVENT_CLASSES = frozenset({
+    "planetary_station",
+    "eclipse_window",
+    "figure_completion",
+    "annual_profection",
+    "monthly_profection",
+    "timelord_period_change",
+    "solar_return",
+    "lunar_return",
+})
+
+_FEMININE_TRIGGER_PLANETS = frozenset({"MOON", "VENUS", "LILITH", "SELENA"})
+_NEUTER_TRIGGER_PLANETS = frozenset({"SUN"})
+
+_POINT_PREPOSITIONAL_RU: dict[str, tuple[str, str]] = {
+    "SUN": ("твоём", "Солнце"),
+    "MOON": ("твоей", "Луне"),
+    "MERCURY": ("твоём", "Меркурии"),
+    "VENUS": ("твоей", "Венере"),
+    "MARS": ("твоём", "Марсе"),
+    "JUPITER": ("твоём", "Юпитере"),
+    "SATURN": ("твоём", "Сатурне"),
+    "URANUS": ("твоём", "Уране"),
+    "NEPTUNE": ("твоём", "Нептуне"),
+    "PLUTO": ("твоём", "Плутоне"),
+    "LILITH": ("твоей", "Лилит"),
+    "SELENA": ("твоей", "Селене"),
+    "NORTH_NODE": ("твоём", "Северном узле"),
+    "SOUTH_NODE": ("твоём", "Южном узле"),
+    "ASC": ("твоём", "Асценденте"),
+    "MC": ("твоём", "Меридиане"),
+    "DSC": ("твоём", "Десценденте"),
+    "DESC": ("твоём", "Десценденте"),
+    "IC": ("твоём", "Надире"),
+}
 
 
 _POINT_ALIASES: dict[str, str] = {
@@ -58,6 +93,7 @@ _POINT_ALIASES: dict[str, str] = {
     "NORTH NODE": "NORTH_NODE",
     "SOUTHNODE": "SOUTH_NODE",
     "SOUTH NODE": "SOUTH_NODE",
+    "DESC": "DSC",
 }
 
 
@@ -68,12 +104,25 @@ def _normalized_key(value: object) -> str:
     return _POINT_ALIASES.get(clean, clean)
 
 
+def _valid_house(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int) and 1 <= value <= 12:
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        parsed = int(value.strip())
+        if 1 <= parsed <= 12:
+            return parsed
+    return None
+
+
 # START_BLOCK: DRIVER_ELIGIBILITY
 def _has_honest_driver(unit: Mapping[str, Any]) -> bool:
     source = _normalized_key(unit.get("source_key"))
     target = _normalized_key(unit.get("target_key"))
     target_type = str(unit.get("target_type") or "").casefold()
     aspect = str(unit.get("aspect_type") or "").strip()
+    event_class = str(unit.get("event_class") or "").strip().casefold()
     technique = str(
         unit.get("technique")
         or unit.get("technique_family")
@@ -87,10 +136,19 @@ def _has_honest_driver(unit: Mapping[str, Any]) -> bool:
         or target in ANGLE_LABELS_RU
         or target in LOT_LABELS_RU
     )
+    house_val = _valid_house(unit.get("profection_house")) or _valid_house(unit.get("house"))
     structural_target = target_type in _STRUCTURAL_TARGET_TYPES and bool(
-        target or unit.get("house") is not None
+        target or house_val is not None
     )
 
+    if event_class == "eclipse_window":
+        return target_is_named or structural_target or source == "ECLIPSE"
+    if event_class == "figure_completion":
+        return source_is_planet
+    if event_class == "planetary_station":
+        return source_is_planet or target_is_named
+    if event_class in _V3_EVENT_CLASSES:
+        return source_is_planet or target_is_named or (target_type == "house" and house_val is not None)
     if aspect:
         return source_is_planet and (target_is_named or structural_target)
     if technique in _SLOW_TECHNIQUES:
@@ -100,6 +158,82 @@ def _has_honest_driver(unit: Mapping[str, Any]) -> bool:
 
 
 # START_BLOCK: TITLE_PROJECTION
+def _v3_native_title(unit: Mapping[str, Any]) -> str | None:
+    event_class = str(unit.get("event_class") or "").strip().casefold()
+    technique_horizon = str(unit.get("technique_horizon") or unit.get("technique_family") or unit.get("technique") or "").strip().casefold()
+    source = _normalized_key(unit.get("source_key"))
+    target = _normalized_key(unit.get("target_key"))
+    target_type = str(unit.get("target_type") or "").strip().casefold()
+    house_val = _valid_house(unit.get("profection_house")) or _valid_house(unit.get("house"))
+    if house_val is None and target_type == "house":
+        house_val = _valid_house(unit.get("target_key"))
+
+    if event_class == "planetary_station":
+        planet = PLANET_NOMINATIVE_RU.get(source) or PLANET_NOMINATIVE_RU.get(target)
+        if not planet:
+            return None
+        direction = str(unit.get("station_direction") or "").strip().casefold()
+        if "retro" in direction or direction == "r":
+            return f"{planet} разворачивается в ретроградное движение"
+        if "direct" in direction or direction == "d":
+            return f"{planet} возвращается в прямое движение"
+        return f"{planet} останавливается в развороте"
+
+    if event_class == "eclipse_window":
+        eclipse_kind = str(unit.get("eclipse_kind") or "").strip().casefold()
+        prefix = "Солнечное затмение" if eclipse_kind == "solar" else ("Лунное затмение" if eclipse_kind == "lunar" else "Затмение")
+        prep = _POINT_PREPOSITIONAL_RU.get(target)
+        if prep is not None:
+            poss, noun = prep
+            return f"{prefix} на {poss} {noun}"
+        if target_type == "house" and house_val is not None:
+            return f"{prefix} в твоём {house_val}-м доме"
+        return prefix
+
+    if event_class == "figure_completion":
+        planet = PLANET_NOMINATIVE_RU.get(source)
+        if not planet:
+            return None
+        adj = "Транзитное" if source in _NEUTER_TRIGGER_PLANETS else ("Транзитная" if source in _FEMININE_TRIGGER_PLANETS else "Транзитный")
+        figure_name = str(unit.get("figure_name") or "").strip()
+        if figure_name:
+            return f"{adj} {planet} достраивает твой {figure_name}"
+        return f"{adj} {planet} достраивает аспектную фигуру"
+
+    if event_class == "annual_profection":
+        lord = _normalized_key(unit.get("lord_of_year"))
+        lord_ru = PLANET_NOMINATIVE_RU.get(lord) or PLANET_NOMINATIVE_RU.get(source) or PLANET_NOMINATIVE_RU.get(target)
+        if target_type == "house" and house_val is not None:
+            return f"Годовая профекция: {house_val}-й дом"
+        if lord_ru:
+            return f"Профекция года: {lord_ru} в фокусе"
+        if house_val is not None:
+            return f"Годовая профекция: {house_val}-й дом"
+        return None
+
+    if event_class == "timelord_period_change" or technique_horizon == "firdar":
+        planet = PLANET_NOMINATIVE_RU.get(source) or PLANET_NOMINATIVE_RU.get(target)
+        if planet:
+            return f"Фирдар: {planet} — тема периода"
+        return None
+
+    if event_class == "monthly_profection" or technique_horizon == "profection":
+        if target_type == "house" and house_val is not None:
+            return f"Месячная профекция: {house_val}-й дом"
+        planet = PLANET_NOMINATIVE_RU.get(source) or PLANET_NOMINATIVE_RU.get(target)
+        if planet:
+            return f"Профекция: {planet} в фокусе"
+        return None
+
+    if event_class in {"solar_return", "lunar_return"} and source not in PLANET_NOMINATIVE_RU and target not in PLANET_NOMINATIVE_RU:
+        if target_type == "house" and house_val is not None:
+            label = "Соляр" if event_class == "solar_return" else "Лунар"
+            return f"{label}: фокус на {house_val}-м доме"
+        return None
+
+    return None
+
+
 def build_today_convergence_event_title(unit: Mapping[str, Any]) -> str | None:
     # START_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-TITLES.build_today_convergence_event_title
     # purpose: Build one localized title from a normalized factor unit.
@@ -112,13 +246,17 @@ def build_today_convergence_event_title(unit: Mapping[str, Any]) -> str | None:
     if not isinstance(unit, Mapping) or not _has_honest_driver(unit):
         return None
 
-    factor = dict(unit)
-    # CanonicalUnit stores the family in technique_horizon; the title builder
-    # accepts the older technique/technique_family names as well.
-    factor.setdefault("technique", factor.get("technique_horizon"))
-    factor.setdefault("technique_family", factor.get("technique_horizon"))
-    human_title, _technical_title = build_event_title(factor)
-    clean_title = sanitize_narrative_text(human_title)
+    native = _v3_native_title(unit)
+    if native is not None:
+        clean_title = sanitize_narrative_text(native)
+    else:
+        factor = dict(unit)
+        # CanonicalUnit stores the family in technique_horizon; the title builder
+        # accepts the older technique/technique_family names as well.
+        factor.setdefault("technique", factor.get("technique_horizon"))
+        factor.setdefault("technique_family", factor.get("technique_horizon"))
+        human_title, _technical_title = build_event_title(factor)
+        clean_title = sanitize_narrative_text(human_title)
     if clean_title is None or check_public_title_eligibility(clean_title) is not None:
         return None
     if clean_title.casefold() in {"планета", "планета планета", "жребий"}:

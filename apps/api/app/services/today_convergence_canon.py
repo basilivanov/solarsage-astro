@@ -67,6 +67,8 @@ _PRODUCT_SPHERES_FILENAME = "product_spheres.v1.yml"
 _ASPECT_FILENAME = "aspect_rules.v1.yml"
 _THEME_FILENAME = "today_convergence_themes.v1.yml"
 _RARE_TRANSIT_SOURCES = frozenset({"JUPITER", "SATURN", "URANUS", "NEPTUNE", "PLUTO"})
+_SLOW_TRANSIT_POINTS = frozenset({"NORTH_NODE", "SOUTH_NODE", "LILITH", "SELENA"})
+_RARE_STATION_SOURCES = frozenset({"MARS", "JUPITER", "SATURN", "URANUS", "NEPTUNE", "PLUTO"})
 
 
 @dataclass(frozen=True)
@@ -178,6 +180,7 @@ class TodayConvergenceCanon:
     theme_labels: Mapping[str, str]
     technical_sphere_themes: Mapping[str, tuple[str, ...]]
     target_planet_themes: Mapping[str, tuple[str, ...]]
+    house_themes: Mapping[int, tuple[str, ...]]
     tone_policy: TonePolicyCanon
     birth_time: BirthTimeCanon
 
@@ -339,6 +342,34 @@ def _theme_labels_mapping(value: Any, known_themes: set[str]) -> dict[str, str]:
         result[key] = _text(raw_label, "theme_labels")
     if set(result) != known_themes:
         _fail("theme_labels")
+    return result
+
+
+def _house_themes_mapping(value: Any, known_themes: set[str]) -> dict[int, tuple[str, ...]]:
+    mapping = _require_mapping(value, "theme_house_keys")
+    if not mapping:
+        _fail("theme_house_keys")
+    result: dict[int, tuple[str, ...]] = {}
+    for raw_key, raw_values in mapping.items():
+        if isinstance(raw_key, bool):
+            _fail("theme_house_keys")
+        if isinstance(raw_key, int):
+            house = raw_key
+        elif isinstance(raw_key, str) and raw_key.strip().isdigit():
+            house = int(raw_key.strip())
+        else:
+            _fail("theme_house_keys")
+        if not 1 <= house <= 12 or house in result:
+            _fail("theme_house_keys")
+        values = _string_tuple(raw_values, "theme_house_keys")
+        normalized_values = tuple(_normalized_theme_token(item, "theme_house_keys") for item in values)
+        if len(normalized_values) != len(set(normalized_values)):
+            _fail("theme_house_keys")
+        if set(normalized_values) - known_themes:
+            _fail("theme_reference")
+        result[house] = normalized_values
+    if set(result) != set(range(1, 13)):
+        _fail("theme_house_keys")
     return result
 
 
@@ -668,6 +699,7 @@ def load_today_convergence_canon(canon_dir: Path | None = None) -> TodayConverge
             "theme_labels",
             "technical_sphere_themes",
             "target_planet_themes",
+            "house_themes",
         },
         "theme_top_keys",
     )
@@ -675,7 +707,7 @@ def load_today_convergence_canon(canon_dir: Path | None = None) -> TodayConverge
         _fail("theme_schema_version")
     if theme.get("status") != "frozen_w1":
         _fail("theme_status")
-    if theme.get("formula_version") != "today-convergence-2":
+    if theme.get("formula_version") != "today-convergence-3":
         _fail("theme_formula_version")
     theme_canonical_order = tuple(
         _normalized_theme_token(value, "theme_order")
@@ -687,6 +719,7 @@ def load_today_convergence_canon(canon_dir: Path | None = None) -> TodayConverge
     theme_labels = _theme_labels_mapping(theme["theme_labels"], known_themes)
     technical_sphere_themes = _theme_mapping(theme["technical_sphere_themes"], "theme_technical_keys", uppercase_keys=False)
     target_planet_themes = _theme_mapping(theme["target_planet_themes"], "theme_target_keys", uppercase_keys=True)
+    house_themes = _house_themes_mapping(theme["house_themes"], known_themes)
     if any(set(values) - known_themes for values in technical_sphere_themes.values()):
         _fail("theme_reference")
     if any(set(values) - known_themes for values in target_planet_themes.values()):
@@ -707,7 +740,7 @@ def load_today_convergence_canon(canon_dir: Path | None = None) -> TodayConverge
         _fail("schema_version")
     if today.get("status") != "frozen_w1":
         _fail("status")
-    if today.get("formula_version") != "today-convergence-2":
+    if today.get("formula_version") != "today-convergence-3":
         _fail("formula_version")
 
     tone_policy_raw = _require_mapping(today["tone_policy"], "tone_policy_mapping")
@@ -963,6 +996,17 @@ def load_today_convergence_canon(canon_dir: Path | None = None) -> TodayConverge
     }
     if not orb_profile:
         _fail("orb_profile")
+    inputs_raw = today.get("inputs")
+    if isinstance(inputs_raw, Mapping):
+        orb_cfg = inputs_raw.get("orb")
+        if isinstance(orb_cfg, Mapping) and "extra_source_max_orb" in orb_cfg:
+            extra_raw = _require_mapping(orb_cfg["extra_source_max_orb"], "orb_profile")
+            for key, value in extra_raw.items():
+                norm_key = _normal_source(_text(key, "orb_source"))
+                orb_val = _finite_number(value, "orb_value")
+                if norm_key is None or orb_val <= 0:
+                    _fail("orb_value")
+                orb_profile[norm_key] = orb_val
     if None in orb_profile or any(value <= 0 for value in orb_profile.values()):
         _fail("orb_value")
     if not _RARE_TRANSIT_SOURCES.issubset(orb_profile):
@@ -976,7 +1020,7 @@ def load_today_convergence_canon(canon_dir: Path | None = None) -> TodayConverge
     return TodayConvergenceCanon(
         schema_version="today_convergence.v1",
         status="frozen_w1",
-        formula_version="today-convergence-2",
+        formula_version="today-convergence-3",
         canonical_spheres=canonical_spheres,
         product_schema_version=product_schema_version,
         product_status=product_status,
@@ -1003,6 +1047,7 @@ def load_today_convergence_canon(canon_dir: Path | None = None) -> TodayConverge
         theme_labels=MappingProxyType(theme_labels),
         technical_sphere_themes=MappingProxyType(technical_sphere_themes),
         target_planet_themes=MappingProxyType(target_planet_themes),
+        house_themes=MappingProxyType(house_themes),
         tone_policy=tone_policy,
         birth_time=birth_time_canon,
     )
@@ -1174,10 +1219,13 @@ def map_factor_to_theme_keys(
     technical_spheres: Sequence[str] | None = None,
     source_key: str | None = None,
     target_key: str | None = None,
+    *,
+    target_type: str | None = None,
+    house: int | None = None,
 ) -> tuple[str, ...]:
     # START_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-CANON.map_factor_to_theme_keys
     # purpose: Project physical and technical factors through the versioned narrow-theme registry.
-    # inputs: canon plus optional technical, source, and target keys.
+    # inputs: canon plus optional technical, source, target, target_type, and house keys.
     # returns: de-duplicated theme keys in registry canonical order; unknown input returns ().
     # side_effects: none; registry is already materialized in canon.
     # emitted_logs: none.
@@ -1190,10 +1238,20 @@ def map_factor_to_theme_keys(
         technical_values = technical_spheres
     for value in technical_values:
         mapped.update(canon.technical_sphere_themes.get(str(value).strip().lower(), ()))
+    planet_mapped: set[str] = set()
     for value in (source_key, target_key):
         key = _normal_source(value)
         if key is not None:
-            mapped.update(canon.target_planet_themes.get(key, ()))
+            planet_mapped.update(canon.target_planet_themes.get(key, ()))
+    mapped.update(planet_mapped)
+    normalized_target_type = str(target_type or "").strip().lower()
+    if (
+        isinstance(house, int)
+        and not isinstance(house, bool)
+        and 1 <= house <= 12
+        and (normalized_target_type == "house" or not planet_mapped)
+    ):
+        mapped.update(canon.house_themes.get(house, ()))
     return tuple(theme for theme in canon.theme_canonical_order if theme in mapped)
 
 
@@ -1269,16 +1327,18 @@ def is_rare_source(
     # error_behavior: unknown event classes/aspects return False.
     # END_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-CANON.is_rare_source
     event_key = _normal_event_class(event_class)
+    source = _normal_source(source_key)
     if event_key is not None:
         if event_class_significance(canon, event_key) is not True:
             return False
         if event_key in canon.rare_anchor_excluded:
             return False
+        if event_key == "planetary_station":
+            return source in _RARE_STATION_SOURCES
         if event_key in canon.rare_anchor_event_classes:
             return True
     family = _normal_technique_family(technique_family)
-    source = _normal_source(source_key)
-    if family == "transit" and source in canon.rare_transit_sources and aspect_weight(canon, aspect_type) is not None:
+    if family == "transit" and source in (canon.rare_transit_sources | _SLOW_TRANSIT_POINTS) and aspect_weight(canon, aspect_type) is not None:
         return True
     return False
 
@@ -1301,15 +1361,19 @@ def hero_confirmation_policy(
     event_key = _normal_event_class(event_class)
     if event_key is not None and event_class_significance(canon, event_key) is not True:
         return False
+    source = _normal_source(source_key)
+    if event_key in {"eclipse_window", "figure_completion"}:
+        return True
+    if event_key == "planetary_station":
+        return source in _RARE_STATION_SOURCES
     if is_fast_source(canon, source_key):
         return bool(canon.fast_policy["hero_confirmation"])
     family = _normal_technique_family(technique_family)
     if family in {"firdar", "profection", "timelord"}:
         return True
-    source = _normal_source(source_key)
     if source in canon.slow_sources:
         return bool(canon.slow_policy["hero_confirmation"])
-    if source in canon.rare_transit_sources:
+    if source in (canon.rare_transit_sources | _SLOW_TRANSIT_POINTS):
         return True
     return source in {"SUN", "MARS"}
 

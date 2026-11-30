@@ -452,14 +452,15 @@ async def _serve_day(
                 detail={"code": "INVALID_USER_TIMEZONE", "reason": exc.code},
             ) from None
         # For past dates (< local_today):
-        # - Missing snapshot, profile_hash mismatch, or formula_version mismatch -> unavailable (never recalculate).
-        # - canon_hash-only mismatch (e.g. additive canon rules) -> preserve and project historical snapshot
+        # - Missing snapshot, profile_hash mismatch, or unsupported formula_version -> unavailable (never recalculate).
+        # - Historical today-convergence-2 and canon_hash-only mismatch -> preserve and project historical snapshot
         #   safely below, degrading to unavailable only if projection fails.
         past_date = target_date < local_today
+        compatible_past_formula_versions = frozenset({formula_version, "today-convergence-2"})
         if past_date and (
             snapshot is None
             or snapshot.profile_hash != profile_hash
-            or snapshot.formula_version != formula_version
+            or snapshot.formula_version not in compatible_past_formula_versions
         ):
             payload = project_empty_payload(
                 target_date=target_date,
@@ -532,7 +533,7 @@ async def _serve_day(
 
         # Validate deterministic snapshot compatibility BEFORE acquiring or launching a
         # narrative lease so legacy incompatible snapshots never trigger LLM work.
-        if snapshot.canon_hash != canon_hash:
+        if snapshot.canon_hash != canon_hash or snapshot.formula_version != formula_version:
             project_snapshot_payload(snapshot, None, access_state)
 
         payload, retry_at = await _project_full_day(

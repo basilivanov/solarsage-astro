@@ -116,8 +116,8 @@ def _snapshot(user_id, *, target_date: date = TARGET_DATE, profile_hash: str = P
         profile_hash=profile_hash,
         input_hash="i" * 64,
         canon_hash="c" * 64,
-        formula_version="today-convergence-2",
-        calculation_version="ss-calc-1.3.0",
+        formula_version="today-convergence-3",
+        calculation_version="ss-calc-2.0.0",
         ephemeris_artifact_id="ephemeris-1",
         birth_time_mode="exact",
         birth_time_range={"start": "14:30", "end": "14:30"},
@@ -226,14 +226,14 @@ def _install_access(monkeypatch, state: str) -> AsyncMock:
 
 def _install_profile_hash(monkeypatch) -> None:
     monkeypatch.setattr("app.api.day.compute_today_profile_hash", lambda profile, resolution: PROFILE_HASH)
-    # Stored-test snapshots carry canon_hash "c"*64 / formula "today-convergence-2";
+    # Stored-test snapshots carry canon_hash "c"*64 / formula "today-convergence-3";
     # pin the serve-path canon identity to the same values so they count as fresh.
     monkeypatch.setattr(
         "app.api.day.compute_today_convergence_canon_hash", lambda *args, **kwargs: "c" * 64
     )
     monkeypatch.setattr(
         "app.api.day.load_today_convergence_canon",
-        lambda *args, **kwargs: SimpleNamespace(formula_version="today-convergence-2"),
+        lambda *args, **kwargs: SimpleNamespace(formula_version="today-convergence-3"),
     )
 
 
@@ -698,6 +698,92 @@ async def test_stale_canon_snapshot_is_superseded_on_today(
     calculate.assert_awaited_once()
     supersede.assert_awaited_once()
     assert supersede.await_args.args[2] == stale.id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("access_mode", ["full", "preview"])
+async def test_past_date_with_historical_v2_snapshot_is_preserved_without_recalc(
+    async_client, db_session, make_initdata, monkeypatch, access_mode: str
+) -> None:
+    user = await _login_onboarded_user(
+        async_client,
+        db_session,
+        make_initdata,
+        user_id=60118 if access_mode == "full" else 60119,
+    )
+    historical = _snapshot(user.id)
+    historical.formula_version = "today-convergence-2"
+    historical.calculation_version = "ss-calc-1.3.0"
+    historical.canon_hash = "0" * 64
+    _install_access(monkeypatch, access_mode)
+    _install_profile_hash(monkeypatch)
+    _install_local_today(monkeypatch, TARGET_DATE + timedelta(days=1))
+    _install_current_snapshot(monkeypatch, historical)
+    lease = _install_lease(monkeypatch, historical, initial_status="ready")
+    calculate = AsyncMock(side_effect=AssertionError("past v2 snapshot recalculated"))
+    supersede = AsyncMock(side_effect=AssertionError("past v2 snapshot superseded"))
+    monkeypatch.setattr("app.api.day.calculate_today_convergence", calculate)
+    monkeypatch.setattr("app.api.day.TodaySnapshotService.publish_superseding", supersede)
+
+    response = await async_client.get(f"/api/day/{TARGET_DATE.isoformat()}")
+    payload = response.json()
+
+    assert response.status_code == 200, response.text
+    assert payload["state"] == "convergence_today"
+    assert payload["snapshotId"] == str(historical.id)
+    assert payload["formulaVersion"] == "today-convergence-2"
+    assert payload["calculationVersion"] == "ss-calc-1.3.0"
+    if access_mode == "full":
+        assert payload["contentState"] == "ready"
+        assert payload["convergences"][0]["sphere"] == "work"
+        lease["acquire_mock"].assert_not_awaited()
+    else:
+        assert payload["contentState"] == "not_needed"
+        assert payload["previewTeaser"]["spheres"] == ["work"]
+    calculate.assert_not_awaited()
+    supersede.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_today_with_historical_v2_snapshot_supersedes_to_v3(
+    async_client, db_session, make_initdata, monkeypatch
+) -> None:
+    user = await _login_onboarded_user(async_client, db_session, make_initdata, user_id=60120)
+    historical = _snapshot(user.id)
+    historical.formula_version = "today-convergence-2"
+    historical.calculation_version = "ss-calc-1.3.0"
+    historical.canon_hash = "0" * 64
+    fresh = _snapshot(user.id)
+    _install_access(monkeypatch, "full")
+    _install_profile_hash(monkeypatch)
+    _install_local_today(monkeypatch)
+    _install_current_snapshot(monkeypatch, historical)
+    _install_lease(monkeypatch, fresh)
+    supersede = AsyncMock(
+        return_value=TodaySnapshotPublication(snapshot=fresh, outcome="published")
+    )
+    monkeypatch.setattr("app.api.day.TodaySnapshotService.publish_superseding", supersede)
+    built = object.__new__(TodayConvergenceCalculationBuilt)
+    calculate = AsyncMock(return_value=built)
+    monkeypatch.setattr("app.api.day.calculate_today_convergence", calculate)
+    monkeypatch.setattr(
+        "app.api.day.build_today_convergence_snapshot_document",
+        lambda profile, result: object(),
+    )
+    generate = AsyncMock(
+        return_value=TodayNarrativeSuccess(content_json={}, output_tokens=1, latency_ms=1)
+    )
+    monkeypatch.setattr("app.api.day.generate_today_narrative", generate)
+
+    response = await async_client.get(f"/api/day/{TARGET_DATE.isoformat()}")
+    payload = response.json()
+
+    assert response.status_code == 200, response.text
+    assert payload["snapshotId"] == str(fresh.id)
+    assert payload["formulaVersion"] == "today-convergence-3"
+    calculate.assert_awaited_once()
+    supersede.assert_awaited_once()
+    assert supersede.await_args.args[2] == historical.id
 # END_BLOCK: STALE_CANON_REGRESSION
 
 

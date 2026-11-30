@@ -207,6 +207,117 @@ def _has_physical_identity(identity: tuple[str, ...]) -> bool:
     return all(identity[index] for index in (0, 1, 2, 4, 5))
 
 
+_POINT_ALIASES: dict[str, str] = {
+    "NORTHNODE": "NORTH_NODE",
+    "NORTH NODE": "NORTH_NODE",
+    "SOUTHNODE": "SOUTH_NODE",
+    "SOUTH NODE": "SOUTH_NODE",
+    "DESC": "DSC",
+    "DESCENDANT": "DSC",
+    "ASCENDANT": "ASC",
+    "MIDHEAVEN": "MC",
+    "IMUMCOELI": "IC",
+    "LILITHMEAN": "LILITH",
+    "MEANLILITH": "LILITH",
+    "SELENAWHITEMOON": "SELENA",
+    "WHITEMOONSELENA": "SELENA",
+}
+
+
+def _canonical_point(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip().upper()
+    for prefix in ("TRANSIT_", "NATAL_"):
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+    if not text:
+        return None
+    compact = text.replace("-", "").replace(" ", "")
+    return _POINT_ALIASES.get(text) or _POINT_ALIASES.get(compact) or text
+
+
+def _unanimous_bool(observations: Sequence[_Observation], extractor) -> bool | None:
+    values = [extractor(item) for item in observations]
+    if all(type(value) is bool for value in values) and len(set(values)) == 1:
+        return bool(values[0])
+    return None
+
+
+def _unanimous_house(observations: Sequence[_Observation], extractor) -> int | None:
+    values = [extractor(item) for item in observations]
+    if all(not isinstance(value, bool) and isinstance(value, int) and 1 <= value <= 12 for value in values):
+        unique = set(values)
+        if len(unique) == 1:
+            return int(values[0])
+    return None
+
+
+def _unanimous_house_tuple(observations: Sequence[_Observation], extractor) -> tuple[int, ...]:
+    extracted: list[tuple[int, ...]] = []
+    for item in observations:
+        raw = extractor(item)
+        if raw is None or isinstance(raw, (str, bytes)) or not isinstance(raw, Sequence):
+            return ()
+        houses: list[int] = []
+        for entry in raw:
+            if isinstance(entry, bool) or not isinstance(entry, int) or not 1 <= entry <= 12:
+                return ()
+            if entry not in houses:
+                houses.append(entry)
+        extracted.append(tuple(houses))
+    if extracted and all(entry == extracted[0] for entry in extracted[1:]):
+        return extracted[0]
+    return ()
+
+
+def _unanimous_text(observations: Sequence[_Observation], extractor, *, lowercase: bool = False) -> str | None:
+    values: list[str] = []
+    for item in observations:
+        raw = extractor(item)
+        if not isinstance(raw, str) or not raw.strip():
+            return None
+        cleaned = raw.strip().lower() if lowercase else raw.strip()
+        values.append(cleaned)
+    return values[0] if values and len(set(values)) == 1 else None
+
+
+def _unanimous_point(observations: Sequence[_Observation], extractor) -> str | None:
+    values = [_canonical_point(extractor(item)) for item in observations]
+    if all(value is not None for value in values) and len(set(values)) == 1:
+        return values[0]
+    return None
+
+
+def _target_salience(
+    *,
+    target_type: str,
+    target_key: str,
+    house: int | None,
+    target_house: int | None,
+    chart_ruler: str | None,
+    target_ruled_houses: tuple[int, ...],
+) -> float:
+    canonical_target = _canonical_point(target_key)
+    if target_type == "house":
+        house_num = target_house if target_house is not None else house
+        if house_num is None and target_key.strip().isdigit():
+            parsed = int(target_key.strip())
+            if 1 <= parsed <= 12:
+                house_num = parsed
+        return 0.80 if house_num in {1, 4, 7, 10} else 0.60
+    if canonical_target in {"SUN", "MOON", "ASC", "MC"} or (chart_ruler is not None and canonical_target == chart_ruler):
+        return 1.00
+    if canonical_target in {"MERCURY", "VENUS", "MARS", "DSC", "IC"} or bool(set(target_ruled_houses) & {1, 2, 7, 10}):
+        return 0.80
+    if canonical_target in {"JUPITER", "SATURN", "NORTH_NODE", "SOUTH_NODE", "LILITH", "SELENA"}:
+        return 0.55
+    if canonical_target in {"URANUS", "NEPTUNE", "PLUTO"}:
+        effective_house = target_house if target_house is not None else house
+        return 0.75 if effective_house in {1, 4, 7, 10} else 0.35
+    return 0.70
+
+
 def _event_class(technique: str, aspect: str | None) -> str | None:
     if technique in {"firdar_major", "firdar_minor"}:
         return "timelord_period_change"
@@ -216,6 +327,14 @@ def _event_class(technique: str, aspect: str | None) -> str | None:
         return "lunar_return"
     if technique == "monthly_profection":
         return "monthly_profection"
+    if technique == "annual_profection":
+        return "annual_profection"
+    if technique == "eclipse_window":
+        return "eclipse_window"
+    if technique == "planetary_station":
+        return "planetary_station"
+    if technique == "figure_completion":
+        return "figure_completion"
     if technique in {"transit_planet_in_house", "planet_in_house"}:
         return "house_ingress"
     if aspect is not None:
@@ -360,17 +479,29 @@ def _sect_is_stable(observations: Sequence[_Observation]) -> bool:
     return all(type(value) is bool for value in values) and len(set(values)) == 1
 
 
-def _margin_is_stable(observations: Sequence[_Observation]) -> str | None:
+def _margin_values(observation: _Observation, canon: Any) -> tuple[float | None, float | None]:
+    debug = observation.activation.debug
+    max_orb = debug.get("max_orb")
+    speed = debug.get("target_speed_deg_per_hour")
+    if observation.technique == "eclipse_window":
+        if "max_orb" not in debug or max_orb is None:
+            max_orb = canon.orb_profile.get("ECLIPSE", 2.0)
+        if "target_speed_deg_per_hour" not in debug or speed is None:
+            speed = 0.0
+    if not _finite(max_orb) or float(max_orb) <= 0 or not _finite(speed) or float(speed) < 0:
+        return None, None
+    return float(max_orb), float(speed)
+
+
+def _margin_is_stable(observations: Sequence[_Observation], canon: Any) -> str | None:
     if not observations[0].aspect:
         return None
     metadata: list[tuple[float, float]] = []
     for observation in observations:
-        debug = observation.activation.debug
-        max_orb = debug.get("max_orb")
-        speed = debug.get("target_speed_deg_per_hour")
-        if not _finite(max_orb) or float(max_orb) <= 0 or not _finite(speed) or float(speed) < 0:
+        max_orb, speed = _margin_values(observation, canon)
+        if max_orb is None or speed is None:
             return "orb_metadata_missing"
-        metadata.append((float(max_orb), float(speed)))
+        metadata.append((max_orb, speed))
     if any(item != metadata[0] for item in metadata[1:]):
         tolerance = 1e-9
         if any(abs(item[0] - metadata[0][0]) > tolerance or abs(item[1] - metadata[0][1]) > tolerance for item in metadata[1:]):
@@ -395,6 +526,71 @@ def _representative_fact(
     observed_houses = {item.activation.house for item in observations}
     house = observed_houses.pop() if len(observed_houses) == 1 else None
     exact_at = representative.windows[1]
+
+    source_retrograde = _unanimous_bool(observations, lambda obs: obs.activation.debug.get("source_retrograde"))
+    target_sign = _unanimous_text(observations, lambda obs: obs.activation.debug.get("target_sign"))
+    target_house = _unanimous_house(observations, lambda obs: obs.activation.debug.get("target_house"))
+    target_ruled_houses = _unanimous_house_tuple(
+        observations, lambda obs: obs.activation.debug.get("target_ruled_houses")
+    )
+    target_retrograde = _unanimous_bool(observations, lambda obs: obs.activation.debug.get("target_retrograde"))
+    chart_ruler = _unanimous_point(observations, lambda obs: obs.activation.debug.get("chart_ruler"))
+    applying = _unanimous_bool(
+        observations,
+        lambda obs: (
+            obs.activation.debug["applying"]
+            if "applying" in obs.activation.debug
+            else obs.activation.applying
+        ),
+    )
+    profection_house = _unanimous_house(
+        observations,
+        lambda obs: (
+            obs.activation.debug["profection_house"]
+            if "profection_house" in obs.activation.debug
+            else (obs.activation.house if obs.technique in {"annual_profection", "monthly_profection"} else None)
+        ),
+    )
+    lord_of_year = _unanimous_point(
+        observations,
+        lambda obs: (
+            obs.activation.debug.get("lord_of_year")
+            if obs.activation.debug.get("lord_of_year") is not None
+            else (
+                obs.activation.target_key
+                if obs.technique == "annual_profection" and _normalized(obs.activation.kind) == "lord_of_year"
+                else None
+            )
+        ),
+    )
+    station_direction = _unanimous_text(
+        observations,
+        lambda obs: (
+            obs.activation.debug.get("station_direction")
+            if obs.activation.debug.get("station_direction") is not None
+            else (
+                "retrograde"
+                if "retrograde" in _normalized(obs.activation.kind)
+                else ("direct" if "direct" in _normalized(obs.activation.kind) else None)
+            )
+        ),
+        lowercase=True,
+    )
+    station_sign = _unanimous_text(observations, lambda obs: obs.activation.debug.get("station_sign"))
+    eclipse_kind = _unanimous_text(
+        observations, lambda obs: obs.activation.debug.get("eclipse_kind"), lowercase=True
+    )
+    figure_name = _unanimous_text(observations, lambda obs: obs.activation.debug.get("figure_name"))
+
+    salience = _target_salience(
+        target_type=representative.target_type,
+        target_key=representative.target_key,
+        house=house,
+        target_house=target_house,
+        chart_ruler=chart_ruler,
+        target_ruled_houses=target_ruled_houses,
+    )
+
     roles = []
     for observation in observations:
         observed_exact_at = observation.windows[1]
@@ -407,7 +603,14 @@ def _representative_fact(
             active_from_date = observed_active_from.astimezone(target_tz).date()
         else:
             active_from_date = observed_active_from
-        if observed_date == target_date or active_from_date == target_date:
+        if observation.technique in {"eclipse_window", "planetary_station"}:
+            if observed_date == target_date or observation.phase == "exact":
+                role = "anchor_today"
+            else:
+                role = "supporting"
+        elif observation.technique == "annual_profection":
+            role = "background"
+        elif observed_date == target_date or active_from_date == target_date:
             role = "anchor_today"
         elif observation.phase in {"background", "period"}:
             role = "background"
@@ -425,7 +628,7 @@ def _representative_fact(
         source_key=representative.source_key,
         target_key=representative.target_key,
         target_type=representative.target_type,
-        target_salience=1.0,
+        target_salience=salience,
         aspect_type=representative.aspect,
         orb=orb,
         event_class=representative.event_class,
@@ -443,6 +646,19 @@ def _representative_fact(
         temporal_role=temporal_role,
         producer="activation",
         provenance_ids=provenance_ids,
+        source_retrograde=source_retrograde,
+        target_sign=target_sign,
+        target_house=target_house,
+        target_ruled_houses=target_ruled_houses,
+        target_retrograde=target_retrograde,
+        chart_ruler=chart_ruler,
+        applying=applying,
+        profection_house=profection_house,
+        lord_of_year=lord_of_year,
+        station_direction=station_direction,
+        station_sign=station_sign,
+        eclipse_kind=eclipse_kind,
+        figure_name=figure_name,
     )
 
 
@@ -512,16 +728,18 @@ def build_birth_time_facts(
         if resolution.mode != "exact" and not _sect_is_stable(matched):
             _excluded(reason_counts, "sect_changed_or_unknown")
             continue
-        metadata_reason = _margin_is_stable(matched) if resolution.mode != "exact" else None
+        metadata_reason = _margin_is_stable(matched, canon) if resolution.mode != "exact" else None
         if metadata_reason is not None:
             _excluded(reason_counts, metadata_reason)
             continue
         if resolution.mode != "exact" and matched[0].aspect:
-            max_orb = float(matched[0].activation.debug["max_orb"])
+            max_orb, _ = _margin_values(matched[0], canon)
+            assert max_orb is not None
             gap_hours = float(resolution.canonical_gap_hours or 0)
             for item in matched:
                 orb = float(item.activation.orb)
-                speed = float(item.activation.debug["target_speed_deg_per_hour"])
+                _, speed = _margin_values(item, canon)
+                assert speed is not None
                 if orb / max_orb + speed * gap_hours / max_orb > canon.orb_ratio_max:
                     metadata_reason = "orb_margin_exceeded"
                     break

@@ -1,7 +1,7 @@
 {
   "schema_version": "today_convergence_pipeline_probe.v1",
-  "probe_sha256": "47011cbce6a6f4125084f5a9d8f488848daa4f882be663a9c625df4525fd2ef0",
-  "formula_version": "today-convergence-2",
+  "probe_sha256": "88081c753a78d387365575666eba9e6fce5dddf8fc0d2e1c6977c66fde369536",
+  "formula_version": "today-convergence-3",
   "target_date": "2026-07-31",
   "raw_defaults": {
     "technique": "transit_to_natal",
@@ -68,7 +68,7 @@
         }
       ],
       "expected": {
-        "formula_version": "today-convergence-2",
+        "formula_version": "today-convergence-3",
         "state": "convergence_today",
         "ledger": {
           "event_ids": [
@@ -141,7 +141,7 @@
           }
         }
       },
-      "expected_sha256": "82e3568d9f72c2049fb008ee87569f493195e598d2d932b50f64f517596ff785"
+      "expected_sha256": "a2963adc4865d66298ddb6fcc2904c7daa5514731bb965b8f0d5e1e678797f45"
     },
     {
       "name": "quiet_mixed",
@@ -163,7 +163,7 @@
         }
       ],
       "expected": {
-        "formula_version": "today-convergence-2",
+        "formula_version": "today-convergence-3",
         "state": "quiet_day",
         "ledger": {
           "event_ids": [
@@ -212,7 +212,7 @@
           }
         }
       },
-      "expected_sha256": "812a95cef726ae162340efd32c3bf2f8934a60987a7105ee2ed4fc73cf97b3cd"
+      "expected_sha256": "ba18ce072036e36aa223067006e00883b2c587141d5cc7027556a0fe5324c2b9"
     },
     {
       "name": "rare_main_three_sphere_cap",
@@ -261,7 +261,7 @@
         }
       ],
       "expected": {
-        "formula_version": "today-convergence-2",
+        "formula_version": "today-convergence-3",
         "state": "quiet_day",
         "ledger": {
           "event_ids": [
@@ -318,15 +318,16 @@
             "hero_anchor_id": null,
             "hero_confirmation_id": null,
             "evidence_level": "medium",
-            "sphere": "health",
-            "facet": "recovery_isolation"
+            "sphere": "sport",
+            "facet": "physical_energy"
           }
         ],
         "tone": {
           "policy_version": "tone-candidate-0.1",
-          "day_tone": "steady",
+          "day_tone": "supportive",
           "selected_unit_ids": [
-            "evt_v1_7da3e493348a2bd3a075b70e26752aad",
+            "evt_v1_3a33744fe3fddbac7c85464f9047aafa",
+            "evt_v1_514f69c9b80b80be370f0c0006a6786c",
             "evt_v1_8298d553275270c92bbb423224d6c10f",
             "evt_v1_e6ae27bc7baf3eb81cc034740fd2fdcd"
           ]
@@ -334,31 +335,34 @@
         "selection": {
           "state": "quiet_day",
           "selected_unit_ids": [
-            "evt_v1_7da3e493348a2bd3a075b70e26752aad",
+            "evt_v1_3a33744fe3fddbac7c85464f9047aafa",
+            "evt_v1_514f69c9b80b80be370f0c0006a6786c",
             "evt_v1_8298d553275270c92bbb423224d6c10f",
             "evt_v1_e6ae27bc7baf3eb81cc034740fd2fdcd"
           ],
           "selected_spheres": [
             "work",
-            "health",
+            "communication",
+            "home_family",
             "sport"
           ],
           "main_event_id": "evt_v1_e6ae27bc7baf3eb81cc034740fd2fdcd",
           "impulse_ids": [
-            "evt_v1_7da3e493348a2bd3a075b70e26752aad",
+            "evt_v1_3a33744fe3fddbac7c85464f9047aafa",
+            "evt_v1_514f69c9b80b80be370f0c0006a6786c",
             "evt_v1_8298d553275270c92bbb423224d6c10f"
           ],
           "convergence_evidence_ids": [],
           "audit": {
             "candidate_convergence_count": 3,
-            "candidate_event_count": 3,
-            "selected_event_count": 3,
+            "candidate_event_count": 5,
+            "selected_event_count": 4,
             "steady_exclusion_count": 0,
-            "selection_cap_exclusion_count": 0
+            "selection_cap_exclusion_count": 1
           }
         }
       },
-      "expected_sha256": "e8e1ee7b07174ba0cac6d5b6281723b12e0f3fc21673f8c339c188ccfe2f61fc"
+      "expected_sha256": "1af206301fd8ac43772afbaf29af349ee339f8ebd80972a9dc36a3b68acda6f7"
     },
     {
       "name": "birth_time_robustness",
@@ -401,7 +405,7 @@
         }
       ],
       "expected": {
-        "formula_version": "today-convergence-2",
+        "formula_version": "today-convergence-3",
         "state": "quiet_day",
         "ledger": {
           "event_ids": [
@@ -442,14 +446,14 @@
             "evt_v1_e6ae27bc7baf3eb81cc034740fd2fdcd"
           ],
           "selected_spheres": [
+            "sport",
             "work",
-            "health",
-            "sport"
+            "health"
           ],
-          "main_event_id": "evt_v1_e6ae27bc7baf3eb81cc034740fd2fdcd",
+          "main_event_id": "evt_v1_81ed789ea5a370e3e94a0faf1d3ccb0b",
           "impulse_ids": [
-            "evt_v1_370185d53ecfa2dcf8f85f2952ffd1cc",
-            "evt_v1_81ed789ea5a370e3e94a0faf1d3ccb0b"
+            "evt_v1_e6ae27bc7baf3eb81cc034740fd2fdcd",
+            "evt_v1_370185d53ecfa2dcf8f85f2952ffd1cc"
           ],
           "convergence_evidence_ids": [],
           "audit": {
@@ -461,7 +465,7 @@
           }
         }
       },
-      "expected_sha256": "12fb2f5b37f741dee4299f953c0db33ec23a0dff2ec29d43753295f368a8daa9"
+      "expected_sha256": "31f628e8c73c22a9ac32c0d7c4fe9d3c88154468e4a9a156a957c8a022159314"
     },
     {
       "name": "edge_orb_and_duplicate",
@@ -493,7 +497,7 @@
         }
       ],
       "expected": {
-        "formula_version": "today-convergence-2",
+        "formula_version": "today-convergence-3",
         "state": "quiet_day",
         "ledger": {
           "event_ids": [
@@ -516,7 +520,7 @@
         "groups": [],
         "tone": {
           "policy_version": "tone-candidate-0.1",
-          "day_tone": "steady",
+          "day_tone": "supportive",
           "selected_unit_ids": [
             "evt_v1_e6ae27bc7baf3eb81cc034740fd2fdcd"
           ]
@@ -541,7 +545,7 @@
           }
         }
       },
-      "expected_sha256": "62675d5d26793e5ae896b713308602ec5c5a4f071d85bd7b35497ce7216f4e7f"
+      "expected_sha256": "c41cd8f17f93856809479a61915534c061d8bfba7e5c76706e262c7764dffc45"
     }
   ]
 }

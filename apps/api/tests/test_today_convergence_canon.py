@@ -67,7 +67,7 @@ def test_repository_canon_loads_strictly_from_both_yaml_sources() -> None:
 
     assert canon.schema_version == "today_convergence.v1"
     assert canon.status == "frozen_w1"
-    assert canon.formula_version == "today-convergence-2"
+    assert canon.formula_version == "today-convergence-3"
     assert canon.canonical_spheres == (
         "work", "finance", "documents", "relationships", "sport", "communication",
         "health", "home_family", "travel", "creativity", "study", "friends_goals",
@@ -94,7 +94,7 @@ def test_repository_canon_loads_strictly_from_both_yaml_sources() -> None:
     assert canon.birth_time.capabilities["bucket"].angles is False
     assert canon.theme_schema_version == "today_convergence_themes.v1"
     assert canon.theme_status == "frozen_w1"
-    assert canon.theme_formula_version == "today-convergence-2"
+    assert canon.theme_formula_version == "today-convergence-3"
     assert canon.theme_canonical_order == (
         "communication_learning_documents",
         "structure_boundaries_control",

@@ -23,11 +23,14 @@
 #   - CanonicalGroupingResult
 #   - TodayConvergenceGroupingError
 #   - build_canonical_groups
+#   - extract_timelords
+#   - unit_effective_score
+#   - unit_is_exact_today
 # semantic_blocks:
 #   - INPUT_VALIDATION: accept only immutable validated ledger/canon records.
 #   - DIRECT_STARS: seed anchors and link only direct target/theme neighbors.
-#   - INDEPENDENCE: distinct driver validity and deterministic selected anchor.
-#   - HERO_C1: rare anchor plus direct independent confirmation.
+#   - INDEPENDENCE: distinct driver validity, Time-Lord/effective-score anchor ranking.
+#   - HERO_C1: v3 rare/peak/multi-driver hero convergence pairs.
 #   - SPHERE_PROJECTION: one deterministic group-level sphere/facet resolver call.
 #   - AUDIT: immutable deterministic counters and sorted output.
 # owned_tests:
@@ -39,7 +42,10 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
+from datetime import date, datetime
+from math import isfinite
 from typing import Literal, Sequence
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.services.today_convergence_canon import (
     TodayConvergenceCanon,
@@ -48,6 +54,219 @@ from app.services.today_convergence_canon import (
 )
 from app.services.today_convergence_ledger import CanonicalLedger
 from app.services.today_convergence_units import CanonicalUnit
+
+
+_OUTER_SOURCE_WEIGHT = 1.15
+_SLOW_SOURCE_WEIGHT = 1.10
+_MEDIUM_SOURCE_WEIGHT = 0.95
+_FICTIONAL_SOURCE_WEIGHT = 0.90
+_MOON_SOURCE_WEIGHT = 0.65
+_DEFAULT_SOURCE_WEIGHT = 0.85
+
+_OUTER_SOURCES = frozenset({"PLUTO", "NEPTUNE", "URANUS"})
+_SLOW_OR_SPECIAL_SOURCES = frozenset({"SATURN", "JUPITER", "ECLIPSE", "FIGURE"})
+_MEDIUM_SOURCES = frozenset({"MARS", "SUN", "VENUS", "MERCURY"})
+_FICTIONAL_SOURCES = frozenset({"NORTH_NODE", "SOUTH_NODE", "LILITH", "SELENA"})
+_SLOW_TRANSIT_CORE_SOURCES = frozenset({"JUPITER", "SATURN", "URANUS", "NEPTUNE", "PLUTO", "ECLIPSE"})
+_FAST_OR_MEDIUM_TRIGGER_SOURCES = frozenset({"MOON", "MERCURY", "VENUS", "SUN", "MARS"})
+_V3_SPECIAL_HERO_CLASSES = frozenset({"eclipse_window", "figure_completion", "planetary_station"})
+_PUBLIC_POLARITIES = frozenset({"supportive", "tense", "mixed"})
+
+
+def _clean_point_key(value: str | None) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip().upper()
+    for prefix in ("TRANSIT_", "NATAL_"):
+        if cleaned.startswith(prefix):
+            cleaned = cleaned[len(prefix):]
+    return cleaned or None
+
+
+def extract_timelords(units: Sequence[CanonicalUnit]) -> tuple[str | None, frozenset[str]]:
+    """Extract Time-Lords (Lord of Year and active Firdar lords) from all ledger units."""
+    lord_of_year: str | None = None
+    firdar_lords: set[str] = set()
+    for unit in units:
+        if unit.event_class == "annual_profection":
+            if lord_of_year is None:
+                candidate = _clean_point_key(unit.lord_of_year)
+                if candidate is None and unit.source_key and (
+                    "lord_of_year" in (unit.semantic_key or "").lower()
+                    or unit.target_type in {"natal_planet", "planet"}
+                ):
+                    candidate = _clean_point_key(unit.source_key)
+                if candidate is None and unit.target_type in {"natal_planet", "planet"}:
+                    candidate = _clean_point_key(unit.target_key)
+                if candidate is not None:
+                    lord_of_year = candidate
+        if lord_of_year is None and unit.lord_of_year:
+            candidate = _clean_point_key(unit.lord_of_year)
+            if candidate is not None:
+                lord_of_year = candidate
+
+        semantic_lower = (unit.semantic_key or "").lower()
+        horizon_lower = (unit.technique_horizon or "").lower()
+        if (
+            unit.event_class == "timelord_period_change"
+            or "firdar" in semantic_lower
+            or "firdar" in horizon_lower
+        ):
+            lord = _clean_point_key(unit.source_key)
+            if lord is None and unit.target_type in {"natal_planet", "planet"}:
+                lord = _clean_point_key(unit.target_key)
+            if lord is not None:
+                firdar_lords.add(lord)
+    return lord_of_year, frozenset(firdar_lords)
+
+
+def unit_is_exact_today(
+    unit: CanonicalUnit,
+    target_date: date | None = None,
+    local_zone: ZoneInfo | None = None,
+) -> bool:
+    """Return True if a unit is exact on target_date (or exact anchor when target_date is omitted)."""
+    exact_at = unit.exact_at
+    if target_date is None:
+        return unit.temporal_role == "anchor_today"
+    if isinstance(exact_at, datetime):
+        if exact_at.tzinfo is None or exact_at.utcoffset() is None:
+            raise TodayConvergenceGroupingError("today_convergence_groups:naive_exact_at")
+        zone = ZoneInfo("UTC") if local_zone is None else local_zone
+        return exact_at.astimezone(zone).date() == target_date
+    if type(exact_at) is date:
+        return exact_at == target_date
+    if exact_at is None:
+        return unit.temporal_role == "anchor_today"
+    return False
+
+
+def _unit_is_applying(unit: CanonicalUnit) -> bool:
+    if unit.applying is True:
+        return True
+    if unit.applying is False:
+        return False
+    return isinstance(unit.phase, str) and "apply" in unit.phase.lower()
+
+
+def _source_weight(unit: CanonicalUnit) -> float:
+    source = _clean_point_key(unit.source_key)
+    if source in _OUTER_SOURCES:
+        return _OUTER_SOURCE_WEIGHT
+    if (
+        source in _SLOW_OR_SPECIAL_SOURCES
+        or unit.event_class in {"eclipse_window", "figure_completion"}
+    ):
+        return _SLOW_SOURCE_WEIGHT
+    if source in _MEDIUM_SOURCES:
+        return _MEDIUM_SOURCE_WEIGHT
+    if source in _FICTIONAL_SOURCES:
+        return _FICTIONAL_SOURCE_WEIGHT
+    if source == "MOON":
+        return _MOON_SOURCE_WEIGHT
+    return _DEFAULT_SOURCE_WEIGHT
+
+
+def unit_effective_score(
+    unit: CanonicalUnit,
+    canon: TodayConvergenceCanon,
+    *,
+    target_date: date | None = None,
+    local_zone: ZoneInfo | None = None,
+    lord_of_year: str | None = None,
+    firdar_lords: frozenset[str] = frozenset(),
+    active_slow_targets: frozenset[str] = frozenset(),
+) -> float:
+    """Compute the 3-layer effective score for deterministic v3 ranking."""
+    source = _clean_point_key(unit.source_key)
+    target = _clean_point_key(unit.target_key)
+    source_w = _source_weight(unit)
+    salience = (
+        float(unit.target_salience)
+        if not isinstance(unit.target_salience, bool)
+        and isinstance(unit.target_salience, (int, float))
+        and isfinite(float(unit.target_salience))
+        and 0.0 <= float(unit.target_salience) <= 1.0
+        else 0.70
+    )
+    if unit.aspect_type:
+        aspect_w = float(canon.aspect_weights.get(unit.aspect_type.strip().upper(), 1.0))
+    else:
+        aspect_w = 1.0
+    if unit.orb_ratio is not None and isfinite(float(unit.orb_ratio)):
+        orb_sharpness = max(0.05, 1.0 - float(unit.orb_ratio)) ** 1.5
+    else:
+        orb_sharpness = max(0.0, min(1.0, float(unit.strength)))
+
+    if unit_is_exact_today(unit, target_date, local_zone):
+        phase_factor = 1.25
+    elif _unit_is_applying(unit):
+        phase_factor = 1.10
+    else:
+        phase_factor = 0.75
+
+    if lord_of_year is not None and (source == lord_of_year or target == lord_of_year):
+        timelord_boost = 1.35
+    elif firdar_lords and ((source is not None and source in firdar_lords) or (target is not None and target in firdar_lords)):
+        timelord_boost = 1.20
+    else:
+        timelord_boost = 1.0
+
+    figure_boost = 1.35 if unit.event_class == "figure_completion" else 1.0
+    moon_bonus = (
+        0.25
+        if source == "MOON"
+        and unit.event_class not in {"figure_completion", "eclipse_window"}
+        and active_slow_targets
+        and target is not None
+        and target in active_slow_targets
+        else 0.0
+    )
+    return source_w * salience * aspect_w * orb_sharpness * phase_factor * timelord_boost * figure_boost + moon_bonus
+
+
+def _public_polarity_value(unit: CanonicalUnit, canon: TodayConvergenceCanon) -> str | None:
+    polarity = unit.polarity.strip().lower() if isinstance(unit.polarity, str) else ""
+    if polarity == "neutral":
+        polarity = canon.tone_policy.neutral_maps_to
+    return polarity if polarity in _PUBLIC_POLARITIES else None
+
+
+def _group_balance_is_public(members: Sequence[CanonicalUnit], canon: TodayConvergenceCanon) -> bool:
+    policy = canon.tone_policy
+    best: dict[str, tuple[CanonicalUnit, str, float]] = {}
+    for unit in members:
+        if unit.temporal_role == "background":
+            continue
+        role_weight = (
+            policy.role_weights["anchor_today"]
+            if unit.temporal_role == "anchor_today"
+            else policy.role_weights["supporting_context"]
+        )
+        weight = float(unit.strength) * role_weight
+        if weight <= 0.0:
+            continue
+        polarity = unit.polarity.strip().lower() if isinstance(unit.polarity, str) else ""
+        if polarity == "neutral":
+            polarity = policy.neutral_maps_to
+        key = unit.driver_key.strip()
+        previous = best.get(key)
+        if previous is None or weight > previous[2] or (
+            weight == previous[2] and unit.canonical_event_id < previous[0].canonical_event_id
+        ):
+            best[key] = (unit, polarity, weight)
+    supportive = 0.0
+    tense = 0.0
+    split = policy.role_weights["mixed_split"]
+    for _, polarity, weight in best.values():
+        if polarity == "supportive":
+            supportive += weight
+        elif polarity == "tense":
+            tense += weight
+        elif polarity == "mixed":
+            supportive += weight * split
+            tense += weight * split
+    return supportive >= policy.min_side_weight or tense >= policy.min_side_weight
 
 
 class TodayConvergenceGroupingError(ValueError):
@@ -176,54 +395,256 @@ def _driver_keys(members: Sequence[CanonicalUnit]) -> tuple[str, ...]:
     return tuple(sorted({unit.driver_key.strip() for unit in members if isinstance(unit.driver_key, str) and unit.driver_key.strip()}))
 
 
-def _anchor_sort_key(unit: CanonicalUnit) -> tuple[float, float, str]:
-    return (-unit.strength, -unit.target_salience, unit.canonical_event_id)
+def _anchor_sort_key(
+    unit: CanonicalUnit,
+    canon: TodayConvergenceCanon | None = None,
+    *,
+    target_date: date | None = None,
+    local_zone: ZoneInfo | None = None,
+    lord_of_year: str | None = None,
+    firdar_lords: frozenset[str] = frozenset(),
+    active_slow_targets: frozenset[str] = frozenset(),
+) -> tuple[float, int, float, str]:
+    if canon is None:
+        return (-unit.strength, 0 if unit.temporal_role == "anchor_today" else 1, -unit.target_salience, unit.canonical_event_id)
+    score = unit_effective_score(
+        unit,
+        canon,
+        target_date=target_date,
+        local_zone=local_zone,
+        lord_of_year=lord_of_year,
+        firdar_lords=firdar_lords,
+        active_slow_targets=active_slow_targets,
+    )
+    return (
+        -round(score, 9),
+        0 if unit.temporal_role == "anchor_today" else 1,
+        -unit.target_salience,
+        unit.canonical_event_id,
+    )
 
 
-def _select_anchor(members: Sequence[CanonicalUnit]) -> CanonicalUnit:
+def _select_anchor(
+    members: Sequence[CanonicalUnit],
+    canon: TodayConvergenceCanon,
+    *,
+    target_date: date | None = None,
+    local_zone: ZoneInfo | None = None,
+    lord_of_year: str | None = None,
+    firdar_lords: frozenset[str] = frozenset(),
+    active_slow_targets: frozenset[str] = frozenset(),
+) -> CanonicalUnit:
     anchors = [unit for unit in members if unit.temporal_role == "anchor_today"]
     if not anchors:  # pragma: no cover - guarded by star construction
         raise TodayConvergenceGroupingError("star has no anchor_today unit")
-    return min(anchors, key=_anchor_sort_key)
+    return min(
+        anchors,
+        key=lambda unit: _anchor_sort_key(
+            unit,
+            canon,
+            target_date=target_date,
+            local_zone=local_zone,
+            lord_of_year=lord_of_year,
+            firdar_lords=firdar_lords,
+            active_slow_targets=active_slow_targets,
+        ),
+    )
 
 
 # END_BLOCK: INDEPENDENCE
 
 
 # START_BLOCK: HERO_C1
+def _same_target(left: CanonicalUnit, right: CanonicalUnit) -> bool:
+    return bool(left.target_key and right.target_key and left.target_key == right.target_key)
+
+
 def _hero_pair(
     members: Sequence[CanonicalUnit],
     canon: TodayConvergenceCanon,
-) -> tuple[CanonicalUnit | None, CanonicalUnit | None]:
+    *,
+    target_date: date | None = None,
+    local_zone: ZoneInfo | None = None,
+    lord_of_year: str | None = None,
+    firdar_lords: frozenset[str] = frozenset(),
+    active_slow_targets: frozenset[str] = frozenset(),
+) -> tuple[CanonicalUnit | None, CanonicalUnit | None, Literal["high", "medium"]]:
+    def rank_key(unit: CanonicalUnit) -> tuple[float, int, float, str]:
+        return _anchor_sort_key(
+            unit,
+            canon,
+            target_date=target_date,
+            local_zone=local_zone,
+            lord_of_year=lord_of_year,
+            firdar_lords=firdar_lords,
+            active_slow_targets=active_slow_targets,
+        )
+
+    # Branch (a1): rare anchor exact today + independent confirmation
     rare_anchors = sorted(
         (
             unit
             for unit in members
             if unit.temporal_role == "anchor_today"
+            and (target_date is None or unit.exact_at is None or unit_is_exact_today(unit, target_date, local_zone))
             and unit.rare_anchor_eligible
+            and _clean_point_key(unit.source_key) not in _FICTIONAL_SOURCES
             and unit.target_type in canon.hero_target_types
         ),
-        key=_anchor_sort_key,
+        key=rank_key,
     )
     for rare in rare_anchors:
         if not rare.driver_key.strip():
             continue
+        is_special = rare.event_class in _V3_SPECIAL_HERO_CLASSES
         confirmations = sorted(
             (
                 unit
                 for unit in members
                 if unit.canonical_event_id != rare.canonical_event_id
                 and unit.temporal_role != "background"
-                and unit.hero_confirmation_eligible
+                and (
+                    unit.hero_confirmation_eligible
+                    or (
+                        is_special
+                        and _same_target(rare, unit)
+                        and (unit.orb is None or unit.orb <= 0.6)
+                    )
+                )
                 and unit.driver_key.strip()
                 and unit.driver_key != rare.driver_key
                 and _directly_related(rare, unit)
             ),
-            key=_anchor_sort_key,
+            key=lambda unit: (
+                0 if _public_polarity_value(unit, canon) is not None else 1,
+                0 if unit.hero_confirmation_eligible else 1,
+                *rank_key(unit),
+            ),
         )
         if confirmations:
-            return rare, confirmations[0]
-    return None, None
+            return rare, confirmations[0], "high"
+
+    # Branch (a2): tight peak-core slow transit triggered today by fresh fast/medium planet
+    slow_peaks = sorted(
+        (
+            unit
+            for unit in members
+            if unit.temporal_role != "background"
+            and _clean_point_key(unit.source_key) in _SLOW_TRANSIT_CORE_SOURCES
+            and unit.target_type in canon.hero_target_types
+            and unit.orb is not None
+            and unit.orb <= (0.65 if (_unit_is_applying(unit) or unit_is_exact_today(unit, target_date, local_zone)) else 0.30)
+            and _public_polarity_value(unit, canon) is not None
+            and unit.driver_key.strip()
+        ),
+        key=rank_key,
+    )
+    fresh_triggers = sorted(
+        (
+            unit
+            for unit in members
+            if unit.temporal_role != "background"
+            and unit_is_exact_today(unit, target_date, local_zone)
+            and _clean_point_key(unit.source_key) in _FAST_OR_MEDIUM_TRIGGER_SOURCES
+            and (unit.orb is None or unit.orb <= 0.8)
+            and _public_polarity_value(unit, canon) is not None
+            and unit.driver_key.strip()
+        ),
+        key=rank_key,
+    )
+    if _group_balance_is_public(members, canon):
+        for slow in slow_peaks:
+            for trigger in fresh_triggers:
+                if trigger.canonical_event_id == slow.canonical_event_id or trigger.driver_key == slow.driver_key:
+                    continue
+                is_moon_trigger = (
+                    _clean_point_key(trigger.source_key) == "MOON"
+                    and trigger.event_class not in _V3_SPECIAL_HERO_CLASSES
+                )
+                if _same_target(slow, trigger):
+                    return slow, trigger, "high"
+                if (
+                    not is_moon_trigger
+                    and slow.orb is not None
+                    and slow.orb <= 0.40
+                    and (trigger.orb is None or trigger.orb <= 0.50)
+                    and set(slow.theme_keys).intersection(trigger.theme_keys)
+                ):
+                    slow_sf = resolve_product_sphere(
+                        canon,
+                        house=slow.house,
+                        technical_spheres=slow.technical_spheres,
+                        theme_keys=slow.theme_keys,
+                        source_key=slow.source_key,
+                        target_key=slow.target_key,
+                    )
+                    trigger_sf = resolve_product_sphere(
+                        canon,
+                        house=trigger.house,
+                        technical_spheres=trigger.technical_spheres,
+                        theme_keys=trigger.theme_keys,
+                        source_key=trigger.source_key,
+                        target_key=trigger.target_key,
+                    )
+                    if slow_sf is not None and trigger_sf is not None and slow_sf == trigger_sf:
+                        return slow, trigger, "high"
+
+    # Branch (b): multi-driver convergence (>= 2 independent tight fresh drivers, >= 1 non-Moon,
+    # hitting same target_key or same non-Moon (sphere, facet) with non-steady public polarity)
+    if target_date is not None and _group_balance_is_public(members, canon):
+        fresh_public = sorted(
+            (
+                unit
+                for unit in members
+                if unit.temporal_role != "background"
+                and unit_is_exact_today(unit, target_date, local_zone)
+                and (unit.orb is None or unit.orb <= 0.50)
+                and unit.target_type in canon.hero_target_types
+                and _public_polarity_value(unit, canon) is not None
+                and unit.driver_key.strip()
+            ),
+            key=rank_key,
+        )
+        sphere_cache: dict[str, tuple[str, str | None] | None] = {}
+        for index, first in enumerate(fresh_public):
+            first_is_moon = _clean_point_key(first.source_key) == "MOON" and first.event_class not in _V3_SPECIAL_HERO_CLASSES
+            for second in fresh_public[index + 1 :]:
+                if second.driver_key == first.driver_key:
+                    continue
+                second_is_moon = _clean_point_key(second.source_key) == "MOON" and second.event_class not in _V3_SPECIAL_HERO_CLASSES
+                if first_is_moon and second_is_moon:
+                    continue
+                if first.temporal_role != "anchor_today" and second.temporal_role != "anchor_today":
+                    continue
+                if _same_target(first, second):
+                    return first, second, "medium"
+                if first_is_moon or second_is_moon:
+                    continue
+                first_sf = sphere_cache.setdefault(
+                    first.canonical_event_id,
+                    resolve_product_sphere(
+                        canon,
+                        house=first.house,
+                        technical_spheres=first.technical_spheres,
+                        theme_keys=first.theme_keys,
+                        source_key=first.source_key,
+                        target_key=first.target_key,
+                    ),
+                )
+                second_sf = sphere_cache.setdefault(
+                    second.canonical_event_id,
+                    resolve_product_sphere(
+                        canon,
+                        house=second.house,
+                        technical_spheres=second.technical_spheres,
+                        theme_keys=second.theme_keys,
+                        source_key=second.source_key,
+                        target_key=second.target_key,
+                    ),
+                )
+                if first_sf is not None and second_sf is not None and first_sf == second_sf and first_sf[1] is not None:
+                    return first, second, "medium"
+    return None, None, "medium"
 
 
 # END_BLOCK: HERO_C1
@@ -289,18 +710,42 @@ def _group_id(member_ids: Sequence[str]) -> str:
 def build_canonical_groups(
     ledger: CanonicalLedger,
     canon: TodayConvergenceCanon | None = None,
+    target_date: date | None = None,
+    timezone_name: str = "UTC",
 ) -> CanonicalGroupingResult:
     # START_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-GROUPS.build_canonical_groups
     # purpose: Build direct-star medium/hero groups from one canonical ledger.
-    # inputs: ledger — immutable deduplicated CanonicalLedger; canon — validated frozen canon or strict-loader default.
+    # inputs: ledger — immutable deduplicated CanonicalLedger; canon — validated frozen canon;
+    #   optional target_date and IANA timezone_name for v3 peak/trigger/multi-driver resolution.
     # returns: CanonicalGroupingResult — sorted immutable groups and audit; no tone, presentation, or adapter output.
     # side_effects: reads frozen canon when omitted; no writes, network, database, or logs.
     # emitted_logs: none.
-    # error_behavior: malformed API input or duplicate ledger IDs raises TodayConvergenceGroupingError; excluded units remain audit-only.
+    # error_behavior: malformed API input, invalid timezone/date, or duplicate ledger IDs raises
+    #   TodayConvergenceGroupingError; excluded units remain audit-only.
     # END_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-GROUPS.build_canonical_groups
     resolved_canon = load_today_convergence_canon() if canon is None else canon
     units = _validate_inputs(ledger, resolved_canon)
+    if target_date is not None and type(target_date) is not date:
+        raise TodayConvergenceGroupingError("today_convergence_groups:target_date")
+    lord_of_year, firdar_lords = extract_timelords(units)
     pool, background_exclusions, ineligible_exclusions = _public_pool(units)
+    if pool:
+        if not isinstance(timezone_name, str) or not timezone_name.strip():
+            raise TodayConvergenceGroupingError("today_convergence_groups:invalid_timezone")
+        try:
+            local_zone: ZoneInfo | None = ZoneInfo(timezone_name)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise TodayConvergenceGroupingError("today_convergence_groups:invalid_timezone") from exc
+    else:
+        local_zone = None
+    active_slow_targets = frozenset(
+        unit.target_key
+        for unit in pool
+        if _clean_point_key(unit.source_key) in _SLOW_TRANSIT_CORE_SOURCES
+        and unit.orb is not None
+        and unit.orb <= 1.2
+        and unit.target_key
+    )
     stars, candidate_star_count, duplicate_star_count = _star_candidates(pool)
     groups: list[CanonicalConvergenceGroup] = []
     insufficient_independence_count = 0
@@ -311,8 +756,24 @@ def build_canonical_groups(
         if len(independent_driver_keys) < 2:
             insufficient_independence_count += 1
             continue
-        hero_anchor, hero_confirmation = _hero_pair(members, resolved_canon)
-        anchor = hero_anchor or _select_anchor(members)
+        hero_anchor, hero_confirmation, evidence_level = _hero_pair(
+            members,
+            resolved_canon,
+            target_date=target_date,
+            local_zone=local_zone,
+            lord_of_year=lord_of_year,
+            firdar_lords=firdar_lords,
+            active_slow_targets=active_slow_targets,
+        )
+        anchor = hero_anchor or _select_anchor(
+            members,
+            resolved_canon,
+            target_date=target_date,
+            local_zone=local_zone,
+            lord_of_year=lord_of_year,
+            firdar_lords=firdar_lords,
+            active_slow_targets=active_slow_targets,
+        )
         sphere_facet = _project_sphere_facet(members, resolved_canon, anchor)
         if sphere_facet is None:
             group_without_sphere_count += 1
@@ -327,7 +788,7 @@ def build_canonical_groups(
                 hero_anchor_id=hero_anchor.canonical_event_id if hero_anchor is not None else None,
                 hero_confirmation_id=hero_confirmation.canonical_event_id if hero_confirmation is not None else None,
                 hero_eligible=hero_anchor is not None and hero_confirmation is not None,
-                evidence_level="high" if hero_anchor is not None and hero_confirmation is not None else "medium",
+                evidence_level=evidence_level if (hero_anchor is not None and hero_confirmation is not None) else "medium",
                 sphere=sphere,
                 facet=facet,
             )
@@ -361,4 +822,7 @@ __all__ = [
     "CanonicalGroupingResult",
     "TodayConvergenceGroupingError",
     "build_canonical_groups",
+    "extract_timelords",
+    "unit_effective_score",
+    "unit_is_exact_today",
 ]
