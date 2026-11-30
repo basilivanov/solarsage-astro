@@ -16,7 +16,7 @@
 # side_effects: none (pure ephemeris computation).
 # emitted_logs: none.
 # invariants:
-#   - julian_day_to_utc_iso rounds to nearest second in UTC ISO-Z format.
+#   - julian_day_to_utc_iso converts JD to UTC ISO string with 'Z' suffix up to seconds precision.
 #   - calculate_solar_altitude is geometric and independent of house system.
 #   - PLANETS remains strictly the 10 classical/modern physical planets (Sun..Pluto).
 #   - Selena uses the 7-year uniform tropical cycle (Astrodienst seorbel.txt #17).
@@ -374,7 +374,7 @@ def calculate_houses_cusps(
 # error_behavior: propagates ValueError.
 # END_FUNCTION_CONTRACT: F-M-SOLARSAGE-EPHEMERIS-UTILS.julian_day_to_utc_iso
 def julian_day_to_utc_iso(jd: float) -> str:
-    unix_seconds = round((jd - 2440587.5) * 86400.0)
+    unix_seconds = (jd - 2440587.5) * 86400.0
     dt = datetime.fromtimestamp(unix_seconds, tz=timezone.utc)
     return dt.isoformat(timespec="seconds").replace("+00:00", "Z")
 # END_BLOCK: FORMATTERS

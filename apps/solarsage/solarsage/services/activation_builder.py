@@ -22,8 +22,9 @@
 # side_effects: Swiss Ephemeris evaluations and process-local canon YAML caches.
 # emitted_logs: none.
 # invariants:
-#   - Fictional points (Lilith, Selena, NorthNode, SouthNode) enter transit_to_natal
-#     only when explicitly configured in orb_profile_default.
+#   - Fictional points (Lilith, Selena, NorthNode; SouthNode is omitted as a mirror
+#     axis in transit_to_natal) enter transit_to_natal only when configured in
+#     orb_profile_default, using major aspects only and never fictional-to-fictional pairs.
 #   - 10 physical planets behavior and call-budget invariants stay unchanged.
 # failure_policy: fails closed on invalid contexts/orbs; timing failures emit typed warnings.
 # END_MODULE_CONTRACT: M-SIDECAR-ACTIVATION-BUILDER
@@ -119,6 +120,8 @@ _FICTIONAL_CANONICAL_KEYS: dict[str, str] = {
     "SOUTH_NODE": "SOUTH_NODE",
 }
 _FICTIONAL_CANONICAL_SET = frozenset({"LILITH", "SELENA", "NORTH_NODE", "SOUTH_NODE"})
+_FICTIONAL_TRANSIT_CANONICAL_SET = frozenset({"LILITH", "SELENA", "NORTH_NODE"})
+_FICTIONAL_ALLOWED_ASPECTS = frozenset({"conjunction", "opposition", "trine", "square", "sextile"})
 _FICTIONAL_FALLBACK_ORB_DEG = 1.5
 
 
@@ -1111,6 +1114,8 @@ def _append_transit_aspect_activations(
             for nname, npos in natal_by_name.items()
         }
         for ckey, fpos in natal_fictional_by_key.items():
+            if ckey == "SOUTH_NODE":
+                continue
             if _is_fictional_orb_enabled(aspect_rules, ckey):
                 targets[ckey] = ("planet", fpos["longitude"])
         target_frame = "natal"
@@ -1124,6 +1129,8 @@ def _append_transit_aspect_activations(
     sources: list[tuple[str, dict[str, Any]]] = list(transit_by_name.items())
     if tech == "transit_to_natal":
         for ckey, fpos in transit_fictional_by_key.items():
+            if ckey == "SOUTH_NODE":
+                continue
             if _is_fictional_orb_enabled(aspect_rules, ckey):
                 sources.append((fpos["name"], fpos))
 
@@ -1133,6 +1140,10 @@ def _append_transit_aspect_activations(
         src_is_fictional = _is_fictional_body(tname)
 
         for tkey, (ttype, tlon_target) in targets.items():
+            tgt_is_fictional = ttype == "planet" and _is_fictional_body(tkey)
+            if src_is_fictional and tgt_is_fictional:
+                continue
+
             adist = _angular_distance(tlon, tlon_target)
             max_orb = _get_orb(aspect_rules, tname, tkey if ttype == "planet" else None)
             if max_orb is None:
@@ -1144,6 +1155,8 @@ def _append_transit_aspect_activations(
             best_aspect: str | None = None
             best_adiff: float | None = None
             for aname, aangle in ASPECT_ANGLES.items():
+                if (src_is_fictional or tgt_is_fictional) and aname not in _FICTIONAL_ALLOWED_ASPECTS:
+                    continue
                 diff = abs(adist - aangle)
                 if diff <= max_orb and (best_adiff is None or diff < best_adiff):
                     best_aspect = aname
@@ -1310,7 +1323,7 @@ def _append_transit_aspect_activations(
                 target_type=ttype,
                 target_key=tkey,
                 kind=best_aspect,
-                source_planet=tname,
+                source_planet=ev_source_id_token,
                 source_frame="transit",
                 target_frame=target_frame,
                 target_planet=tkey if ttype == "planet" else None,
@@ -2477,7 +2490,7 @@ def build_activation_layer(
 
     fictional_timing_solver: _FictionalTimingSolver | None = None
     if "transit_to_natal" in active and any(
-        _is_fictional_orb_enabled(aspect_rules, k) for k in _FICTIONAL_CANONICAL_SET
+        _is_fictional_orb_enabled(aspect_rules, k) for k in _FICTIONAL_TRANSIT_CANONICAL_SET
     ):
         fictional_timing_solver = _FictionalTimingSolver(target_jd=target_jd)
 

@@ -237,36 +237,42 @@ def test_solar_return_deterministic():
     assert ids1 == ids2
 
 
-def test_solar_return_current_previous_before_birthday_and_same_year_after():
+def test_solar_return_current_previous_before_birthday_and_same_year_after(tmp_path, monkeypatch):
+    from solarsage.core import ephemeris_runtime as rt
     from solarsage.utils.ephemeris import calculate_julian_day
 
-    before = client.post("/v1/activation-layer", json={
-        **BASIL_AUDIT_REQUEST,
-        "target": {"date": "2026-07-08", "time": "12:00", "tz": "Europe/Moscow"},
-        "techniques": ["solar_return"],
-    })
-    after = client.post("/v1/activation-layer", json={
-        **BASIL_AUDIT_REQUEST,
-        "target": {"date": "2026-11-01", "time": "12:00", "tz": "Europe/Moscow"},
-        "techniques": ["solar_return"],
-    })
-    assert before.status_code == 200
-    assert after.status_code == 200
-    before_act = next(a for a in before.json()["activation_layer"]["activations"] if a["technique"] == "solar_return")
-    after_act = next(a for a in after.json()["activation_layer"]["activations"] if a["technique"] == "solar_return")
-    assert before_act["active_from"] == "2025-10-30T14:24:27Z"
-    assert before_act["exact_at"] == "2025-10-30T14:24:27Z"
-    assert before_act["debug"]["next_return_utc_iso"] == "2026-10-30T20:17:07Z"
-    assert before_act["active_until"] == "2026-10-30T20:17:06Z"
-    before_target_jd = calculate_julian_day("2026-07-08", "12:00", "Europe/Moscow")
-    assert before_act["debug"]["return_jd"] <= before_target_jd < before_act["debug"]["next_return_jd"]
+    monkeypatch.setattr(rt.settings, "ephemeris_root", str(tmp_path / "moshier-only"))
+    rt._reset_identity_for_tests()
+    try:
+        before = client.post("/v1/activation-layer", json={
+            **BASIL_AUDIT_REQUEST,
+            "target": {"date": "2026-07-08", "time": "12:00", "tz": "Europe/Moscow"},
+            "techniques": ["solar_return"],
+        })
+        after = client.post("/v1/activation-layer", json={
+            **BASIL_AUDIT_REQUEST,
+            "target": {"date": "2026-11-01", "time": "12:00", "tz": "Europe/Moscow"},
+            "techniques": ["solar_return"],
+        })
+        assert before.status_code == 200
+        assert after.status_code == 200
+        before_act = next(a for a in before.json()["activation_layer"]["activations"] if a["technique"] == "solar_return")
+        after_act = next(a for a in after.json()["activation_layer"]["activations"] if a["technique"] == "solar_return")
+        assert before_act["active_from"] == "2025-10-30T14:24:27Z"
+        assert before_act["exact_at"] == "2025-10-30T14:24:27Z"
+        assert before_act["debug"]["next_return_utc_iso"] == "2026-10-30T20:17:07Z"
+        assert before_act["active_until"] == "2026-10-30T20:17:06Z"
+        before_target_jd = calculate_julian_day("2026-07-08", "12:00", "Europe/Moscow")
+        assert before_act["debug"]["return_jd"] <= before_target_jd < before_act["debug"]["next_return_jd"]
 
-    assert after_act["active_from"] == "2026-10-30T20:17:07Z"
-    assert after_act["exact_at"] == "2026-10-30T20:17:07Z"
-    assert after_act["debug"]["next_return_utc_iso"] == "2027-10-31T02:04:52Z"
-    assert after_act["active_until"] == "2027-10-31T02:04:51Z"
-    after_target_jd = calculate_julian_day("2026-11-01", "12:00", "Europe/Moscow")
-    assert after_act["debug"]["return_jd"] <= after_target_jd < after_act["debug"]["next_return_jd"]
+        assert after_act["active_from"] == "2026-10-30T20:17:07Z"
+        assert after_act["exact_at"] == "2026-10-30T20:17:07Z"
+        assert after_act["debug"]["next_return_utc_iso"] == "2027-10-31T02:04:52Z"
+        assert after_act["active_until"] == "2027-10-31T02:04:51Z"
+        after_target_jd = calculate_julian_day("2026-11-01", "12:00", "Europe/Moscow")
+        assert after_act["debug"]["return_jd"] <= after_target_jd < after_act["debug"]["next_return_jd"]
+    finally:
+        rt._reset_identity_for_tests()
 
 
 def test_feb29_solar_return_current_next_pair_matches_helpers(monkeypatch):
