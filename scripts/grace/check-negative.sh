@@ -212,10 +212,10 @@ cat > "$NEG1" <<'EOF'
 // END_MODULE_CONTRACT: M-NEG.foreign
 // START_MODULE_MAP: M-NEG.foreign
 // END_MODULE_MAP: M-NEG.foreign
-import type { TodayPayload } from "@/lib/types/today";
-export const _x: TodayPayload | null = null;
+import type { TodayConvergencePayload } from "@/lib/types/today";
+export const _x: TodayConvergencePayload | null = null;
 EOF
-report_eslint "NEG-LINT-1 (foreign import of TodayPayload)" \
+report_eslint "NEG-LINT-1 (foreign import of TodayConvergencePayload)" \
   "grace/contracts-only-import" \
   "( cd '$WORK' && pnpm exec eslint lib/api/foreign-import.ts )"
 rm -f "$NEG1"
@@ -228,11 +228,11 @@ cat > "$NEG2" <<'EOF'
 // END_MODULE_CONTRACT: M-NEG.redeclare
 // START_MODULE_MAP: M-NEG.redeclare
 // END_MODULE_MAP: M-NEG.redeclare
-export interface TodayPayload {
+export interface TodayConvergencePayload {
   whatever: string;
 }
 EOF
-report_eslint "NEG-LINT-2 (local redeclare of TodayPayload)" \
+report_eslint "NEG-LINT-2 (local redeclare of TodayConvergencePayload)" \
   "grace/no-redeclare-contract-types" \
   "( cd '$WORK' && pnpm exec eslint lib/api/local-redeclare.ts )"
 rm -f "$NEG2"
