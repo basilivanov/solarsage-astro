@@ -71,7 +71,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone as dt_timezone
 from enum import StrEnum
 from functools import lru_cache
-from typing import Any, Literal, Protocol, cast
+from typing import Any, Literal, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.core.config import settings
@@ -84,7 +84,6 @@ from app.core.logging import (
 from app.services.llm_service import LLMService
 from app.services.astro_utils import strip_prefix
 from app.services.focus_title_builder import PLANET_NOMINATIVE_RU
-from app.services.horizon_content_canon_service import load_horizon_content_canons
 from app.services.narrative_sanitizer import (
     explain_narrative_grounding_violation,
     has_narrative_grounding_violation,
@@ -681,23 +680,21 @@ def _period_anchors(units: Mapping[str, Mapping[str, Any]]) -> tuple[_PeriodAnch
 @lru_cache(maxsize=1)
 def _driver_theme_labels() -> Mapping[str, tuple[str, ...]]:
     # START_FUNCTION_CONTRACT: F-M-TODAY-NARRATIVE._driver_theme_labels
-    # purpose: Join the frozen planet-to-theme mapping with the existing human
-    #   Russian theme labels used by the horizon language canon.
-    # inputs: none; repository canons are resolved by their own strict loaders.
+    # purpose: Join the frozen planet-to-theme mapping with the Russian theme
+    #   labels stored in the frozen convergence themes canon.
+    # inputs: none; repository canons are resolved by the strict loader.
     # returns: uppercase planet key to ordered human theme labels.
-    # side_effects: cached filesystem reads through canonical loaders only.
+    # side_effects: cached filesystem reads through canonical loader only.
     # emitted_logs: none.
     # error_behavior: canonical loader errors propagate to the snapshot input
     #   boundary, where narrative generation fails closed.
     # END_FUNCTION_CONTRACT: F-M-TODAY-NARRATIVE._driver_theme_labels
     convergence_canon = load_today_convergence_canon()
-    language_canon = load_horizon_content_canons().language
     labels: dict[str, tuple[str, ...]] = {}
     for planet, theme_keys in convergence_canon.target_planet_themes.items():
         human_labels: list[str] = []
         for theme_key in theme_keys:
-            theme = cast(Mapping[str, Any], language_canon.themes).get(theme_key)
-            label = getattr(theme, "label", None)
+            label = convergence_canon.theme_labels.get(theme_key)
             if not isinstance(label, str) or not label.strip():
                 raise ValueError("driver_theme_label")
             human_labels.append(label.strip())

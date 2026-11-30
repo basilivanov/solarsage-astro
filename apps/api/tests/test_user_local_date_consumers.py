@@ -32,13 +32,12 @@
 #   - test_day_today_uses_previous_western_local_date
 #   - test_day_today_uses_next_eastern_local_date
 #   - test_day_explicit_date_is_not_resolved_or_shifted
-#   - test_focus_event_today_uses_resolved_local_date_for_cache
 #   - test_calendar_api_uses_local_year_and_passes_one_resolved_date
 #   - test_calendar_service_uses_explicit_today_for_range_and_is_today
 #   - test_day_invalid_timezone_is_privacy_safe_422
 #   - test_calendar_invalid_timezone_is_privacy_safe_422
 # semantic_blocks:
-#   - DAY_WIRING: Day today and focus-event date selection
+#   - DAY_WIRING: Day today date selection
 #   - CALENDAR_WIRING: Calendar API/service date propagation
 #   - ERROR_MAPPING: invalid timezone HTTP surface
 # owned_tests:
@@ -47,18 +46,16 @@
 
 from __future__ import annotations
 
-import json
 import uuid
 from datetime import UTC, date, datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import HTTPException
 
 from app.api import calendar as calendar_api
 from app.api import day as day_api
-from app.db.models import TodayPayloadCache, User, UserProfile
 from app.schemas.access import ContentAccessState
 from app.services.calendar_service import CalendarService
 
@@ -186,56 +183,6 @@ async def test_day_explicit_date_is_not_resolved_or_shifted(
     )
 
     assert calculate.await_args.args[1] == date(2026, 7, 28)
-
-
-@pytest.mark.asyncio
-async def test_focus_event_today_uses_resolved_local_date_for_cache(
-    db_session,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # START_FUNCTION_CONTRACT: F-M-TESTS-USER-LOCAL-DATE-CONSUMERS.focus_today
-    # purpose: Prove focus-event today reads the cache at resolved local date.
-    # inputs: Real ORM user/profile, frozen UTC instant, and matching cache row.
-    # returns: None; patched builder sentinel proves the cache row was found.
-    # side_effects: test database insert only.
-    # emitted_logs: none
-    # error_behavior: 404 or wrong sentinel indicates incorrect date wiring.
-    # END_FUNCTION_CONTRACT: F-M-TESTS-USER-LOCAL-DATE-CONSUMERS.focus_today
-    _FrozenDateTime.frozen = datetime(2026, 7, 29, 0, 30, tzinfo=UTC)
-    monkeypatch.setattr(day_api, "datetime", _FrozenDateTime)
-    user = User(tg_user_id=991002)
-    profile = UserProfile(
-        user=user,
-        current_tz="America/Los_Angeles",
-        birth_tz="Asia/Tokyo",
-    )
-    db_session.add_all([user, profile])
-    await db_session.flush()
-    db_session.add(
-        TodayPayloadCache(
-            user_id=user.id,
-            target_date=date(2026, 7, 28),
-            profile_hash="test-profile",
-            payload_json=json.dumps(
-                {
-                    "focus": {"events": [{"id": "event-1", "sourceActivationIds": []}]},
-                    "v2": {"activationEvidence": []},
-                }
-            ),
-        )
-    )
-    await db_session.commit()
-    sentinel = object()
-
-    with patch(
-        "app.services.focus_event_drilldown_builder.build_focus_event_drilldown",
-        return_value=sentinel,
-    ):
-        result = await day_api.get_focus_event_drilldown(
-            "today", "event-1", db_session, user
-        )
-
-    assert result is sentinel
 # END_BLOCK: DAY_WIRING
 
 
@@ -282,15 +229,7 @@ async def test_calendar_service_uses_explicit_today_for_range_and_is_today(
     # error_behavior: wrong range or count indicates internal UTC fallback.
     # END_FUNCTION_CONTRACT: F-M-TESTS-USER-LOCAL-DATE-CONSUMERS.calendar_service
     service = CalendarService(db_session)
-    service._prepare_request_context = AsyncMock()
-    service._get_day_status = AsyncMock(return_value=None)
-    access = Mock()
-    access.can_access_day = AsyncMock(
-        return_value=ContentAccessState(state="locked", reason="outside_access_window")
-    )
-    monkeypatch.setattr(
-        "app.services.calendar_service.AccessService", lambda _db: access
-    )
+    monkeypatch.setattr(service, "_load_access_entries", AsyncMock(return_value=[]))
 
     payload = await service.get_calendar(
         uuid.uuid4(), "2026-12", today=date(2027, 1, 1)

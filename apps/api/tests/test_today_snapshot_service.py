@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import json
 from copy import deepcopy
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 from uuid import UUID
 
@@ -44,6 +44,8 @@ from sqlalchemy.exc import OperationalError
 from app.db.models import TodaySnapshot
 from app.services.today_convergence_snapshot import TodayConvergenceSnapshotDocument
 from app.services.today_snapshot_service import (
+    TodaySnapshotImpression,
+    TodaySnapshotLineageError,
     TodaySnapshotPersistenceError,
     TodaySnapshotPublication,
     TodaySnapshotService,
@@ -92,12 +94,29 @@ def row(owner_id: UUID = OWNER_ID, snapshot_id: UUID = SNAPSHOT_ID) -> TodaySnap
     )
 
 
+class _ScalarsResult:
+    def __init__(self, items):
+        self._items = list(items)
+
+    def all(self):
+        return list(self._items)
+
+
 class Result:
-    def __init__(self, value):
+    def __init__(self, value, *, rowcount=None):
         self.value = value
+        self.rowcount = rowcount
 
     def scalar_one_or_none(self):
         return self.value
+
+    def first(self):
+        return self.value
+
+    def scalars(self):
+        if isinstance(self.value, list):
+            return _ScalarsResult(self.value)
+        return _ScalarsResult([] if self.value is None else [self.value])
 
 
 class FakeSession:
@@ -108,13 +127,19 @@ class FakeSession:
         self.operations = []
         self.commit_count = 0
         self.rollback_count = 0
+        self.flush_count = 0
 
     async def execute(self, statement):
         self.statements.append(statement)
         self.operations.append("execute")
         if self.execute_error is not None:
+            if callable(self.execute_error):
+                raise self.execute_error(len(self.statements))
             raise self.execute_error
-        return Result(self.responses.pop(0))
+        next_item = self.responses.pop(0) if self.responses else None
+        if isinstance(next_item, Result):
+            return next_item
+        return Result(next_item)
 
     async def commit(self):
         self.commit_count += 1
@@ -123,6 +148,10 @@ class FakeSession:
     async def rollback(self):
         self.rollback_count += 1
         self.operations.append("rollback")
+
+    async def flush(self):
+        self.flush_count += 1
+        self.operations.append("flush")
 
 
 def compiled(statement) -> str:
@@ -289,3 +318,185 @@ def test_snapshot_event_names_are_identical_in_xml_python_and_typescript() -> No
     assert all(f'name="{event}"' in xml for event in expected)
     assert all(f'"{event}"' in python for event in expected)
     assert all(f'"{event}"' in typescript for event in expected)
+
+
+@pytest.mark.asyncio
+async def test_document_validation_and_load_current_and_supersession_paths() -> None:
+    from dataclasses import replace
+
+    session = FakeSession()
+    service = TodaySnapshotService(session)
+
+    with pytest.raises(TypeError, match="target_date"):
+        await service.publish_or_load(OWNER_ID, replace(document(), target_date="2026-07-31"))  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="timezone"):
+        await service.publish_or_load(OWNER_ID, replace(document(), timezone=123))  # type: ignore[arg-type]
+    with pytest.raises(TodaySnapshotLineageError, match="invalid_timezone"):
+        await service.publish_or_load(OWNER_ID, replace(document(), timezone="Invalid/Zone"))
+    with pytest.raises(TypeError, match="state"):
+        await service.publish_or_load(OWNER_ID, replace(document(), deterministic_result_json={}))
+    with pytest.raises(TypeError, match="birth_time_mode"):
+        await service.publish_or_load(OWNER_ID, replace(document(), birth_time_mode=123))  # type: ignore[arg-type]
+
+    # load_current validation + hit + miss + SQLAlchemyError
+    with pytest.raises(TypeError, match="user_id"):
+        await service.load_current("bad", date(2026, 7, 31))  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="target_date"):
+        await service.load_current(OWNER_ID, "2026-07-31")  # type: ignore[arg-type]
+
+    snap = row()
+    hit_session = FakeSession(responses=[snap])
+    assert await TodaySnapshotService(hit_session).load_current(OWNER_ID, date(2026, 7, 31)) is snap
+    miss_session = FakeSession(responses=[None])
+    assert await TodaySnapshotService(miss_session).load_current(OWNER_ID, date(2026, 7, 31)) is None
+
+    err_session = FakeSession(execute_error=OperationalError("SELECT err", {}, RuntimeError("boom")))
+    with pytest.raises(TodaySnapshotPersistenceError, match="persistence"):
+        await TodaySnapshotService(err_session).load_current(OWNER_ID, date(2026, 7, 31))
+    assert err_session.rollback_count == 1
+
+    # publish_superseding validation + parent checks + published + conflict_reused + fork
+    observed = datetime(2026, 7, 31, 10, 0, tzinfo=timezone.utc)
+    parent_id = UUID("44444444-4444-4444-8444-444444444444")
+    with pytest.raises(TypeError, match="user_id"):
+        await service.publish_superseding("bad", document(), parent_id, observed_at=observed)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="supersedes_snapshot_id"):
+        await service.publish_superseding(OWNER_ID, document(), "bad", observed_at=observed)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="observed_at"):
+        await service.publish_superseding(OWNER_ID, document(), parent_id, observed_at=datetime(2026, 7, 31, 10, 0))
+    with pytest.raises(TodaySnapshotLineageError, match="past_target"):
+        await service.publish_superseding(
+            OWNER_ID,
+            replace(document(), target_date=date(2026, 7, 30)),
+            parent_id,
+            observed_at=observed,
+        )
+
+    parent_row = row(snapshot_id=parent_id)
+    child_id = UUID("55555555-5555-4555-8555-555555555555")
+    child_row = row(snapshot_id=child_id)
+    child_row.supersedes_snapshot_id = parent_id
+
+    not_found_session = FakeSession(responses=[None])
+    with pytest.raises(TodaySnapshotLineageError, match="parent_not_found"):
+        await TodaySnapshotService(not_found_session).publish_superseding(
+            OWNER_ID, document(), parent_id, observed_at=observed
+        )
+
+    wrong_date_parent = row(snapshot_id=parent_id)
+    wrong_date_parent.target_date = date(2026, 8, 1)
+    date_session = FakeSession(responses=[wrong_date_parent])
+    with pytest.raises(TodaySnapshotLineageError, match="parent_date"):
+        await TodaySnapshotService(date_session).publish_superseding(
+            OWNER_ID, document(), parent_id, observed_at=observed
+        )
+
+    reused_session = FakeSession(responses=[parent_row, child_row])
+    reused = await TodaySnapshotService(reused_session).publish_superseding(
+        OWNER_ID, document(), parent_id, observed_at=observed
+    )
+    assert reused.outcome == "conflict_reused" and reused.snapshot is child_row
+
+    mismatched_child = row(snapshot_id=child_id)
+    mismatched_child.input_hash = "z" * 64
+    fork_session = FakeSession(responses=[parent_row, mismatched_child])
+    with pytest.raises(TodaySnapshotLineageError, match="supersession_fork"):
+        await TodaySnapshotService(fork_session).publish_superseding(
+            OWNER_ID, document(), parent_id, observed_at=observed
+        )
+
+    pub_session = FakeSession(responses=[parent_row, None, child_id, child_row])
+    pub = await TodaySnapshotService(pub_session).publish_superseding(
+        OWNER_ID, document(), parent_id, observed_at=observed
+    )
+    assert pub.outcome == "published" and pub.snapshot is child_row
+
+    sup_err = FakeSession(execute_error=OperationalError("SUP err", {}, RuntimeError("boom")))
+    with pytest.raises(TodaySnapshotPersistenceError, match="persistence"):
+        await TodaySnapshotService(sup_err).publish_superseding(
+            OWNER_ID, document(), parent_id, observed_at=observed
+        )
+
+
+@pytest.mark.asyncio
+async def test_record_impression_and_invalidate_non_historical_unit_paths() -> None:
+    session = FakeSession()
+    service = TodaySnapshotService(session)
+    source_id = UUID("66666666-6666-4666-8666-666666666666")
+    observed = datetime(2026, 7, 31, 10, 0, tzinfo=timezone.utc)
+
+    with pytest.raises(TypeError, match="user_id"):
+        await service.record_impression("bad", SNAPSHOT_ID, "day")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="snapshot_id"):
+        await service.record_impression(OWNER_ID, "bad", "day")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="source_snapshot_id"):
+        await service.record_impression(OWNER_ID, SNAPSHOT_ID, "lookahead", source_snapshot_id="bad")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="surface"):
+        await service.record_impression(OWNER_ID, SNAPSHOT_ID, "other")  # type: ignore[arg-type]
+
+    assert await service.record_impression(OWNER_ID, SNAPSHOT_ID, "day", source_snapshot_id=source_id, observed_at=observed) is None
+    assert await TodaySnapshotService(FakeSession(responses=[None])).record_impression(
+        OWNER_ID, SNAPSHOT_ID, "day", observed_at=observed
+    ) is None
+
+    bad_tz_snap = row()
+    bad_tz_snap.timezone = "Mars/Olympus"
+    assert await TodaySnapshotService(FakeSession(responses=[bad_tz_snap])).record_impression(
+        OWNER_ID, SNAPSHOT_ID, "day", observed_at=observed
+    ) is None
+
+    quiet_src = row(snapshot_id=source_id)
+    quiet_src.target_date = date(2026, 7, 31)
+    quiet_src.timezone = "Europe/Moscow"
+    lookahead_target = row(snapshot_id=SNAPSHOT_ID)
+    lookahead_target.target_date = date(2026, 8, 1)
+    lookahead_target.timezone = "Europe/Moscow"
+
+    rec_session = FakeSession(responses=[lookahead_target, quiet_src, (SNAPSHOT_ID, observed)])
+    rec = await TodaySnapshotService(rec_session).record_impression(
+        OWNER_ID, SNAPSHOT_ID, "lookahead", source_snapshot_id=source_id, observed_at=observed
+    )
+    assert isinstance(rec, TodaySnapshotImpression) and rec.outcome == "recorded"
+
+    already_snap = row(snapshot_id=SNAPSHOT_ID)
+    already_snap.target_date = date(2026, 7, 31)
+    already_snap.timezone = "UTC"
+    already_snap.first_day_seen_at = observed
+    existing_session = FakeSession(responses=[already_snap, None, already_snap])
+    existing = await TodaySnapshotService(existing_session).record_impression(
+        OWNER_ID, SNAPSHOT_ID, "day", observed_at=observed
+    )
+    assert existing is not None and existing.outcome == "existing"
+
+    imp_err = FakeSession(execute_error=OperationalError("IMP err", {}, RuntimeError("boom")))
+    with pytest.raises(TodaySnapshotPersistenceError, match="persistence"):
+        await TodaySnapshotService(imp_err).record_impression(OWNER_ID, SNAPSHOT_ID, "day", observed_at=observed)
+
+    # invalidate_non_historical validation + empty + commit/flush + SQL error
+    with pytest.raises(TypeError, match="user_id"):
+        await service.invalidate_non_historical("bad", from_date=date(2026, 7, 31))  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="from_date"):
+        await service.invalidate_non_historical(OWNER_ID, from_date="2026-07-31")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="current_profile_hash"):
+        await service.invalidate_non_historical(OWNER_ID, from_date=date(2026, 7, 31), current_profile_hash=123)  # type: ignore[arg-type]
+
+    empty_inv = FakeSession(responses=[Result([])])
+    assert await TodaySnapshotService(empty_inv).invalidate_non_historical(OWNER_ID, from_date=date(2026, 7, 31)) == 0
+    assert empty_inv.commit_count == 0
+
+    inv_commit = FakeSession(responses=[Result([SNAPSHOT_ID]), Result(None), Result(None), Result(None), Result(None, rowcount=1)])
+    assert await TodaySnapshotService(inv_commit).invalidate_non_historical(
+        OWNER_ID, from_date=date(2026, 7, 31), current_profile_hash="h" * 64, commit=True
+    ) == 1
+    assert inv_commit.commit_count == 1
+
+    inv_flush = FakeSession(responses=[Result([SNAPSHOT_ID]), Result(None), Result(None), Result(None), Result(None, rowcount=2)])
+    assert await TodaySnapshotService(inv_flush).invalidate_non_historical(
+        OWNER_ID, from_date=date(2026, 7, 31), commit=False
+    ) == 2
+    assert inv_flush.flush_count == 1
+
+    inv_err = FakeSession(execute_error=OperationalError("DEL err", {}, RuntimeError("boom")))
+    with pytest.raises(TodaySnapshotPersistenceError, match="persistence"):
+        await TodaySnapshotService(inv_err).invalidate_non_historical(OWNER_ID, from_date=date(2026, 7, 31))
+    assert inv_err.rollback_count == 1

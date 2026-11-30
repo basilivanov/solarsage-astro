@@ -216,8 +216,7 @@ async def test_day_history_locked_access_hides_items(
         )
     )
     with patch.object(AccessService, "can_access_day", access_check), \
-        patch("app.clients.solarsage_client.get_solarsage_client", side_effect=AssertionError("sidecar")), \
-        patch("app.services.today_service.TodayService", side_effect=AssertionError("today service")):
+        patch("app.clients.solarsage_client.get_solarsage_client", side_effect=AssertionError("sidecar")):
         response = await async_client.get("/api/readings/day-history")
 
     assert response.status_code == 200

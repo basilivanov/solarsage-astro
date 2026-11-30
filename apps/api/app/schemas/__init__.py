@@ -15,12 +15,11 @@
 #     openapi.json, which CI's contracts:check will catch.
 #   - This module re-exports types only. No runtime side effects.
 # emits: nothing.
-# consumes: schemas.access, schemas.today, schemas.calendar, schemas.natal.
+# consumes: schemas.access, schemas.calendar, schemas.natal.
 # END_MODULE_CONTRACT: M-CONTRACTS
 
 # START_MODULE_MAP: M-CONTRACTS
 # - access: UserAccessState, AccessSummary
-# - today: TodayPayload + every nested model and Literal alias
 # - calendar: CalendarPayload, CalendarDay, CalendarMeta, AllowedRange
 # - natal: NatalPayload, NatalSection, every block variant
 # END_MODULE_MAP: M-CONTRACTS
@@ -42,7 +41,6 @@ from .checkin import (
     CheckinResponse,
     YesterdayCheckinResponse,
 )
-from .day import RelativeDayStatusRead, RelativeStatusBaseline
 from .profile import BirthData, LocationData, ProfileRead, ProfileWrite
 from .horary import (
     HoraryQuestionCreate,
@@ -63,61 +61,12 @@ from .natal import (
     PersonBirth as PersonBirth,
     QuoteBlock as QuoteBlock,
 )
-from .today import (
-    ConcreteAdviceDetails,
-    ContentAccessReason,
-    ContentAccessState,
-    ConvergenceEvidence,
-    DayQuality,
-    DayStatus,
-    MicrocopyItem,
-    MicrocopyScope,
-    MicrocopyTone,
-    ReadingBody,
-    TodayAction,
-    TodayMeta,
-    TodayPayload,
-    TopFlag,
-    TopFlagHint,
-    WeekStripDay,
-    WhyBlock,
-    WhyBullets,
-    WhyParagraph,
-    WhySection,
-    WhyThisHappens,
-    YesterdayEcho,
-    YesterdayTransition,
-    TodayImportantEvent,
-)
-from .today_horizons import (
-    TodayV2ClaimKind,
-    TodayV2GroundedItem,
-    TodayV2GuidanceMode,
-    TodayV2Horizon,
-    TodayV2HorizonActions,
-    TodayV2HorizonId,
-    TodayV2HorizonIntro,
-    TodayV2HorizonTiming,
-    TodayV2HorizonTone,
-    TodayV2HorizonsBlock,
-    TodayV2Manifestation,
-    TodayV2ProductSphereKey,
-    TodayV2Provenance,
-    TodayV2TechniqueExplanation,
-    TodayV2TimingPrecision,
-    TodayV2TimingState,
-)
 from .activation import (
     ActivationEvidence,
     ActivationLayer,
     ActivationTargetType,
     ActivationPolarity,
     ActivationPhase,
-)
-from .scoring_v2 import (
-    ScoringV2Result,
-    SphereScoreV2,
-    SphereContribution,
 )
 
 __all__ = [
@@ -133,9 +82,6 @@ __all__ = [
     "CheckinMetrics",
     "CheckinResponse",
     "YesterdayCheckinResponse",
-    # relative day status
-    "RelativeDayStatusRead",
-    "RelativeStatusBaseline",
     # profile (W-1.2)
     "BirthData",
     "LocationData",
@@ -146,56 +92,11 @@ __all__ = [
     "HoraryQuestionRead",
     "HoraryAnswerRead",
     "HoraryQuotaRead",
-    # today
-    "ConcreteAdviceDetails",
-    "ContentAccessReason",
-    "ContentAccessState",
-    "ConvergenceEvidence",
-    "DayQuality",
-    "DayStatus",
-    "MicrocopyItem",
-    "MicrocopyScope",
-    "MicrocopyTone",
-    "ReadingBody",
-    "TodayAction",
-    "TodayMeta",
-    "TodayPayload",
-    "TopFlag",
-    "TopFlagHint",
-    "WeekStripDay",
-    "WhyBlock",
-    "WhyBullets",
-    "WhyParagraph",
-    "WhySection",
-    "WhyThisHappens",
-    "YesterdayEcho",
-    "YesterdayTransition",
-    "TodayImportantEvent",
-    "TodayV2ClaimKind",
-    "TodayV2GroundedItem",
-    "TodayV2GuidanceMode",
-    "TodayV2Horizon",
-    "TodayV2HorizonActions",
-    "TodayV2HorizonId",
-    "TodayV2HorizonIntro",
-    "TodayV2HorizonTiming",
-    "TodayV2HorizonTone",
-    "TodayV2HorizonsBlock",
-    "TodayV2Manifestation",
-    "TodayV2ProductSphereKey",
-    "TodayV2Provenance",
-    "TodayV2TechniqueExplanation",
-    "TodayV2TimingPrecision",
-    "TodayV2TimingState",
     # activation (W1)
     "ActivationEvidence",
     "ActivationLayer",
     "ActivationTargetType",
     "ActivationPolarity",
     "ActivationPhase",
-    # scoring v2 (W1 contract skeleton)
-    "ScoringV2Result",
-    "SphereScoreV2",
-    "SphereContribution",
 ]
 # END_BLOCK: SCHEMAS_REEXPORTS

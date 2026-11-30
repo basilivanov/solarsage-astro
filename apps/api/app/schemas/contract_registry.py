@@ -66,11 +66,8 @@ from .promo import (
     PromoPreviewResponse,
     PromoRedeemResponse,
 )
-from .scoring_v2 import ScoringV2Result
-from .today import ConvergenceEvidence, TodayPayload
 from .today_convergence import TodayConvergencePayload
 from .today_day_history import DayHistoryPayload
-from .today_focus import FocusEventDrilldown
 from .today_sphere_page import TodaySpherePagePayload
 
 
@@ -85,9 +82,7 @@ PUBLIC_CONTRACT_ROOTS: tuple[type[CamelModel], ...] = (
     CheckinCreate,
     CheckinMetrics,
     CheckinResponse,
-    ConvergenceEvidence,
     DayHistoryPayload,
-    FocusEventDrilldown,
     HoraryAnswerRead,
     HoraryQuestionCreate,
     HoraryQuestionRead,
@@ -105,12 +100,10 @@ PUBLIC_CONTRACT_ROOTS: tuple[type[CamelModel], ...] = (
     PromoRedeemResponse,
     PurchaseStartResponse,
     PurchaseStatusResponse,
-    ScoringV2Result,
     SubscriptionStartResponse,
     SubscriptionStatusResponse,
     TelegramAuthRequest,
     TodayConvergencePayload,
-    TodayPayload,
     TodaySpherePagePayload,
     YesterdayCheckinResponse,
 )

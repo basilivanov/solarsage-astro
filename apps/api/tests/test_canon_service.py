@@ -13,17 +13,15 @@ from app.services.canon_service import (
 )
 
 
-VALID_HORIZON_CANON = (CANON_DIR / "horizon_selection.v1.yml").read_text(encoding="utf-8")
-
-
 def test_validate_canon_bundle_success():
-    """All five canon files load and validate successfully."""
+    """All six core canon files load and validate successfully."""
     bundle = validate_canon_bundle()
     assert "spheres.v1.yml" in bundle
     assert "dignities.v1.yml" in bundle
     assert "aspect_rules.v1.yml" in bundle
     assert "activation_rules.v1.yml" in bundle
     assert "scoring_v2.v1.yml" in bundle
+    assert "day_valence.v1.yml" in bundle
     assert bundle["spheres.v1.yml"]["schema_version"] == "spheres.v1"
     assert bundle["scoring_v2.v1.yml"]["schema_version"] == "scoring_v2.v1"
 
@@ -35,6 +33,7 @@ def test_get_canon_versions():
     assert "aspect_rules" in versions
     assert "activation_rules" in versions
     assert "scoring_v2" in versions
+    assert "day_valence" in versions
 
 
 def test_load_canon_bundle_from_repo():
@@ -64,7 +63,6 @@ def test_invalid_canon_data_raises(tmp_path: Path):
     )
     (d / "scoring_v2.v1.yml").write_text("schema_version: scoring_v2.v1\n", encoding="utf-8")
     (d / "day_valence.v1.yml").write_text("schema_version: day_valence.v1\naspect_weights: {}\nplanet_weights: {}\nfamily_independence_weights: {}\ntechnical_to_product_spheres: {}\nverdict_thresholds: {}\n", encoding="utf-8")
-    (d / "horizon_selection.v1.yml").write_text(VALID_HORIZON_CANON, encoding="utf-8")
     with pytest.raises(CanonValidationError, match="is empty"):
         validate_canon_bundle(d)
 
@@ -83,23 +81,25 @@ def test_missing_required_key_raises(tmp_path: Path):
     )
     (d / "scoring_v2.v1.yml").write_text("schema_version: scoring_v2.v1\n", encoding="utf-8")
     (d / "day_valence.v1.yml").write_text("schema_version: day_valence.v1\naspect_weights: {}\nplanet_weights: {}\nfamily_independence_weights: {}\ntechnical_to_product_spheres: {}\nverdict_thresholds: {}\n", encoding="utf-8")
-    (d / "horizon_selection.v1.yml").write_text(VALID_HORIZON_CANON, encoding="utf-8")
     with pytest.raises(CanonValidationError, match="missing required key"):
         validate_canon_bundle(d)
 
 
-def test_content_canons_are_required_by_strict_startup_validation(tmp_path: Path):
-    """A complete copied canon directory validates, while every B2B1 file remains fail-closed."""
+def test_core_canons_are_required_by_strict_startup_validation(tmp_path: Path):
+    """A complete copied canon directory validates, while removing any core canon fails closed."""
     copied = tmp_path / "canon"
     shutil.copytree(CANON_DIR, copied)
     validate_canon_bundle(copied)
     for filename in (
-        "horizon_language.ru.v1.yml",
-        "horizon_actions.ru.v1.yml",
-        "personal_patterns.ru.v1.yml",
+        "spheres.v1.yml",
+        "dignities.v1.yml",
+        "aspect_rules.v1.yml",
+        "activation_rules.v1.yml",
+        "scoring_v2.v1.yml",
+        "day_valence.v1.yml",
     ):
         isolated = tmp_path / filename
         shutil.copytree(CANON_DIR, isolated)
         (isolated / filename).unlink()
-        with pytest.raises(CanonValidationError, match="missing canon file"):
+        with pytest.raises(CanonValidationError, match="Missing canon file"):
             validate_canon_bundle(isolated)

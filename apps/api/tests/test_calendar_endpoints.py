@@ -94,6 +94,7 @@ def _snapshot(
     user_id,
     target_date: Date,
     *,
+    profile_hash: str = "p" * 64,
     state: str,
     day_tone: str = "steady",
     spheres: list[str] | None = None,
@@ -108,7 +109,7 @@ def _snapshot(
         user_id=user_id,
         target_date=target_date,
         timezone="UTC",
-        profile_hash="p" * 64,
+        profile_hash=profile_hash,
         input_hash=input_hash,
         canon_hash="c" * 64,
         formula_version="today-convergence-2",
@@ -190,18 +191,34 @@ async def test_calendar_snapshot_state_matrix_and_preserved_fields(
     make_initdata,
 ) -> None:
     user = await _onboard_user(async_client, db_session, make_initdata, user_id=7780)
+    profile = (
+        await db_session.execute(select(UserProfile).where(UserProfile.user_id == user.id))
+    ).scalar_one()
 
-    parent = _snapshot(user.id, Date(2026, 5, 5), state="quiet_day")
+    from app.services.today_birth_time import resolve_profile_birth_time
+    from app.services.today_convergence_snapshot import compute_today_profile_hash
+
+    current_hash = compute_today_profile_hash(profile, resolve_profile_birth_time(profile))
+    stale_hash = "s" * 64
+
+    parent = _snapshot(user.id, Date(2026, 5, 5), profile_hash=current_hash, state="quiet_day")
     child = _snapshot(
         user.id,
         Date(2026, 5, 5),
+        profile_hash=current_hash,
         state="convergence_today",
         spheres=["work", "decisions"],
         supersedes_snapshot_id=parent.id,
         published_at=datetime(2026, 7, 31, 11, 0, tzinfo=UTC),
     )
-    ordinary = _snapshot(user.id, Date(2026, 5, 6), state="quiet_day")
-    db_session.add_all([parent, child, ordinary])
+    ordinary = _snapshot(user.id, Date(2026, 5, 6), profile_hash=current_hash, state="quiet_day")
+    stale_snapshot = _snapshot(
+        user.id,
+        Date(2026, 5, 7),
+        profile_hash=stale_hash,
+        state="convergence_today",
+    )
+    db_session.add_all([parent, child, ordinary, stale_snapshot])
 
     from app.services.access_service import AccessService
 
@@ -212,15 +229,9 @@ async def test_calendar_snapshot_state_matrix_and_preserved_fields(
     )
     await db_session.commit()
 
-    from app.services.calendar_service import CalendarService
-
-    legacy_compute = AsyncMock()
     sidecar = Mock()
     sidecar.get_transits = AsyncMock()
-    with patch.object(CalendarService, "_compute_and_cache_day_status", legacy_compute), \
-        patch("app.services.calendar_service.get_solarsage_client", return_value=sidecar), \
-        patch("app.services.calendar_service.NormalizationService") as normalization, \
-        patch("app.services.day_scoring_runtime_service.DayScoringRuntimeService") as scoring:
+    with patch("app.clients.solarsage_client.get_solarsage_client", return_value=sidecar):
         response = await async_client.get("/api/calendar?month=2026-05")
 
     assert response.status_code == 200
@@ -253,8 +264,129 @@ async def test_calendar_snapshot_state_matrix_and_preserved_fields(
     assert payload["month"] == "2026-05"
     assert len(payload["days"]) == 91
 
-    legacy_compute.assert_not_awaited()
-    normalization.assert_not_called()
-    scoring.assert_not_called()
     sidecar.get_transits.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_calendar_hides_stale_snapshots_immediately_after_profile_birth_edit(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    make_initdata,
+) -> None:
+    user = await _onboard_user(async_client, db_session, make_initdata, user_id=7781)
+    profile = (
+        await db_session.execute(select(UserProfile).where(UserProfile.user_id == user.id))
+    ).scalar_one()
+
+    from app.services.today_birth_time import resolve_profile_birth_time
+    from app.services.today_convergence_snapshot import compute_today_profile_hash
+
+    initial_hash = compute_today_profile_hash(profile, resolve_profile_birth_time(profile))
+    db_session.add(
+        _snapshot(
+            user.id,
+            Date(2026, 5, 10),
+            profile_hash=initial_hash,
+            state="convergence_today",
+            day_tone="supportive",
+        )
+    )
+    await db_session.commit()
+
+    before = await async_client.get("/api/calendar?month=2026-05")
+    assert before.status_code == 200
+    before_days = {day["date"]: day for day in before.json()["days"]}
+    assert before_days["2026-05-10"]["dayState"] == "hero"
+
+    updated = await async_client.put(
+        "/api/profile",
+        json={"birth": {"birthday": "1991-02-20"}},
+    )
+    assert updated.status_code == 200
+
+    after = await async_client.get("/api/calendar?month=2026-05")
+    assert after.status_code == 200
+    after_days = {day["date"]: day for day in after.json()["days"]}
+    assert after_days["2026-05-10"]["dayState"] == "not-computed"
+    assert after_days["2026-05-10"]["dayTone"] is None
+
+
+@pytest.mark.asyncio
+async def test_calendar_service_unit_branches_for_hash_access_tone_and_rollover() -> None:
+    from types import SimpleNamespace
+    from app.db.models import AccessLedger
+    from app.services.calendar_service import CalendarService
+
+    user_id = uuid4()
+    valid_profile = UserProfile(
+        user_id=user_id,
+        birthday=Date(1990, 1, 15),
+        birth_time_mode="exact",
+        birth_lat=55.7558,
+        birth_lon=37.6173,
+        birth_tz="Europe/Moscow",
+    )
+    from datetime import time as dt_time
+
+    valid_profile.birth_time = dt_time(14, 30, 0)
+    broken_profile = UserProfile(
+        user_id=user_id,
+        birthday=Date(1990, 1, 15),
+        birth_time_mode="invalid_mode",
+        birth_lat=55.7558,
+        birth_lon=37.6173,
+        birth_tz="Europe/Moscow",
+    )
+
+    class _FakeDb:
+        def __init__(self, responses):
+            self._responses = list(responses)
+
+        async def execute(self, _stmt):
+            val = self._responses.pop(0)
+            res = Mock()
+            res.scalar_one_or_none.return_value = val if not isinstance(val, list) else None
+            scalars = Mock()
+            scalars.all.return_value = val if isinstance(val, list) else []
+            res.scalars.return_value = scalars
+            return res
+
+    # Incomplete profile -> None; broken birth time mode -> None; valid -> 64-hex hash
+    assert await CalendarService(_FakeDb([None]))._current_profile_hash(user_id) is None
+    assert await CalendarService(_FakeDb([broken_profile]))._current_profile_hash(user_id) is None
+    computed_hash = await CalendarService(_FakeDb([valid_profile]))._current_profile_hash(user_id)
+    assert isinstance(computed_hash, str) and len(computed_hash) == 64
+
+    # _load_snapshot_index empty hash short-circuits and keeps first snapshot per date
+    assert await CalendarService(_FakeDb([None]))._load_snapshot_index(
+        user_id, start_date=Date(2026, 5, 1), end_date=Date(2026, 5, 31)
+    ) == {}
+    newest = _snapshot(user_id, Date(2026, 5, 2), profile_hash="h" * 64, state="convergence_today", day_tone="tense")
+    older = _snapshot(user_id, Date(2026, 5, 2), profile_hash="h" * 64, state="quiet_day", day_tone="steady")
+    idx = await CalendarService(_FakeDb([[newest, older]]))._load_snapshot_index(
+        user_id, start_date=Date(2026, 5, 1), end_date=Date(2026, 5, 31), profile_hash="h" * 64
+    )
+    assert idx == {Date(2026, 5, 2): newest}
+
+    # _access_for_date variants & _load_access_entries
+    loaded_entries = await CalendarService(_FakeDb([[]]))._load_access_entries(user_id)
+    assert loaded_entries == []
+    referral_entry = AccessLedger(
+        user_id=user_id, entry_type="referral_bonus", start_date=Date(2026, 5, 1), end_date=Date(2026, 5, 10)
+    )
+    sub_entry = AccessLedger(
+        user_id=user_id, entry_type="subscription", start_date=Date(2026, 4, 1), end_date=Date(2026, 4, 10)
+    )
+    ref_state = CalendarService._access_for_date([referral_entry], Date(2026, 5, 5), Date(2026, 5, 5))
+    assert ref_state.state == "full" and ref_state.referral_days_left == 6
+    assert CalendarService._access_for_date([], Date(2026, 5, 6), Date(2026, 5, 5)).state == "locked"
+    assert CalendarService._access_for_date([sub_entry], Date(2026, 5, 6), Date(2026, 5, 5)).state == "locked"
+    assert CalendarService._access_for_date([sub_entry], Date(2026, 5, 4), Date(2026, 5, 5)).state == "preview"
+
+    # _day_tone invalid/valid & _add_months year rollover
+    assert CalendarService._day_tone(SimpleNamespace(deterministic_result_json={"day_tone": "invalid"})) is None
+    assert CalendarService._day_tone(newest) == "tense"
+    svc = CalendarService(_FakeDb([]))
+    assert svc._add_months(datetime(2026, 12, 1), 1) == datetime(2027, 1, 1)
+    assert svc._add_months(datetime(2026, 1, 1), -1) == datetime(2025, 12, 1)
 # END_BLOCK: SNAPSHOT_STATE_MATRIX

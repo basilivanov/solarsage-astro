@@ -243,35 +243,29 @@ def test_malformed_product_canon_fails_closed(tmp_path: Path, mutation, reason: 
         load_today_convergence_canon(target)
 
 
-def test_theme_registry_matches_horizon_reference_without_runtime_import() -> None:
+def test_theme_labels_loaded_for_all_canonical_themes_without_horizon() -> None:
     canon = load_today_convergence_canon()
     registry = yaml.safe_load((CANON_DIR / "today_convergence_themes.v1.yml").read_text(encoding="utf-8"))
-    reference = yaml.safe_load((CANON_DIR / "horizon_selection.v1.yml").read_text(encoding="utf-8"))
 
-    assert registry["technical_sphere_themes"] == reference["technical_sphere_themes"]
-    assert {key: list(value) for key, value in canon.technical_sphere_themes.items()} == reference["technical_sphere_themes"]
-    for key, value in reference["target_planet_themes"].items():
-        assert registry["target_planet_themes"][key] == value
-        assert list(canon.target_planet_themes[key]) == value
-    today_only_targets = set(registry["target_planet_themes"]) - set(reference["target_planet_themes"])
-    assert today_only_targets == {"LILITH", "SELENA"}
-    assert registry["target_planet_themes"]["LILITH"] == [
-        "inner_clarity_recovery",
-        "relationships_values_closeness",
-    ]
-    assert registry["target_planet_themes"]["SELENA"] == [
-        "direction_growth_meaning",
-        "inner_clarity_recovery",
-    ]
-    for key in today_only_targets:
-        assert list(canon.target_planet_themes[key]) == registry["target_planet_themes"][key]
+    assert tuple(canon.theme_labels) == canon.theme_canonical_order
+    assert dict(canon.theme_labels) == registry["theme_labels"]
+    for key in canon.theme_canonical_order:
+        label = canon.theme_labels[key]
+        assert isinstance(label, str)
+        assert label.strip()
+    with pytest.raises(TypeError):
+        canon.theme_labels["change_innovation"] = "test"  # type: ignore[index]
 
 
 @pytest.mark.parametrize(
     ("mutation", "reason"),
     [
         (lambda theme: theme.update(schema_version="other"), "theme_schema_version"),
-        (lambda theme: theme.update(canonical_order=["communication_learning_documents"]), "theme_reference"),
+        (lambda theme: theme.update(canonical_order=["communication_learning_documents"]), "theme_labels"),
+        (lambda theme: theme.pop("theme_labels"), "theme_top_keys"),
+        (lambda theme: theme["theme_labels"].clear(), "theme_labels"),
+        (lambda theme: theme["theme_labels"].pop("change_innovation"), "theme_labels"),
+        (lambda theme: theme["theme_labels"].update(change_innovation="  "), "theme_labels"),
         (lambda theme: theme["technical_sphere_themes"].update(unknown_theme=["not_in_order"]), "theme_reference"),
         (lambda theme: theme["technical_sphere_themes"].update(work_status_achievement=["not_in_order"]), "theme_reference"),
         (lambda theme: theme["target_planet_themes"].update(Transit_MOON=["energy_body_pacing"]), "theme_target_keys"),

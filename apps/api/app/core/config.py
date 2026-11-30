@@ -233,7 +233,7 @@ class Settings(BaseSettings):
         10, gt=0, alias="DAY_PREGEN_DETERMINISTIC_DEADLINE_SECONDS"
     )
     day_pregen_llm_deadline_seconds: int = Field(
-        45, gt=0, alias="DAY_PREGEN_LLM_DEADLINE_SECONDS"
+        180, gt=0, alias="DAY_PREGEN_LLM_DEADLINE_SECONDS"
     )
 
     # OpenRouter specific settings
@@ -257,12 +257,6 @@ class Settings(BaseSettings):
     # Disabled by default; enable when LLM prompts are validated and tested.
     natal_report_enabled: bool = Field(False, alias="NATAL_REPORT_ENABLED")
 
-    # --- V2 scoring feature flags (W5) ---
-    solarsage_v2_enabled: bool = Field(False, alias="SOLARSAGE_V2_ENABLED")
-    solarsage_v2_dual_run: bool = Field(True, alias="SOLARSAGE_V2_DUAL_RUN")
-    solarsage_v2_frontend_enabled: bool = Field(False, alias="SOLARSAGE_V2_FRONTEND_ENABLED")
-    solarsage_audit_artifacts_enabled: bool = Field(False, alias="SOLARSAGE_AUDIT_ARTIFACTS_ENABLED")
-
     # --- Feedback broadcast feature flag ---
     feedback_broadcast_enabled: bool = Field(False, alias="FEEDBACK_BROADCAST_ENABLED")
     feedback_broadcast_hours: str = Field("20", alias="FEEDBACK_BROADCAST_HOURS")
@@ -276,9 +270,6 @@ class Settings(BaseSettings):
     yookassa_live_secret_key: str = Field("", alias="YOOKASSA_LIVE_SECRET_KEY")
     yookassa_return_url: str = Field("", alias="YOOKASSA_RETURN_URL")
     yookassa_recurrent_enabled: bool = Field(False, alias="YOOKASSA_RECURRENT_ENABLED")
-    # W2-VALENCE: server-only flags (shadow first; selection via Release B)
-    today_valence_v1_enabled: bool = Field(False, alias="TODAY_VALENCE_V1_ENABLED")
-    today_valence_v1_dual_run: bool = Field(False, alias="TODAY_VALENCE_V1_DUAL_RUN")
 
     # Comma-separated CIDR allowlist override for the webhook source check
     # (tests/dev only; production default = official YooKassa ranges).

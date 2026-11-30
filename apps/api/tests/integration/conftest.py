@@ -32,7 +32,6 @@ def mock_solarsage_client():
     """Mock SolarSage client for integration tests."""
     with patch("app.clients.solarsage_client.get_solarsage_client") as mock_func, \
          patch("app.services.natal_context_service.get_solarsage_client", mock_func), \
-         patch("app.services.today_service.get_solarsage_client", mock_func), \
          patch("app.services.horary_service.get_solarsage_client", mock_func):
         mock_instance = MagicMock()
 
@@ -78,7 +77,7 @@ def mock_solarsage_client():
 @pytest.fixture(autouse=True)
 def mock_httpx():
     """Block ALL HTTP calls — LLM falls through to placeholder.
-    SemanticService, ScoringService, NormalizationService run REAL code.
+    ScoringService and NormalizationService run REAL code.
     Only external HTTP (OpenRouter, DeepSeek) is blocked."""
     with patch("httpx.AsyncClient") as mock_class:
         mock_client = MagicMock()

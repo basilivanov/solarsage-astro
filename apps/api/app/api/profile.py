@@ -55,7 +55,9 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 from decimal import Decimal
+from types import SimpleNamespace
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -74,6 +76,13 @@ from app.services.promo_campaign_service import (
     PromoCampaignService,
     PromoDomainError,
 )
+from app.services.today_birth_time import TodayBirthTimeError, resolve_profile_birth_time
+from app.services.today_convergence_snapshot import (
+    TodayConvergenceSnapshotError,
+    compute_today_profile_hash,
+)
+from app.services.today_snapshot_service import TodaySnapshotService
+from app.services.user_local_date import UserLocalDateError, resolve_user_local_date
 
 router = APIRouter()
 
@@ -176,16 +185,35 @@ async def put_profile(
             detail={"code": "INVALID_BIRTH_TIME_STATE", "reason": exc.reason},
         ) from exc
 
-    # W-5.2: Invalidate cache after profile edit
-    from app.services.today_service import TodayService
-
     with log_block(slice="W-PROFILE", module="M-PROFILE-API", block="ROUTE_PROFILE_PUT"):
         log_event(
             "profile.cache_invalidation_requested",
             payload={"reason": "profile_updated"},
         )
-    today_service = TodayService(db)
-    await today_service.invalidate_cache(user_id)
+    try:
+        local_today = resolve_user_local_date(SimpleNamespace(profile=profile), datetime.now(UTC))
+    except UserLocalDateError:
+        local_today = datetime.now(UTC).date()
+
+    current_profile_hash: str | None = None
+    if (
+        profile.birthday is not None
+        and profile.birth_lat is not None
+        and profile.birth_lon is not None
+        and profile.birth_tz
+    ):
+        try:
+            resolution = resolve_profile_birth_time(profile)
+            current_profile_hash = compute_today_profile_hash(profile, resolution)
+        except (TodayBirthTimeError, TodayConvergenceSnapshotError):
+            current_profile_hash = None
+
+    await TodaySnapshotService(db).invalidate_non_historical(
+        user_id,
+        from_date=local_today,
+        current_profile_hash=current_profile_hash,
+        commit=False,
+    )
     with log_block(slice="W-PROFILE", module="M-PROFILE-API", block="ROUTE_PROFILE_PUT"):
         log_event(
             "profile.cache_invalidated",

@@ -625,4 +625,75 @@ def test_selection_records_are_frozen_and_do_not_expose_compatibility_aliases() 
     assert not hasattr(result, "selected_events")
 
 
+def test_additional_validation_guards_fail_closed() -> None:
+    ledger, grouping, tone = pipeline(
+        fact(source_key="Transit_JUPITER"),
+        fact(source_key="Transit_SATURN", aspect_type="TRINE", temporal_role="supporting"),
+    )
+    group = grouping.groups[0]
+
+    with pytest.raises(TodayConvergenceSelectionError, match="ledger"):
+        select_canonical_presentation("bad", grouping, tone, TARGET_DATE, "UTC", CANON)  # type: ignore[arg-type]
+    with pytest.raises(TodayConvergenceSelectionError, match="grouping"):
+        select_canonical_presentation(ledger, "bad", tone, TARGET_DATE, "UTC", CANON)  # type: ignore[arg-type]
+    with pytest.raises(TodayConvergenceSelectionError, match="tone"):
+        select_canonical_presentation(ledger, grouping, "bad", TARGET_DATE, "UTC", CANON)  # type: ignore[arg-type]
+    with pytest.raises(TodayConvergenceSelectionError, match="canon"):
+        select_canonical_presentation(ledger, grouping, tone, TARGET_DATE, "UTC", "bad")  # type: ignore[arg-type]
+
+    bad_unit = replace(ledger.units[0], strength=1.5)
+    with pytest.raises(TodayConvergenceSelectionError, match="invalid_strength"):
+        select_canonical_presentation(replace(ledger, units=(bad_unit, ledger.units[1])), grouping, tone, TARGET_DATE, "UTC", CANON)
+
+    naive_window_unit = replace(ledger.units[0], active_from=datetime(2026, 7, 31, 0, 0))
+    with pytest.raises(TodayConvergenceSelectionError, match="naive_event_window"):
+        select_canonical_presentation(replace(ledger, units=(naive_window_unit, ledger.units[1])), grouping, tone, TARGET_DATE, "UTC", CANON)
+
+    bad_window_unit = replace(ledger.units[0], active_until="2026-07-31")  # type: ignore[arg-type]
+    with pytest.raises(TodayConvergenceSelectionError, match="invalid_event_window"):
+        select_canonical_presentation(replace(ledger, units=(bad_window_unit, ledger.units[1])), grouping, tone, TARGET_DATE, "UTC", CANON)
+
+    with pytest.raises(TodayConvergenceSelectionError, match="hero_pair_reference"):
+        select_canonical_presentation(ledger, replace(grouping, groups=(replace(group, hero_confirmation_id=None),)), tone, TARGET_DATE, "UTC", CANON)
+
+    with pytest.raises(TodayConvergenceSelectionError, match="hero_pair_reference"):
+        select_canonical_presentation(
+            ledger,
+            replace(grouping, groups=(replace(group, hero_confirmation_id=group.hero_anchor_id),)),
+            tone,
+            TARGET_DATE,
+            "UTC",
+            CANON,
+        )
+
+    with pytest.raises(TodayConvergenceSelectionError, match="invalid_evidence_level"):
+        select_canonical_presentation(ledger, replace(grouping, groups=(replace(group, evidence_level="low"),)), tone, TARGET_DATE, "UTC", CANON)
+
+    with pytest.raises(TodayConvergenceSelectionError, match="unmapped_group_sphere"):
+        select_canonical_presentation(ledger, replace(grouping, groups=(replace(group, sphere="unknown"),)), tone, TARGET_DATE, "UTC", CANON)
+
+    with pytest.raises(TodayConvergenceSelectionError, match="unmapped_group_facet"):
+        select_canonical_presentation(ledger, replace(grouping, groups=(replace(group, facet="unknown_facet"),)), tone, TARGET_DATE, "UTC", CANON)
+
+    with pytest.raises(TodayConvergenceSelectionError, match="tone_group_reference"):
+        select_canonical_presentation(
+            ledger, grouping, replace(tone, group_tones=(replace(tone.group_tones[0], group_id="other"),)), TARGET_DATE, "UTC", CANON
+        )
+
+    with pytest.raises(TodayConvergenceSelectionError, match="duplicate_tone_group_id"):
+        select_canonical_presentation(
+            ledger, grouping, replace(tone, group_tones=(tone.group_tones[0], tone.group_tones[0])), TARGET_DATE, "UTC", CANON
+        )
+
+    with pytest.raises(TodayConvergenceSelectionError, match="invalid_group_polarity"):
+        select_canonical_presentation(
+            ledger, grouping, replace(tone, group_tones=(replace(tone.group_tones[0], polarity="bad"),)), TARGET_DATE, "UTC", CANON
+        )
+
+    with pytest.raises(TodayConvergenceSelectionError, match="invalid_group_score"):
+        select_canonical_presentation(
+            ledger, grouping, replace(tone, group_tones=(replace(tone.group_tones[0], supportive_score=float("nan")),)), TARGET_DATE, "UTC", CANON
+        )
+
+
 # END_BLOCK: VALIDATION

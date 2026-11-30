@@ -312,7 +312,7 @@ async def test_ordinary_call_request_body_unchanged(svc, monkeypatch):
     with patch("app.services.llm_service.httpx.AsyncClient") as mock_class:
         mock_class.return_value.__aenter__ = AsyncMock(return_value=mock_client)
         mock_class.return_value.__aexit__ = AsyncMock(return_value=None)
-        out = await svc.generate_headline("steady", [])
+        out = await svc._generate_text("Заголовок дня", max_tokens=120)
 
     assert out == "Заголовок дня"
     body = mock_client.post.call_args.kwargs["json"]

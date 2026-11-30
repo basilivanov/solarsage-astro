@@ -1,19 +1,18 @@
 # ############################################################################
 # AI_HEADER: MODULE_DB_MODELS
 # ROLE: ORM models for users, user_profiles, sessions (W-1.2 / Option A),
-#       access_ledger, referrals (W-ACCESS.1), today_payloads_cache (W-5.2),
-#       semantic_layers (W-4.3), microcopy_misses (W-9.2),
+#       access_ledger, referrals (W-ACCESS.1), microcopy_misses (W-9.2),
 #       natal_chart_cache, natal_reports (W-NATAL-FULL).
 # DEPENDENCIES: sqlalchemy, app.db.session.Base
-# GRACE_ANCHORS: [USERS_TABLE, USER_PROFILES_TABLE, SESSIONS_TABLE, ACCESS_LEDGER_TABLE, REFERRALS_TABLE, TODAY_PAYLOADS_CACHE_TABLE, SEMANTIC_LAYERS_TABLE, MICROCOPY_MISSES_TABLE, NATAL_CHART_CACHE_TABLE, NATAL_REPORTS_TABLE, TODAY_SNAPSHOTS_TABLE, TODAY_SNAPSHOT_NARRATIVES_TABLE, TODAY_SPHERE_NATAL_NARRATIVES_TABLE]
+# GRACE_ANCHORS: [USERS_TABLE, USER_PROFILES_TABLE, SESSIONS_TABLE, ACCESS_LEDGER_TABLE, REFERRALS_TABLE, MICROCOPY_MISSES_TABLE, NATAL_CHART_CACHE_TABLE, NATAL_REPORTS_TABLE, TODAY_SNAPSHOTS_TABLE, TODAY_SNAPSHOT_NARRATIVES_TABLE, TODAY_SPHERE_NATAL_NARRATIVES_TABLE]
 # ############################################################################
 
 # START_MODULE_CONTRACT: M-AUTH-TG.models
 # purpose: Declarative ORM models for `users`, `user_profiles`, `sessions`,
-#   `access_ledger`, `referrals`, `today_payloads_cache`, `microcopy_misses`,
+#   `access_ledger`, `referrals`, `microcopy_misses`,
 #   `promo_campaigns`, and `promo_redemptions`.
 #   Owned jointly by M-AUTH-TG (users + sessions), M-PROFILE (user_profiles),
-#   M-ACCESS (access_ledger, referrals), M-DAY-SERVICE (today_payloads_cache),
+#   M-ACCESS (access_ledger, referrals),
 #   M-MICROCOPY-SERVICE (microcopy_misses, W-9.2), and M-PROMO-SERVICE (promo_campaigns, promo_redemptions).
 # owns:
 #   - apps/api/app/db/models.py
@@ -26,7 +25,6 @@
 #   - Session: row in `sessions`, opaque-token-hash → user_id mapping
 #   - AccessLedger: row in `access_ledger`, tracks referral_bonus and subscription entries
 #   - Referral: row in `referrals`, tracks referrer → invitee relationships
-#   - TodayPayloadCache: row in `today_payloads_cache`, cached TodayPayload JSON (W-5.2)
 #   - MicrocopyMiss: row in `microcopy_misses`, tracks missing microcopy keys (W-9.2)
 #   - PromoCampaign: row in `promo_campaigns`, promo benefits and redemption limits
 #   - PromoRedemption: row in `promo_redemptions`, audit log of user campaign redemptions
@@ -37,7 +35,6 @@
 #   - M-DB-SESSION (Base)
 #   - alembic 0001_users migration creates users/profiles/sessions tables
 #   - alembic W-ACCESS.1 migration creates access_ledger/referrals tables
-#   - alembic W-5.2 migration creates today_payloads_cache table
 #   - alembic W-9.2 migration creates microcopy_misses table
 #   - alembic 0024_named_promo_campaign migration creates promo_campaigns/promo_redemptions tables
 # side_effects:
@@ -47,7 +44,6 @@
 #   - UserProfile.user_id is both PK and FK -> users.id (1:1)
 #   - Session.token_hash is CHAR(64) UNIQUE (sha256-hex of the opaque token)
 #   - AccessLedger.entry_type in ("referral_bonus", "subscription")
-#   - TodayPayloadCache: unique (user_id, target_date) constraint (W-5.2)
 #   - MicrocopyMiss: key is indexed for fast lookup (W-9.2)
 #   - PromoCampaign: unique code_hash, positive max_redemptions, ends_at > starts_at constraint
 #   - PromoRedemption: unique (campaign_id, user_id) constraint
@@ -77,7 +73,6 @@
 #   - Session
 #   - AccessLedger
 #   - Referral
-#   - TodayPayloadCache
 #   - MicrocopyMiss
 #   - PromoCampaign
 #   - PromoRedemption
@@ -94,7 +89,6 @@
 #   - SESSIONS_TABLE: declarative class Session -> "sessions"
 #   - ACCESS_LEDGER_TABLE: declarative class AccessLedger -> "access_ledger"
 #   - REFERRALS_TABLE: declarative class Referral -> "referrals"
-#   - TODAY_PAYLOADS_CACHE_TABLE: declarative class TodayPayloadCache -> "today_payloads_cache" (W-5.2)
 #   - MICROCOPY_MISSES_TABLE: declarative class MicrocopyMiss -> "microcopy_misses" (W-9.2)
 #   - PROMO_CAMPAIGN_TABLE: declarative classes PromoCampaign and PromoRedemption -> "promo_campaigns", "promo_redemptions"
 #   - SYNASTRY_TABLES: declarative classes SynastryPartner, SynastryReport, SynastryAspectDetail, SynastryFeedback, SynastryCreditSpend -> "synastry_partners", "synastry_reports", "synastry_aspect_details", "synastry_feedback", "synastry_credit_spends"
@@ -110,7 +104,6 @@
 #   - apps/api/tests/test_today_convergence_snapshot_schema.py
 #   - apps/api/tests/test_today_sphere_natal_postgres.py
 #   - apps/api/tests/test_access_service.py
-#   - apps/api/tests/test_cache.py
 #   - apps/api/tests/test_microcopy_misses.py
 #   - apps/api/tests/test_promo_models.py
 # END_MODULE_MAP: M-AUTH-TG.models
@@ -390,72 +383,6 @@ class Referral(Base):
         "User", foreign_keys=[invitee_id]
     )
 # END_BLOCK: REFERRALS_TABLE
-
-
-# START_BLOCK: TODAY_PAYLOADS_CACHE_TABLE
-class TodayPayloadCache(Base):
-    """Cached TodayPayload entries. W-5.2. Versioned by W5 cache key."""
-
-    __tablename__ = "today_payloads_cache"
-    __table_args__ = (
-        # W5: versioned unique key includes cache_key_hash
-        UniqueConstraint('user_id', 'target_date', 'profile_hash', 'cache_key_hash', name='uq_user_date_profile_key'),
-    )
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    user_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("users.id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
-    target_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
-    # W-NATAL-FULL: Hash of birth-data fields that determine natal chart.
-    # Same hash as NatalChartCache.profile_hash — ensures today cache is tied
-    # to natal context. If user edits birth data, hash changes → cache miss.
-    profile_hash: Mapped[str] = mapped_column(String(64), nullable=False, server_default="")
-    payload_json: Mapped[str] = mapped_column(Text, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
-    )
-
-    # W5 versioned cache columns
-    cache_key_hash: Mapped[str] = mapped_column(String(16), nullable=False, server_default="")
-    calculation_version: Mapped[str] = mapped_column(String(32), nullable=False, server_default="1")
-    activation_layer_version: Mapped[str | None] = mapped_column(String(32), nullable=True, server_default=None)
-    scoring_version: Mapped[str] = mapped_column(String(32), nullable=False, server_default="1")
-    canon_versions_hash: Mapped[str] = mapped_column(String(16), nullable=False, server_default="")
-    llm_prompt_version: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("2"))
-    frontend_payload_version: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
-
-    user: Mapped["User"] = relationship("User")
-# END_BLOCK: TODAY_PAYLOADS_CACHE_TABLE
-
-
-# START_BLOCK: SEMANTIC_LAYERS_TABLE
-class SemanticLayerCache(Base):
-    """Cached semantic layers. W-4.3."""
-
-    __tablename__ = "semantic_layers"
-    __table_args__ = (
-        UniqueConstraint('user_id', 'target_date', name='uq_semantic_user_date'),
-    )
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    user_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("users.id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
-    target_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
-    semantic_json: Mapped[str] = mapped_column(Text, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
-    )
-
-    user: Mapped["User"] = relationship("User")
-# END_BLOCK: SEMANTIC_LAYERS_TABLE
 
 
 # START_BLOCK: MICROCOPY_MISSES_TABLE
@@ -1764,25 +1691,3 @@ class SynastryCreditSpend(Base):
     credit: Mapped[HoraryCredit] = relationship("HoraryCredit")
     report: Mapped[SynastryReport | None] = relationship("SynastryReport")
 # END_BLOCK: SYNASTRY_TABLES
-
-
-# START_BLOCK: DAY_SCORE_HISTORY_TABLE
-class DayScoreHistory(Base):
-    """Daily support and tension score history for user-relative day status calculation."""
-    __tablename__ = "day_score_history"
-
-    user_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("users.id", ondelete="CASCADE"),
-        primary_key=True,
-        index=True,
-    )
-    target_date: Mapped[date] = mapped_column(Date, primary_key=True)
-    support_score: Mapped[float] = mapped_column(nullable=False)
-    tension_score: Mapped[float] = mapped_column(nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
-    )
-
-    user: Mapped[User] = relationship("User")
-# END_BLOCK: DAY_SCORE_HISTORY_TABLE

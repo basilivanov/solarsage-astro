@@ -2,9 +2,7 @@ import pytest
 import subprocess
 import sys
 import json
-from datetime import date
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
 from app.clients.solarsage_client import SolarSageClient
 
 @pytest.mark.asyncio
@@ -188,44 +186,6 @@ def test_natal_chart_planet_requires_retrograde():
             "longitude": 132.5,
         })
 
-@pytest.mark.asyncio
-async def test_today_interpretation_service_moon_phase_rounding():
-    from app.schemas.today import DayChart, DayChartTransitPlanet
-    from app.services.today_interpretation_service import TodayInterpretationService
-
-    # 2026-07-08 12:00 Moscow longitudes: Sun=106.2336, Moon=23.3659
-    day_chart = DayChart(
-        source="solarsage",
-        houses=[],
-        transit_planets=[
-            DayChartTransitPlanet(name="Sun", longitude=106.233642, sign="Cancer", speed=0.95, house=1),
-            DayChartTransitPlanet(name="Moon", longitude=23.365864, sign="Aries", speed=13.1, house=10),
-        ],
-        aspects=[],
-    )
-
-    service = TodayInterpretationService()
-
-    with patch("app.services.llm_service.LLMService.generate_concrete_advice", new_callable=AsyncMock) as mock_llm:
-        mock_llm.return_value = {k: "СЕНТИНЕЛ РЕКОМЕНДАЦИЯ" for k in ["work", "money", "documents", "relationships", "sport", "communication", "health", "decisions", "travel", "creativity", "study", "shopping"]}
-
-        _, day_summary, _ = await service.build(
-            target_date=date(2026, 7, 8),
-            day_status="supportive",
-            scoring_result={"day_status": "supportive", "sphere_scores": {}},
-            signals=[],
-            semantic_layer=None,
-            day_chart=day_chart,
-            planet_influences=[],
-            sphere_scores=[],
-            important_items=[],
-        )
-
-    lunar_fact = next((f for f in day_summary.facts if f.kind == "lunar_phase"), None)
-    assert lunar_fact is not None
-    # Verify the correctly rounded value is displayed (44%, not truncated 43%)
-    assert lunar_fact.title == "Убывающая Луна 44%"
-
 def test_audit_claims_report_has_no_na_placeholders_for_present_data():
     """Verify that the generated 14_claims_audit.md does not contain N/A
     placeholders or fallback advice text for fields that are populated
@@ -241,112 +201,3 @@ def test_audit_claims_report_has_no_na_placeholders_for_present_data():
     assert "| N/A | N/A | N/A |" not in text
     # The canonical W0 baseline must not contain fallback LLM advice text
     assert "Рекомендация временно недоступна." not in text
-
-def test_audit_default_fails_fast_on_missing_baseline(tmp_path: Path):
-    """Default mode must exit non-zero before any artifact writes when baseline is missing."""
-    import subprocess, sys
-    from pathlib import Path
-    script = Path(__file__).resolve().parents[3] / "scripts" / "audit_today.py"
-    out = tmp_path / "out"
-    # No baseline fixture exists in tmp_path/out
-    res = subprocess.run(
-        [sys.executable, str(script), "--user-id", "eb3876be-e1b4-43d6-b887-1f8554e33150",
-         "--date", "2026-07-08", "--out", str(out)],
-        capture_output=True, timeout=30,
-    )
-    assert res.returncode != 0
-    # No files should be written to out/ or out/debug/
-    assert not list(out.rglob("*")), "No files should exist after missing-baseline failure"
-
-def test_audit_default_fails_fast_on_invalid_baseline(tmp_path: Path):
-    """Default mode must exit non-zero before any artifact writes when baseline is invalid."""
-    import subprocess, sys, json
-    from pathlib import Path
-    script = Path(__file__).resolve().parents[3] / "scripts" / "audit_today.py"
-    out = tmp_path / "out"
-    out.mkdir()
-    # Write an invalid baseline (not valid JSON)
-    (out / "11_final_today_payload.json").write_text("{invalid json", encoding="utf-8")
-    res = subprocess.run(
-        [sys.executable, str(script), "--user-id", "eb3876be-e1b4-43d6-b887-1f8554e33150",
-         "--date", "2026-07-08", "--out", str(out)],
-        capture_output=True, timeout=30,
-    )
-    assert res.returncode != 0
-    # Only the baseline file should exist (nothing else written)
-    existing = list(out.rglob("*"))
-    assert len(existing) == 1 and existing[0].name == "11_final_today_payload.json"
-
-@pytest.mark.integration
-def test_audit_live_isolates_output(tmp_path: Path):
-    """Live mode must write only under live/<timestamp>/ and not to canonical root.
-    Must fail when subprocess fails (detects regression in live execution).
-
-    The real contour is fail-closed on the pinned Swiss ephemeris (engine
-    policy swieph), so this integration test requires AUDIT_EPHEMERIS_PATH
-    pointing at the pinned bundle data dir (extracted from the exact sidecar
-    image); without it the test skips explicitly, never silently.
-    """
-    import os
-    import subprocess, sys
-    from pathlib import Path
-    audit_ephe = os.environ.get("AUDIT_EPHEMERIS_PATH")
-    if not audit_ephe or not Path(audit_ephe).is_dir():
-        pytest.skip("AUDIT_EPHEMERIS_PATH not set to the pinned ephemeris bundle (integration env)")
-    script = Path(__file__).resolve().parents[3] / "scripts" / "audit_today.py"
-    real_baseline = Path(__file__).resolve().parents[3] / "artifacts" / "audit" / "2026-07-08" / "11_final_today_payload.json"
-    out = tmp_path / "out"
-    out.mkdir()
-    import shutil
-    shutil.copy2(real_baseline, out / "11_final_today_payload.json")
-    res = subprocess.run(
-        [sys.executable, str(script), "--user-id", "eb3876be-e1b4-43d6-b887-1f8554e33150",
-         "--date", "2026-07-08", "--out", str(out), "--live-llm-sample"],
-        capture_output=True, timeout=120,
-    )
-    # Must fail on subprocess failure — live execution regression must be caught
-    assert res.returncode == 0, f"live audit subprocess failed: {res.stderr.decode()}"
-    # No canonical root debug/ directory in live mode
-    assert not (out / "debug").exists(), "live mode must not create canonical root debug/"
-    # No root 00_* through 15_* files outside the timestamped live directory
-    for child in out.iterdir():
-        name = child.name
-        if name == "11_final_today_payload.json":
-            continue  # baseline fixture is allowed
-        if name == "live":
-            continue  # live output directory is allowed
-        assert False, f"Unexpected file/dir in canonical root during live mode: {name}"
-    # Live output must exist inside live/<timestamp>/
-    live_items = list((out / "live").iterdir()) if (out / "live").exists() else []
-    assert len(live_items) > 0, "live/ should contain at least one timestamped run"
-
-def test_audit_resolve_output_dirs_default():
-    """Default mode: root_dir == out_dir, debug_dir == out_dir/debug."""
-    from pathlib import Path
-    import sys, importlib
-    _root = Path(__file__).resolve().parents[3]
-    if str(_root) not in sys.path:
-        sys.path.insert(0, str(_root))
-    from scripts.audit_today import resolve_audit_output_dirs
-    base = Path("/tmp/test_audit")
-    dirs = resolve_audit_output_dirs(base, is_live=False)
-    assert dirs.root_dir == base
-    assert dirs.debug_dir == base / "debug"
-    assert not dirs.is_live
-
-def test_audit_resolve_output_dirs_live():
-    """Live mode: root_dir == out_dir/live/<timestamp>, debug_dir == root_dir/debug.
-    Canonical root debug/ must NOT be set as debug_dir."""
-    from pathlib import Path
-    import sys, importlib
-    _root = Path(__file__).resolve().parents[3]
-    if str(_root) not in sys.path:
-        sys.path.insert(0, str(_root))
-    from scripts.audit_today import resolve_audit_output_dirs
-    base = Path("/tmp/test_audit")
-    ts = "20260708T120000"
-    dirs = resolve_audit_output_dirs(base, is_live=True, timestamp=ts)
-    assert dirs.root_dir == base / "live" / ts
-    assert dirs.debug_dir == base / "live" / ts / "debug"
-    assert dirs.debug_dir != base / "debug"
-    assert dirs.is_live

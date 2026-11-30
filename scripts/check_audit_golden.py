@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # START_MODULE_CONTRACT: M-AUDIT-GOLDEN-GATE
-# purpose: Run offline golden snapshot tests in CI/local to verify scoring/aspect tolerances.
+# purpose: Run offline golden snapshot/contract tests in CI/local to verify Today convergence determinism.
 # owns:
 #   - scripts/check_audit_golden.py
 # inputs: none
 # outputs: sys.exit(0) on success, sys.exit(1) on failure
-# dependencies: apps/api/tests/test_golden_basil_2026_07_08.py, apps/api/tests/test_golden_v2_convergence.py
+# dependencies: apps/api/tests/test_today_convergence_pipeline.py, apps/api/tests/test_today_convergence_projection.py, apps/api/tests/test_today_convergence_contract.py, apps/api/tests/test_today_convergence_snapshot.py
 # side_effects: runs pytest subprocess
 # emitted_logs: system.audit_golden_passed, system.audit_golden_failed
 # END_MODULE_CONTRACT: M-AUDIT-GOLDEN-GATE
@@ -14,12 +14,12 @@
 # public_entrypoints:
 #   - main
 # semantic_blocks:
-#   - GOLDEN_GATE: runs pytest on golden snapshot tests
+#   - GOLDEN_GATE: runs pytest on golden convergence tests
 # END_MODULE_MAP: M-AUDIT-GOLDEN-GATE
 
 # ############################################################################
 # AI_HEADER: TOOL_AUDIT_GOLDEN_GATE
-# ROLE: Deterministic offline CI/local gate for scoring V1/V2 golden snapshots.
+# ROLE: Deterministic offline CI/local gate for Today convergence golden snapshots/contracts.
 # DEPENDENCIES: stdlib only, pytest in venv
 # ############################################################################
 
@@ -81,8 +81,10 @@ def main() -> None:
 
     cmd = [
         python_exec, "-m", "pytest",
-        str(api_dir / "tests" / "test_golden_basil_2026_07_08.py"),
-        str(api_dir / "tests" / "test_golden_v2_convergence.py"),
+        str(api_dir / "tests" / "test_today_convergence_pipeline.py"),
+        str(api_dir / "tests" / "test_today_convergence_projection.py"),
+        str(api_dir / "tests" / "test_today_convergence_contract.py"),
+        str(api_dir / "tests" / "test_today_convergence_snapshot.py"),
         "-q"
     ]
 

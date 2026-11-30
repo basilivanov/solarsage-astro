@@ -36,18 +36,21 @@
 #   - TodaySnapshotService.record_impression
 #   - TodaySnapshotService.load_owned
 #   - TodaySnapshotService.load_current
+#   - TodaySnapshotService.invalidate_non_historical
 # semantic_blocks:
 #   - PUBLISH: atomic PostgreSQL insert and committed conflict winner.
 #   - SUPERSESSION: same-owner/date chain successor publication.
 #   - IMPRESSION: atomic independent day/lookahead first-seen timestamps.
 #   - LOAD_OWNED: one owner-scoped lookup with indistinguishable miss semantics.
 #   - LOAD_CURRENT: published head lookup for one owner/local-date chain.
+#   - INVALIDATE_NON_HISTORICAL: delete stale non-historical snapshots on profile change.
 #   - LOGGING: sanitized publication, lookup, and SQL failure events.
 # owned_tests:
 #   - apps/api/tests/test_today_snapshot_service.py
 #   - apps/api/tests/test_today_snapshot_postgres.py
 #   - apps/api/tests/test_today_snapshot_lineage.py
 #   - apps/api/tests/test_today_snapshot_lineage_postgres.py
+#   - apps/api/tests/test_profile_endpoints.py
 # END_MODULE_MAP: M-TODAY-SNAPSHOT-SERVICE
 
 from __future__ import annotations
@@ -59,14 +62,14 @@ from typing import Literal
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.core.logging import log_block, log_event
-from app.db.models import TodaySnapshot
+from app.db.models import EveningCheckin, TodaySnapshot, TodaySnapshotNarrative
 from app.services.today_convergence_snapshot import TodayConvergenceSnapshotDocument
 
 
@@ -602,6 +605,89 @@ class TodaySnapshotService:
         _log_event(event, block="LOAD_CURRENT", payload={"lookup": "current"})
         return snapshot
     # END_BLOCK: LOAD_CURRENT
+
+    # START_BLOCK: INVALIDATE_NON_HISTORICAL
+    async def invalidate_non_historical(
+        self,
+        user_id: UUID,
+        *,
+        from_date: date,
+        current_profile_hash: str | None = None,
+        commit: bool = True,
+    ) -> int:
+        # START_FUNCTION_CONTRACT: F-M-TODAY-SNAPSHOT-SERVICE.invalidate_non_historical
+        # purpose: Delete stale non-historical snapshots on or after from_date.
+        # inputs: UUID user_id, local from_date, optional current_profile_hash, commit flag.
+        # returns: Count of deleted snapshot rows.
+        # side_effects: Cleans self-referential lineage, checkin links, narratives, and snapshots.
+        # emitted_logs: system.error on SQLAlchemyError.
+        # error_behavior: type errors fail before SQL; SQL failures become TodaySnapshotPersistenceError.
+        # END_FUNCTION_CONTRACT: F-M-TODAY-SNAPSHOT-SERVICE.invalidate_non_historical
+        if not isinstance(user_id, UUID):
+            raise TypeError("user_id must be UUID")
+        if type(from_date) is not date:
+            raise TypeError("from_date must be date")
+        if current_profile_hash is not None and not isinstance(current_profile_hash, str):
+            raise TypeError("current_profile_hash must be str | None")
+
+        filters = [
+            TodaySnapshot.user_id == user_id,
+            TodaySnapshot.target_date >= from_date,
+        ]
+        if current_profile_hash is not None:
+            filters.append(TodaySnapshot.profile_hash != current_profile_hash)
+
+        try:
+            stale_ids = list(
+                (await self.db.execute(select(TodaySnapshot.id).where(*filters))).scalars().all()
+            )
+            if not stale_ids:
+                return 0
+
+            await self.db.execute(
+                update(TodaySnapshot)
+                .where(
+                    TodaySnapshot.user_id == user_id,
+                    TodaySnapshot.supersedes_snapshot_id.in_(stale_ids),
+                )
+                .values(supersedes_snapshot_id=None)
+            )
+            await self.db.execute(
+                update(EveningCheckin)
+                .where(
+                    EveningCheckin.user_id == user_id,
+                    EveningCheckin.forecast_snapshot_id.in_(stale_ids),
+                )
+                .values(forecast_snapshot_id=None)
+            )
+            await self.db.execute(
+                delete(TodaySnapshotNarrative).where(
+                    TodaySnapshotNarrative.snapshot_id.in_(stale_ids)
+                )
+            )
+            deleted = await self.db.execute(
+                delete(TodaySnapshot).where(
+                    TodaySnapshot.user_id == user_id,
+                    TodaySnapshot.id.in_(stale_ids),
+                )
+            )
+            if commit:
+                await self.db.commit()
+            else:
+                await self.db.flush()
+            return int(deleted.rowcount or len(stale_ids))
+        except SQLAlchemyError as exc:
+            try:
+                await self.db.rollback()
+            except Exception:
+                pass
+            _log_event(
+                "system.error",
+                block="INVALIDATE_NON_HISTORICAL",
+                error={"type": type(exc).__name__},
+            )
+            raise _persistence_failure() from exc
+    # END_BLOCK: INVALIDATE_NON_HISTORICAL
 
 
 __all__ = [

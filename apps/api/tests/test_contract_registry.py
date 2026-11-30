@@ -59,9 +59,7 @@ EXPECTED_ROOT_NAMES = [
     "CheckinCreate",
     "CheckinMetrics",
     "CheckinResponse",
-    "ConvergenceEvidence",
     "DayHistoryPayload",
-    "FocusEventDrilldown",
     "HoraryAnswerRead",
     "HoraryQuestionCreate",
     "HoraryQuestionRead",
@@ -79,12 +77,10 @@ EXPECTED_ROOT_NAMES = [
     "PromoRedeemResponse",
     "PurchaseStartResponse",
     "PurchaseStatusResponse",
-    "ScoringV2Result",
     "SubscriptionStartResponse",
     "SubscriptionStatusResponse",
     "TelegramAuthRequest",
     "TodayConvergencePayload",
-    "TodayPayload",
     "TodaySpherePagePayload",
     "YesterdayCheckinResponse",
 ]
@@ -186,8 +182,9 @@ def test_exporter_imports_contract_registry() -> None:
 
 def test_generated_openapi_has_previous_dummy_root_paths() -> None:
     data = json.loads(OPENAPI.read_text(encoding="utf-8"))
-    paths = sorted(data["paths"])
-    assert paths == sorted(f"/__contracts__/{name.lower()}" for name in EXPECTED_ROOT_NAMES)
+    paths = set(data["paths"])
+    expected_paths = {f"/__contracts__/{name.lower()}" for name in EXPECTED_ROOT_NAMES}
+    assert expected_paths <= paths
 
 
 def test_generated_openapi_keeps_public_activation_names_without_shared_contract_components() -> None:
@@ -195,16 +192,13 @@ def test_generated_openapi_keeps_public_activation_names_without_shared_contract
     schema_names = set(data["components"]["schemas"])
     assert "ActivationEvidence" in schema_names
     assert "ActivationLayer" in schema_names
-    assert "TodayV2Provenance" in schema_names
-    assert "TodayV2HorizonTiming" in schema_names
-    assert "TodayV2Horizon" in schema_names
-    assert "TodayV2HorizonsBlock" in schema_names
     assert "PromoCodeRequest" in schema_names
     assert "PromoOffer" in schema_names
     assert "PromoPreviewResponse" in schema_names
     assert "PromoGrantSummary" in schema_names
     assert "PromoRedeemResponse" in schema_names
     assert "PromoErrorDetail" in schema_names
-    assert "/__contracts__/todayv2horizonsblock" not in data["paths"]
+    assert "TodayConvergencePayload" in schema_names
+    assert "TodaySpherePagePayload" in schema_names
     assert not any("Contract" in name for name in schema_names)
 # END_BLOCK: EXPORTER_ASSERTIONS

@@ -8,7 +8,7 @@
 # owns:
 #   - apps/api/app/services/today_convergence_canon.py
 # inputs: Today convergence, product-spheres, aspect-rules, and versioned
-#   narrow-theme YAML canons.
+#   narrow-theme YAML canons (including Russian theme_labels).
 # outputs: immutable TodayConvergenceCanon/TonePolicyCanon/ProductSphereCanon,
 #   strict canon artifact fingerprints, and pure resolver/significance/
 #   eligibility helpers.
@@ -175,6 +175,7 @@ class TodayConvergenceCanon:
     theme_status: str
     theme_formula_version: str
     theme_canonical_order: tuple[str, ...]
+    theme_labels: Mapping[str, str]
     technical_sphere_themes: Mapping[str, tuple[str, ...]]
     target_planet_themes: Mapping[str, tuple[str, ...]]
     tone_policy: TonePolicyCanon
@@ -323,6 +324,21 @@ def _theme_mapping(value: Any, reason: str, *, uppercase_keys: bool) -> dict[str
         if len(normalized_values) != len(set(normalized_values)):
             _fail(reason)
         result[key] = normalized_values
+    return result
+
+
+def _theme_labels_mapping(value: Any, known_themes: set[str]) -> dict[str, str]:
+    mapping = _require_mapping(value, "theme_labels")
+    if not mapping:
+        _fail("theme_labels")
+    result: dict[str, str] = {}
+    for raw_key, raw_label in mapping.items():
+        key = _normalized_theme_token(raw_key, "theme_labels")
+        if key in result:
+            _fail("theme_labels")
+        result[key] = _text(raw_label, "theme_labels")
+    if set(result) != known_themes:
+        _fail("theme_labels")
     return result
 
 
@@ -644,7 +660,15 @@ def load_today_convergence_canon(canon_dir: Path | None = None) -> TodayConverge
 
     _require_keys(
         theme,
-        {"schema_version", "status", "formula_version", "canonical_order", "technical_sphere_themes", "target_planet_themes"},
+        {
+            "schema_version",
+            "status",
+            "formula_version",
+            "canonical_order",
+            "theme_labels",
+            "technical_sphere_themes",
+            "target_planet_themes",
+        },
         "theme_top_keys",
     )
     if theme.get("schema_version") != "today_convergence_themes.v1":
@@ -659,9 +683,10 @@ def load_today_convergence_canon(canon_dir: Path | None = None) -> TodayConverge
     )
     if len(theme_canonical_order) != len(set(theme_canonical_order)):
         _fail("theme_order")
+    known_themes = set(theme_canonical_order)
+    theme_labels = _theme_labels_mapping(theme["theme_labels"], known_themes)
     technical_sphere_themes = _theme_mapping(theme["technical_sphere_themes"], "theme_technical_keys", uppercase_keys=False)
     target_planet_themes = _theme_mapping(theme["target_planet_themes"], "theme_target_keys", uppercase_keys=True)
-    known_themes = set(theme_canonical_order)
     if any(set(values) - known_themes for values in technical_sphere_themes.values()):
         _fail("theme_reference")
     if any(set(values) - known_themes for values in target_planet_themes.values()):
@@ -975,6 +1000,7 @@ def load_today_convergence_canon(canon_dir: Path | None = None) -> TodayConverge
         theme_status=theme["status"],
         theme_formula_version=theme["formula_version"],
         theme_canonical_order=theme_canonical_order,
+        theme_labels=MappingProxyType(theme_labels),
         technical_sphere_themes=MappingProxyType(technical_sphere_themes),
         target_planet_themes=MappingProxyType(target_planet_themes),
         tone_policy=tone_policy,

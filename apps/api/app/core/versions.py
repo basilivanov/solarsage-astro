@@ -1,12 +1,10 @@
 # ############################################################################
-# AI_HEADER: MODULE_VERSIONS — canonical SolarSage V2 version identity constants.
-# ROLE: Single source of truth for calculation/activation/scoring/payload versions
-#       used by TodayService meta, cache keys, activation layer, and audit artifacts.
+# AI_HEADER: MODULE_VERSIONS — canonical SolarSage version identity constants.
+# ROLE: Single source of truth for calculation/activation/scoring/payload versions.
 # ############################################################################
 
 # START_MODULE_CONTRACT: M-VERSIONS
-# purpose: Expose stable version strings for V1/V2 runtime, wire, cache, and
-#          compatibility identity.
+# purpose: Expose stable version strings for runtime, wire, and compatibility identity.
 # owns:
 #   - apps/api/app/core/versions.py
 # inputs: none (module-level constants).
@@ -23,12 +21,8 @@
 #   - V2 calculation identity is explicit (ss-calc-*).
 #   - V2 scoring identity is explicit (ss-scoring-*).
 #   - Activation layer identity is explicit (al-*).
-#   - Fresh V2 emits today.v2.1/frontend=3/content=10.
 #   - Fresh LLM prompt identity is explicit: TODAY_LLM_PROMPT_VERSION drives
-#     the Today cache key default, TodayMeta.prompt_version and fallback cache
-#     writes; it bumps only when the prompt shape or content policy changes,
-#     so stale payloads never pass as current.
-#   - Previous today.v2/frontend=2 remains schema-compatible for cached inputs.
+#     the Today narrative prompt version.
 # failure_policy: n/a (pure constants).
 # END_MODULE_CONTRACT: M-VERSIONS
 
@@ -38,12 +32,10 @@
 # semantic_blocks:
 #   - SHARED_RUNTIME_VERSIONS: shared sidecar/API calculation and activation identities.
 #   - TODAY_WIRE_COMPATIBILITY: current/previous payload and frontend version pairs.
-#   - TODAY_CONTENT_IDENTITY: public content version used by cache and metadata.
-#   - TODAY_LLM_PROMPT_IDENTITY: TODAY_LLM_PROMPT_VERSION single source for
-#     cache key and public prompt_version metadata.
+#   - TODAY_CONTENT_IDENTITY: public content version constant.
+#   - TODAY_LLM_PROMPT_IDENTITY: TODAY_LLM_PROMPT_VERSION single source for prompt versioning.
 # owned_tests:
 #   - apps/api/tests/test_today_meta_versions.py
-#   - apps/api/tests/test_today_cache_v2_key.py
 # END_MODULE_MAP: M-VERSIONS
 
 from __future__ import annotations

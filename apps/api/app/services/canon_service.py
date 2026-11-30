@@ -10,7 +10,7 @@
 #   - apps/api/app/services/canon_service.py
 # inputs: canon_dir (Path | None)
 # outputs: dict mapping canon filenames to loaded dictionaries and version map
-# dependencies: yaml, app.services.horizon_canon_service, app.services.horizon_content_canon_service
+# dependencies: yaml
 # side_effects: loads YAML files from disk
 # emitted_logs: none
 # failure_policy: raises CanonValidationError on invalid schema/missing required canon files
@@ -27,7 +27,6 @@
 #   - CANON_VERSIONS_MAP: get_canon_versions function
 # owned_tests:
 #   - apps/api/tests/test_canon_service.py
-#   - apps/api/tests/test_horizon_canon_service.py
 # END_MODULE_MAP: M-CANON-SERVICE
 
 from __future__ import annotations
@@ -48,13 +47,6 @@ CANON_FILES = [
     "activation_rules.v1.yml",
     "scoring_v2.v1.yml",
     "day_valence.v1.yml",
-]
-
-OPTIONAL_INTERNAL_CANON_FILES = [
-    "horizon_selection.v1.yml",
-    "horizon_language.ru.v1.yml",
-    "horizon_actions.ru.v1.yml",
-    "personal_patterns.ru.v1.yml",
 ]
 
 CANON_VERSIONS: dict[str, str] = {
@@ -145,22 +137,16 @@ def validate_canon_bundle(canon_dir: Path | None = None) -> dict[str, dict[str, 
                     f"{act_file}: technique '{member}' in family '{family_name}' is not a known technique"
                 )
 
-    from app.services.horizon_canon_service import load_horizon_selection_canon
-    from app.services.horizon_content_canon_service import load_horizon_content_canons
-
-    load_horizon_selection_canon((cd / "horizon_selection.v1.yml").resolve())
-    load_horizon_content_canons(cd.resolve())
-
     return bundle
 
 
 def load_canon_bundle(canon_dir: Path | None = None) -> dict[str, dict[str, Any]]:
     # START_FUNCTION_CONTRACT: F-M-CANON-SERVICE.load_canon_bundle
-    # purpose: Load canon bundle for production startup without raising on missing optional files.
+    # purpose: Load canon bundle for production startup without raising on missing files.
     # inputs: canon_dir (Path | None)
     # returns: dict mapping filename to loaded data
     # side_effects: loads YAML files from disk, prints warnings to stderr on errors
-    # error_behavior: swallows missing optional files
+    # error_behavior: logs warnings/errors on missing or invalid files
     # END_FUNCTION_CONTRACT: F-M-CANON-SERVICE.load_canon_bundle
     """Load canon bundle without raising on missing files.
     Returns empty dict for missing files but logs warnings.
@@ -178,15 +164,6 @@ def load_canon_bundle(canon_dir: Path | None = None) -> dict[str, dict[str, Any]
         try:
             data = _load_yaml(path)
             bundle[filename] = data
-        except Exception as exc:
-            print(f"ERROR: Failed to load canon file {filename}: {exc}", file=sys.stderr)
-
-    for filename in OPTIONAL_INTERNAL_CANON_FILES:
-        path = cd / filename
-        if not path.exists():
-            continue
-        try:
-            bundle[filename] = _load_yaml(path)
         except Exception as exc:
             print(f"ERROR: Failed to load canon file {filename}: {exc}", file=sys.stderr)
 
@@ -212,20 +189,13 @@ def load_day_valence_canon(canon_dir: Path | None = None) -> dict[str, Any]:
 # START_BLOCK: CANON_VERSIONS_MAP
 def get_canon_versions() -> dict[str, str]:
     # START_FUNCTION_CONTRACT: F-M-CANON-SERVICE.get_canon_versions
-    # purpose: Return the single public Today/cache/audit canon map with exactly five core and four horizon keys.
+    # purpose: Return the active core canon version map.
     # inputs: none.
-    # returns: dict[str, str] containing the exact nine current canon version entries.
-    # side_effects: loads horizon canon services through their cached public version lookups.
+    # returns: dict[str, str] containing the core canon version entries.
+    # side_effects: none.
     # emitted_logs: none.
-    # error_behavior: propagates CanonValidationError if a horizon canon cannot be loaded.
+    # error_behavior: none.
     # END_FUNCTION_CONTRACT: F-M-CANON-SERVICE.get_canon_versions
-    """Return the current Today/cache/audit canon version map."""
-    from app.services.horizon_canon_service import get_horizon_canon_versions
-    from app.services.horizon_content_canon_service import get_horizon_content_canon_versions
-
-    return {
-        **CANON_VERSIONS,
-        **get_horizon_canon_versions(),
-        **get_horizon_content_canon_versions(),
-    }
+    """Return the active core canon version map."""
+    return dict(CANON_VERSIONS)
 # END_BLOCK: CANON_VERSIONS_MAP

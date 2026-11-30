@@ -21,14 +21,15 @@
 """Endpoint tests for /api/profile (W-1.2)."""
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+import uuid
 
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 
 import app.services.profile_service as profile_service_module
-from app.db.models import SemanticLayerCache, User
+from app.db.models import EveningCheckin, TodaySnapshot, TodaySnapshotNarrative, User
 from app.services.access_service import AccessService
 
 
@@ -156,19 +157,66 @@ async def test_profile_updated_log_uses_changed_fields(
 
 
 @pytest.mark.asyncio
-async def test_put_profile_invalidates_semantic_calendar_cache(
+async def test_put_profile_invalidates_non_historical_snapshots_and_preserves_history(
     async_client: AsyncClient, make_initdata, db_session
 ) -> None:
     await _login(async_client, make_initdata, user_id=425)
     user = (
         await db_session.execute(select(User).where(User.tg_user_id == 425))
     ).scalar_one()
-    db_session.add(SemanticLayerCache(
+
+    def _make_snapshot(target_date: date, profile_hash: str, *, supersedes_snapshot_id=None) -> TodaySnapshot:
+        snapshot_id = uuid.uuid4()
+        return TodaySnapshot(
+            id=snapshot_id,
+            user_id=user.id,
+            target_date=target_date,
+            timezone="UTC",
+            profile_hash=profile_hash,
+            input_hash=f"{snapshot_id.hex}{snapshot_id.hex}"[:64],
+            canon_hash="c" * 64,
+            formula_version="today-convergence-2",
+            calculation_version="calc-1",
+            ephemeris_artifact_id="artifact-1",
+            birth_time_mode="exact",
+            birth_time_range={"start": "12:00", "end": "12:00"},
+            deterministic_result_json={"state": "quiet_day", "day_tone": "steady", "selected": {}},
+            canonical_input_json={"target_date": target_date.isoformat()},
+            supersedes_snapshot_id=supersedes_snapshot_id,
+        )
+
+    stale_hash = "old-" + ("0" * 60)
+    historical_snap = _make_snapshot(date(2020, 1, 1), stale_hash)
+    future_parent = _make_snapshot(date(2035, 1, 1), stale_hash)
+    future_child = _make_snapshot(
+        date(2035, 1, 2),
+        stale_hash,
+        supersedes_snapshot_id=future_parent.id,
+    )
+    db_session.add_all([historical_snap, future_parent, future_child])
+    await db_session.flush()
+
+    db_session.add(
+        TodaySnapshotNarrative(
+            snapshot_id=future_child.id,
+            prompt_version="p1",
+            status="ready",
+            content_json={"lead": "stale"},
+        )
+    )
+    checkin = EveningCheckin(
         user_id=user.id,
-        target_date=datetime(2026, 5, 1).date(),
-        semantic_json='{"day_status":"supportive","day_theme":"stale","sphere_themes":[],"top_keywords":[]}',
-    ))
+        target_date=date(2035, 1, 2),
+        mood="good",
+        forecast_snapshot_id=future_child.id,
+    )
+    db_session.add(checkin)
     await db_session.commit()
+    user_id = user.id
+    historical_id = historical_snap.id
+    future_parent_id = future_parent.id
+    future_child_id = future_child.id
+    checkin_id = checkin.id
 
     r = await async_client.put(
         "/api/profile",
@@ -186,12 +234,32 @@ async def test_put_profile_invalidates_semantic_calendar_cache(
     )
 
     assert r.status_code == 200, r.text
-    remaining = (
+    db_session.expire_all()
+    remaining_ids = [
+        snap.id
+        for snap in (
+            await db_session.execute(
+                select(TodaySnapshot).where(TodaySnapshot.user_id == user_id)
+            )
+        ).scalars().all()
+    ]
+    assert remaining_ids == [historical_id]
+
+    remaining_narratives = (
         await db_session.execute(
-            select(SemanticLayerCache).where(SemanticLayerCache.user_id == user.id)
+            select(TodaySnapshotNarrative).where(
+                TodaySnapshotNarrative.snapshot_id.in_([future_parent_id, future_child_id])
+            )
         )
     ).scalars().all()
-    assert remaining == []
+    assert remaining_narratives == []
+
+    refreshed_checkin = (
+        await db_session.execute(
+            select(EveningCheckin).where(EveningCheckin.id == checkin_id)
+        )
+    ).scalar_one()
+    assert refreshed_checkin.forecast_snapshot_id is None
 
 
 @pytest.mark.asyncio

@@ -8,21 +8,23 @@
 # owns:
 #   - grace/canon/today_convergence_themes.v1.yml
 # inputs: none; this file is the versioned registry source.
-# outputs: canonical order and technical/planet theme mappings.
+# outputs: canonical order, Russian theme labels, and technical/planet theme mappings.
 # dependencies: none at runtime beyond the strict Today canon loader.
 # side_effects: none.
 # emitted_logs: none.
-# invariants: every mapped theme is in canonical_order; keys and values are normalized and unique.
+# invariants: every mapped theme is in canonical_order; keys and values are normalized and unique; every canonical theme has a non-empty Russian label.
 # failure_policy: loader rejects missing, malformed, unknown, or duplicate registry values.
 # END_MODULE_CONTRACT: M-TODAY-CONVERGENCE-THEMES
 
 # START_MODULE_MAP: M-TODAY-CONVERGENCE-THEMES
 # public_entrypoints:
 #   - canonical_order
+#   - theme_labels
 #   - technical_sphere_themes
 #   - target_planet_themes
 # semantic_blocks:
 #   - THEME_ORDER: stable narrow-theme order.
+#   - THEME_LABELS: human Russian labels for canonical narrow themes.
 #   - FACTOR_MAPS: technical-sphere and target-planet projections.
 # owned_tests:
 #   - apps/api/tests/test_today_convergence_canon.py
@@ -43,6 +45,18 @@ canonical_order:
   - direction_growth_meaning
   - creativity_visibility
   - change_innovation
+
+theme_labels:
+  communication_learning_documents: "Формулировки, обучение и договорённости"
+  structure_boundaries_control: "Опора, границы и контроль"
+  relationships_values_closeness: "Близость, ценности и взаимность"
+  resources_security: "Ресурсы, устойчивость и цена решений"
+  energy_body_pacing: "Энергия, нагрузка и темп"
+  home_belonging: "Дом, принадлежность и личное пространство"
+  inner_clarity_recovery: "Внутренняя ясность и восстановление"
+  direction_growth_meaning: "Направление, рост и смысл"
+  creativity_visibility: "Творчество, проявленность и оценка"
+  change_innovation: "Изменение, свобода и новый способ"
 
 technical_sphere_themes:
   thinking_speech_learning:

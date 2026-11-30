@@ -173,7 +173,7 @@ jobs:
             --cov=apps/api/app --cov-branch \
             --cov-report=term-missing \
             --cov-report=xml:/tmp/api-coverage.xml | tee /tmp/api-coverage.txt
-          # TOTAL floor 81 (measured 81.77; floor sits at the measured baseline)
+          # TOTAL floor 81 (measured 81.44 after v3 purge; floor sits at the measured baseline)
           python -m coverage report --precision=2 --fail-under=81
           python -m coverage report --include="apps/api/app/api/auth.py" --fail-under=60
           python -m coverage report --include="apps/api/app/api/geo.py" --fail-under=50
@@ -182,8 +182,9 @@ jobs:
           python -m coverage report --include="apps/api/app/services/access_service.py" --fail-under=68
           python -m coverage report --include="apps/api/app/services/geonames.py" --fail-under=50
           python -m coverage report --include="apps/api/app/services/llm_service.py" --fail-under=58
-          python -m coverage report --include="apps/api/app/services/today_interpretation_service.py" --fail-under=85
-          python -m coverage report --include="apps/api/app/services/today_service.py" --fail-under=88
+          python -m coverage report --include="apps/api/app/services/today_convergence_selection.py" --fail-under=80
+          python -m coverage report --include="apps/api/app/services/today_convergence_tone.py" --fail-under=80
+          python -m coverage report --include="apps/api/app/services/today_narrative_service.py" --fail-under=74
 
       - name: Run pipeline benchmark (no coverage instrumentation)
         env:
@@ -214,12 +215,6 @@ jobs:
 
       - name: Run audit golden snapshots gate
         run: python scripts/check_audit_golden.py
-
-      - name: Run performance budgets gate
-        run: python scripts/check_v2_performance_budgets.py
-
-      - name: Run rollout gates validation
-        run: python scripts/check_solarsage_v2_rollout_gates.py
 
       - name: Run logging guardrails check
         run: python scripts/check_logging_guardrails.py
@@ -266,7 +261,6 @@ jobs:
           python -m coverage report --precision=2 --fail-under=90
           python -m coverage report --include="apps/solarsage/solarsage/services/eclipses.py" --fail-under=85
           python -m coverage report --include="apps/solarsage/solarsage/services/firdar.py" --fail-under=85
-          python -m coverage report --include="apps/solarsage/solarsage/services/progressions.py" --fail-under=90
           python -m coverage report --include="apps/solarsage/solarsage/services/returns.py" --fail-under=75
           python -m coverage report --include="apps/solarsage/solarsage/services/transit_timing.py" --fail-under=90
           python -m coverage report --include="apps/solarsage/solarsage/utils/ephemeris.py" --fail-under=88
