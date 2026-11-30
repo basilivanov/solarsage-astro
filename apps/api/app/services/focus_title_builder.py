@@ -90,6 +90,11 @@ _POINT_ALIASES: dict[str, str] = {
     "SOUTH NODE": "SOUTH_NODE",
 }
 
+_FEMININE_TARGET_POINTS: frozenset[str] = frozenset({
+    "LILITH",
+    "SELENA",
+})
+
 
 def _normalize_point_key(raw: object) -> str:
     clean = strip_prefix(str(raw or "").strip()).upper()
@@ -216,16 +221,19 @@ def build_event_title(factor: Any) -> tuple[str, str | None]:
     if (len(parts) >= 5 and parts[1] == "aspect") or _get_field(factor, "aspect_type"):
         asp_raw = str(_get_field(factor, "aspect_type") or (parts[3] if len(parts) >= 5 else "")).lower()
         asp_ru = ASPECT_LABELS_RU.get(asp_raw, asp_raw)
+        is_fem_target = tgt_clean in _FEMININE_TARGET_POINTS and target_type != "lot"
+        poss_gen = "твоей" if is_fem_target else "твоего"
+        poss_inst = "твоей" if is_fem_target else "твоим"
 
         if asp_raw in ("opposition", "square", "quincunx", "semi_square", "sesquisquare", "sesqui_quadrate"):
             if asp_raw == "opposition":
-                human = f"{src_nom} напротив твоего {tgt_gen}"
+                human = f"{src_nom} напротив {poss_gen} {tgt_gen}"
             else:
-                human = f"{src_nom} в напряжении с твоим {tgt_inst}"
+                human = f"{src_nom} в напряжении с {poss_inst} {tgt_inst}"
         elif asp_raw in ("trine", "sextile", "semi_sextile"):
-            human = f"{src_nom} в гармонии с твоим {tgt_inst}"
+            human = f"{src_nom} в гармонии с {poss_inst} {tgt_inst}"
         elif asp_raw == "conjunction":
-            human = f"{src_nom} сошлась с твоим {tgt_inst}"
+            human = f"{src_nom} сошлась с {poss_inst} {tgt_inst}"
         else:
             human = f"{src_nom} {asp_ru} {tgt_nom}"
 

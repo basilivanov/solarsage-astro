@@ -10,7 +10,6 @@ from unittest.mock import AsyncMock, patch
 from app.schemas.normalization import AstroSignal
 from app.schemas.today import PlanetInfluence, SphereScore, ConcreteAdviceEvidence
 from app.services.today_interpretation_service import TodayInterpretationService, CONCRETE_ADVICE_FALLBACK_TEXT
-from app.services.llm_service import LLMService
 
 @pytest.mark.asyncio
 async def test_today_interpretation_service_deterministic_builder():
@@ -426,9 +425,6 @@ async def test_concrete_advice_contradiction_prevention():
 @pytest.mark.asyncio
 async def test_day_synthesis_main_advice_validation_and_logging():
     """S2: Test mainAdvice synthesis validation and rejection logging."""
-    from app.services.today_interpretation_service import select_top_sphere_for_day_synthesis
-    from app.schemas.day_valence import ProductSphereAssessment
-
     service = TodayInterpretationService()
     keys = ["work", "money", "documents", "relationships", "sport", "communication", "health", "decisions", "travel", "creativity", "study", "shopping"]
 
@@ -478,3 +474,353 @@ async def test_day_synthesis_main_advice_validation_and_logging():
         ]
         assert len(rejected_calls) == 1
         assert rejected_calls[0].kwargs["payload"]["reason"] == "banned_jargon"
+
+
+def test_interpretation_helpers_verdicts_selection_and_row_validation():
+    """Cover pure verdict, selection, and validate_row_text branches."""
+    from types import SimpleNamespace
+    from app.schemas.today import ConcreteAdviceRow
+    from app.services.today_interpretation_service import (
+        aspect_supports_verdict,
+        aspect_verdict,
+        select_top_sphere_for_day_synthesis,
+        validate_row_text,
+        verdict_for_score,
+    )
+
+    assert verdict_for_score(6.0) == "good"
+    assert verdict_for_score(2.0) == "avoid"
+    assert verdict_for_score(3.5) == "caution"
+    assert verdict_for_score(4.5) == "neutral"
+
+    assert aspect_verdict("trine") == "good"
+    assert aspect_verdict("square") == "caution"
+    assert aspect_verdict("conjunction") == "neutral"
+    assert aspect_verdict(None) == "neutral"
+
+    conj = AstroSignal(type="aspect", planet="Transit_Sun", target_planet="Moon", aspect_type="conjunction", strength=0.8)
+    trine = AstroSignal(type="aspect", planet="Transit_Sun", target_planet="Moon", aspect_type="trine", strength=0.8)
+    assert aspect_supports_verdict(conj, "neutral") is True
+    assert aspect_supports_verdict(trine, "neutral") is False
+
+    with pytest.raises(ValueError, match="empty"):
+        select_top_sphere_for_day_synthesis([], "steady", None)
+
+    rows = [
+        ConcreteAdviceRow(key="work", label="Работа", icon_name="briefcase", rank=1, verdict="neutral", confidence="low", text="", evidence=[]),
+        ConcreteAdviceRow(key="money", label="Деньги", icon_name="building", rank=2, verdict="neutral", confidence="low", text="", evidence=[]),
+    ]
+    assessments = {
+        "work": SimpleNamespace(tension_score=1.0, support_score=4.0),
+        "money": SimpleNamespace(tension_score=5.0, support_score=1.5),
+    }
+    top_tense, _ = select_top_sphere_for_day_synthesis(rows, "tense", assessments)
+    assert top_tense.key == "money"
+    top_steady, _ = select_top_sphere_for_day_synthesis(rows, "steady", assessments)
+    assert top_steady.key == "money"
+
+    # Aspect & house validation branches in validate_row_text
+    row_with_trine_and_house = ConcreteAdviceRow(
+        key="work",
+        label="Работа",
+        icon_name="briefcase",
+        rank=1,
+        verdict="good",
+        confidence="high",
+        text="",
+        evidence=[
+            ConcreteAdviceEvidence(
+                kind="aspect",
+                title="Transit Sun trine natal Mars",
+                planet="Transit_Sun",
+                target_planet="Mars",
+                aspect_type="trine",
+            ),
+            ConcreteAdviceEvidence(
+                kind="planet_in_house",
+                title="Солнце в 5 доме",
+                planet="Sun",
+                house=5,
+            ),
+        ],
+    )
+    assert validate_row_text(row_with_trine_and_house, "Солнце в 5 доме поддерживает тригон с Марсом.") is True
+    assert validate_row_text(row_with_trine_and_house, "Солнце приносит квадратуру сегодня.") is False
+    assert validate_row_text(row_with_trine_and_house, "Солнце в 10 доме даёт нагрузку.") is False
+
+    row_no_house = ConcreteAdviceRow(
+        key="work",
+        label="Работа",
+        icon_name="briefcase",
+        rank=1,
+        verdict="good",
+        confidence="low",
+        text="",
+        evidence=[],
+    )
+    assert validate_row_text(row_no_house, "Убери дом и рабочее место.") is False
+
+
+@pytest.mark.asyncio
+async def test_neutral_score_evidence_selection_branches():
+    """Cover neutral best_score branch: neutral aspect -> house -> sphere_score fallback."""
+    service = TodayInterpretationService()
+
+    # 1. Neutral aspect preferred for neutral best_score
+    # 'work' maps from 'career'; Sun maps to 'work'
+    signals_conj = [
+        AstroSignal(type="aspect", planet="Transit_Sun", target_planet="Mars", aspect_type="conjunction", strength=0.8),
+        AstroSignal(type="planet_in_house", planet="Transit_Sun", house=10, sign="Virgo", strength=0.7),
+    ]
+    advice1, _, _ = await service.build(
+        target_date=date(2026, 7, 5),
+        day_status="steady",
+        scoring_result={"day_status": "steady", "sphere_scores": {"career": 4.5}},
+        signals=signals_conj,
+        semantic_layer=None,
+        day_chart=None,
+        planet_influences=[],
+        sphere_scores=[SphereScore(key="career", score=4.5, rank=1)],
+        important_items=[],
+        force_no_llm=True,
+    )
+    work_row1 = next(r for r in advice1.rows if r.key == "work")
+    assert work_row1.verdict == "neutral"
+    assert work_row1.evidence[0].kind == "aspect"
+    assert work_row1.evidence[0].aspect_type == "conjunction"
+
+    # 2. House signal used when neutral best_score has no neutral aspects
+    signals_house = [
+        AstroSignal(type="planet_in_house", planet="Transit_Sun", house=10, sign="Virgo", strength=0.7),
+    ]
+    advice2, _, _ = await service.build(
+        target_date=date(2026, 7, 5),
+        day_status="steady",
+        scoring_result={"day_status": "steady", "sphere_scores": {"career": 4.5}},
+        signals=signals_house,
+        semantic_layer=None,
+        day_chart=None,
+        planet_influences=[],
+        sphere_scores=[SphereScore(key="career", score=4.5, rank=1)],
+        important_items=[],
+        force_no_llm=True,
+    )
+    work_row2 = next(r for r in advice2.rows if r.key == "work")
+    assert work_row2.evidence[0].kind == "planet_in_house"
+
+    # 3. Sphere score fallback when neutral best_score has neither neutral aspect nor house
+    advice3, _, _ = await service.build(
+        target_date=date(2026, 7, 5),
+        day_status="steady",
+        scoring_result={"day_status": "steady", "sphere_scores": {"career": 4.5}},
+        signals=[],
+        semantic_layer=None,
+        day_chart=None,
+        planet_influences=[],
+        sphere_scores=[SphereScore(key="career", score=4.5, rank=1)],
+        important_items=[],
+        force_no_llm=True,
+    )
+    work_row3 = next(r for r in advice3.rows if r.key == "work")
+    assert work_row3.evidence[0].kind == "sphere_score"
+
+
+@pytest.mark.asyncio
+async def test_day_summary_lunar_phases_void_moon_top_flag_and_planet_interpretations():
+    """Cover lunar phases (new/full/waning), void_moon, conjunction top_flag, horizons, and planet text filtering."""
+    from app.schemas.today import DayChart, DayChartAspect, DayChartTransitPlanet, TodayImportantEvent
+
+    service = TodayInterpretationService()
+    keys = ["work", "money", "documents", "relationships", "sport", "communication", "health", "decisions", "travel", "creativity", "study", "shopping"]
+    valid_advice = {"day_main": "Синтез дня.", **{k: f"Спокойный день для сферы {i}." for i, k in enumerate(keys)}}
+
+    def make_chart(sun_lon: float, moon_lon: float) -> DayChart:
+        return DayChart(
+            source="solarsage",
+            houses=[],
+            transit_planets=[
+                DayChartTransitPlanet(name="Sun", longitude=sun_lon, sign="Leo", house=1),
+                DayChartTransitPlanet(name="Moon", longitude=moon_lon, sign="Aquarius", house=7),
+                DayChartTransitPlanet(name="Mars", longitude=45.0, sign="Taurus", house=10),
+            ],
+            aspects=[
+                DayChartAspect(planet="Sun", target_planet="Moon", aspect_type="opposition", orb=1.0, strength=0.9),
+            ],
+        )
+
+    # Full moon + void_moon + conjunction top_flag + selected_horizons + mixed planet interpretations
+    with patch("app.services.llm_service.LLMService.generate_concrete_advice", new_callable=AsyncMock) as mock_advice, \
+         patch("app.services.llm_service.LLMService.generate_planet_interpretations", new_callable=AsyncMock) as mock_planets, \
+         patch("app.core.config.settings.openrouter_api_key", "test-key"):
+        mock_advice.return_value = valid_advice
+        mock_planets.return_value = {
+            "Sun": "Солнце даёт ясность.",
+            "Moon": "Moon has Latin text.",
+            "Mars": "   ",
+        }
+        _, summary_full, chart_full = await service.build(
+            target_date=date(2026, 7, 5),
+            day_status="tense",
+            scoring_result={
+                "day_status": "tense",
+                "top_signals": [
+                    AstroSignal(type="aspect", planet="Transit_Sun", target_planet="Mars", aspect_type="conjunction", strength=0.9),
+                ],
+            },
+            signals=[],
+            semantic_layer=None,
+            day_chart=make_chart(10.0, 190.0),
+            planet_influences=[],
+            sphere_scores=[],
+            important_items=[
+                TodayImportantEvent(
+                    id="vm1",
+                    kind="void_moon",
+                    tone="neutral_shift",
+                    title="Луна без курса",
+                    summary="Затишье",
+                    timezone="UTC",
+                )
+            ],
+            selected_horizons={"fast": {"title": "Фокус утра"}},
+        )
+        facts_by_kind = {f.kind: f for f in summary_full.facts}
+        assert facts_by_kind["lunar_phase"].title == "Полнолуние"
+        assert facts_by_kind["void_moon"].title == "Луна без курса"
+        assert facts_by_kind["top_flag"].summary == "транзитный аспект"
+        assert mock_advice.call_args.kwargs["day_facts"]["fast_horizon_title"] == "Фокус утра"
+
+        by_name = {p.name: p.interpretation for p in chart_full.transit_planets}
+        assert by_name["Sun"] == "Солнце даёт ясность."
+        assert by_name["Moon"] == "Интерпретация временно недоступна."
+        assert by_name["Mars"] == "Интерпретация временно недоступна."
+
+    # New moon & waning moon
+    _, summary_new, _ = await service.build(
+        target_date=date(2026, 7, 5),
+        day_status="steady",
+        scoring_result={},
+        signals=[],
+        semantic_layer=None,
+        day_chart=make_chart(100.0, 110.0),
+        planet_influences=[],
+        sphere_scores=[],
+        important_items=[],
+        force_no_llm=True,
+    )
+    assert any(f.kind == "lunar_phase" and f.title == "Новолуние" for f in summary_new.facts)
+
+    _, summary_waning, _ = await service.build(
+        target_date=date(2026, 7, 5),
+        day_status="steady",
+        scoring_result={},
+        signals=[],
+        semantic_layer=None,
+        day_chart=make_chart(100.0, 10.0),
+        planet_influences=[],
+        sphere_scores=[],
+        important_items=[],
+        force_no_llm=True,
+    )
+    assert any(f.kind == "lunar_phase" and f.title.startswith("Убывающая Луна") for f in summary_waning.facts)
+
+
+@pytest.mark.asyncio
+async def test_apply_advice_attempt_edge_branches_and_cross_sphere_dedup():
+    """Cover empty/parse/dict validation rejection branches and cross-sphere why dedup in build()."""
+    service = TodayInterpretationService()
+    keys = ["work", "money", "documents", "relationships", "sport", "communication", "health", "decisions", "travel", "creativity", "study", "shopping"]
+
+    # Signals give multiple aspects to 'creativity' (Venus/Sun/Uranus) and share Venus-Uranus with 'shopping'/'decisions'
+    signals = [
+        AstroSignal(type="aspect", planet="Transit_Venus", target_planet="Uranus", aspect_type="sextile", orb=1.0, strength=0.95),
+        AstroSignal(type="aspect", planet="Transit_Sun", target_planet="Jupiter", aspect_type="trine", orb=1.2, strength=0.85),
+        AstroSignal(type="aspect", planet="Transit_Venus", target_planet="Mercury", aspect_type="trine", orb=1.5, strength=0.75),
+    ]
+
+    candidate = {
+        "day_main": "Синтетический вывод дня.",
+        **{
+            k: {
+                "story": "Спокойный день для текущих задач. Важно держать фокус на главном.",
+                "why": [],
+                "advice": "Действуй последовательно и без спешки.",
+            }
+            for k in keys
+        },
+    }
+    # 3 rejected rows (still 9 valid >= 9, so batch is accepted and edge branches execute):
+    candidate["travel"] = ""  # empty branch
+    candidate["study"] = 123  # non-str/non-dict parse branch
+    candidate["shopping"] = {
+        "story": "День требует внимания к тратам.",
+        "why": [],
+        "advice": "Приведи в порядок дом и дела.",  # passes LLMClaimValidator, fails validate_row_text (no allowed house)
+    }
+
+    with patch("app.services.llm_service.LLMService.generate_concrete_advice", new_callable=AsyncMock) as mock_advice, \
+         patch("app.core.config.settings.openrouter_api_key", "test-key"), \
+         patch("app.core.logging.log_event") as mock_log:
+        mock_advice.return_value = candidate
+        advice, _, _ = await service.build(
+            target_date=date(2026, 7, 5),
+            day_status="supportive",
+            scoring_result={"day_status": "supportive", "sphere_scores": {}},
+            signals=signals,
+            semantic_layer=None,
+            day_chart=None,
+            planet_influences=[],
+            sphere_scores=[],
+            important_items=[],
+        )
+
+        by_key = {r.key: r for r in advice.rows}
+        assert by_key["travel"].text == CONCRETE_ADVICE_FALLBACK_TEXT
+        assert by_key["study"].text == CONCRETE_ADVICE_FALLBACK_TEXT
+        assert by_key["shopping"].text == CONCRETE_ADVICE_FALLBACK_TEXT
+        assert by_key["work"].details is not None
+        assert len(by_key["creativity"].details.why) <= 2
+
+        reasons = [
+            (c.kwargs.get("payload", {}).get("row_key"), c.kwargs.get("payload", {}).get("reason"))
+            for c in mock_log.call_args_list
+            if c.args and c.args[0] == "llm.response_rejected"
+        ]
+        assert ("travel", "empty") in reasons
+        assert ("study", "parse") in reasons
+        assert ("shopping", "validation_failed") in reasons
+
+    # Also cover dict failing check_concrete_advice_details_safety (banned_jargon in dict story)
+    candidate_jargon = {
+        "day_main": "Синтетический вывод дня.",
+        **{
+            k: {
+                "story": "Спокойный день для текущих задач.",
+                "why": [],
+                "advice": "Действуй последовательно.",
+            }
+            for k in keys
+        },
+    }
+    candidate_jargon["work"] = {
+        "story": "Транзитный аспект создаёт суету.",
+        "why": [],
+        "advice": "Действуй последовательно.",
+    }
+    with patch("app.services.llm_service.LLMService.generate_concrete_advice", new_callable=AsyncMock) as mock_advice, \
+         patch("app.core.config.settings.openrouter_api_key", "test-key"):
+        mock_advice.return_value = candidate_jargon
+        advice2, _, _ = await service.build(
+            target_date=date(2026, 7, 5),
+            day_status="supportive",
+            scoring_result={"day_status": "supportive", "sphere_scores": {}},
+            signals=[],
+            semantic_layer=None,
+            day_chart=None,
+            planet_influences=[],
+            sphere_scores=[],
+            important_items=[],
+        )
+        work_row = next(r for r in advice2.rows if r.key == "work")
+        assert work_row.text == CONCRETE_ADVICE_FALLBACK_TEXT
+        assert work_row.details is None
