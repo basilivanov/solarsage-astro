@@ -18,10 +18,13 @@
 #   - M-CONFIG (settings)
 #   - anthropic, httpx
 # side_effects:
-#   - HTTP requests to OpenRouter / Anthropic
+#   - HTTP requests to OpenRouter / Anthropic (optionally routed through
+#     settings.openrouter_proxy_url with trust_env=False when configured)
 # emitted_logs: llm.response_rejected
 # invariants:
 #   - falls back through models: primary OpenRouter → configured fallback → None
+#   - OPENROUTER_PROXY_URL affects OpenRouter httpx.AsyncClient calls only
+#   - never logs openrouter_api_key or proxy credentials
 # failure_policy:
 #   - returns None if all providers fail
 #   - raises HoraryGenerationError if horary fails after 2 attempts
@@ -37,9 +40,14 @@
 #   - FALLBACK_CLIENT: configured OpenRouter fallback model
 #   - ANTHROPIC_CLIENT: legacy SDK boundary
 #   - LLM_CLIENT_FALLBACK: fallback chain logic
+# owned_tests:
+#   - apps/api/tests/test_llm_service.py
+#   - apps/api/tests/test_openrouter_proxy.py
 # END_MODULE_MAP: M-LLM-CLIENT
 
 from __future__ import annotations
+
+from typing import Any
 
 import anthropic
 import httpx
@@ -65,6 +73,22 @@ class HoraryGenerationError(RuntimeError):
     """
 
 
+def _openrouter_client_kwargs() -> dict[str, Any]:
+    # START_FUNCTION_CONTRACT: F-M-LLM-CLIENT._openrouter_client_kwargs
+    # purpose: Build optional httpx.AsyncClient proxy kwargs strictly for OpenRouter egress.
+    # inputs: none (reads settings.openrouter_proxy_url)
+    # returns: {"proxy": proxy_url, "trust_env": False} when configured, else {}
+    # side_effects: none
+    # emitted_logs: none (never logs proxy credentials)
+    # error_behavior: treats non-string / blank settings values as unconfigured
+    # END_FUNCTION_CONTRACT: F-M-LLM-CLIENT._openrouter_client_kwargs
+    raw_proxy = getattr(settings, "openrouter_proxy_url", "")
+    proxy_url = raw_proxy.strip() if isinstance(raw_proxy, str) else ""
+    if proxy_url:
+        return {"proxy": proxy_url, "trust_env": False}
+    return {}
+
+
 class LLMClient:
 
     def __init__(self):
@@ -86,7 +110,7 @@ class LLMClient:
         *,
         model: str | None = None,
     ) -> str:
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(**_openrouter_client_kwargs()) as client:
             resp = await client.post(
                 f"{settings.openrouter_base_url}/chat/completions",
                 headers={

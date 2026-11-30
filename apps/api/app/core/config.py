@@ -13,8 +13,8 @@
 #   - apps/api/app/core/__init__.py
 # inputs:
 #   - environment variables (APP_ENV, APP_DOMAIN, APP_VERSION, DATABASE_URL,
-#     CONTRACT_VERSION, CORS_ALLOWED_ORIGINS, GRACE_USER_SALT and P5 day-pregen
-#     settings) read via pydantic-settings
+#     CONTRACT_VERSION, CORS_ALLOWED_ORIGINS, GRACE_USER_SALT,
+#     OPENROUTER_PROXY_URL, and P5 day-pregen settings) read via pydantic-settings
 #   - .env file at repo root
 #   - `git rev-parse --short HEAD` for git_sha resolution
 # outputs:
@@ -23,6 +23,7 @@
 #   - settings.git_sha: short HEAD sha or "unknown"
 #   - settings.cors_allowed_origins: comma-separated exact origins
 #   - settings.grace_user_salt: salt for logging privacy
+#   - settings.openrouter_proxy_url: optional HTTP proxy URL scoped to OpenRouter egress
 # dependencies:
 #   - pydantic, pydantic-settings
 #   - subprocess (for git sha)
@@ -54,6 +55,7 @@
 # owned_tests:
 #   - apps/api/tests/test_health.py (indirectly, via /api/health response)
 #   - apps/api/tests/test_today_pregen_service.py (P5 setting validation)
+#   - apps/api/tests/test_openrouter_proxy.py (OPENROUTER_PROXY_URL default & env parsing)
 # END_MODULE_MAP: M-CONFIG
 
 from __future__ import annotations
@@ -240,6 +242,7 @@ class Settings(BaseSettings):
     )
     openrouter_app_name: str = Field("solarsage-astro", alias="OPENROUTER_APP_NAME")
     openrouter_site_url: str = Field("", alias="OPENROUTER_SITE_URL")
+    openrouter_proxy_url: str = Field("", alias="OPENROUTER_PROXY_URL")
 
     # --- Dev mode (W-2.2) ---
     # When true, enables /api/auth/dev endpoint for local development without Telegram

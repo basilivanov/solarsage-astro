@@ -20,9 +20,12 @@
 #   - M-CONFIG (settings)
 #   - anthropic, httpx
 # side_effects:
-#   - HTTP requests to OpenRouter / Anthropic
+#   - HTTP requests to OpenRouter / Anthropic (optionally routed through
+#     settings.openrouter_proxy_url with trust_env=False when configured)
 # invariants:
 #   - falls back through models: primary OpenRouter → configured fallback → None
+#   - OPENROUTER_PROXY_URL affects OpenRouter httpx.AsyncClient calls only
+#   - never logs openrouter_api_key or proxy credentials
 #   - horary generation has 2 retry attempts
 #   - horary: the LLM writes ONLY five narrative strings through
 #     provider-enforced Structured Outputs (OpenRouter response_format
@@ -56,6 +59,9 @@
 #   - NOTES_GENERATION: generate day notes
 #   - WHY_GENERATION: generate why-sections
 #   - LLM_CLIENT: HTTP client for LLM providers
+# owned_tests:
+#   - apps/api/tests/test_llm_service.py
+#   - apps/api/tests/test_openrouter_proxy.py
 # END_MODULE_MAP: M-LLM-SERVICE
 
 from __future__ import annotations
@@ -292,6 +298,22 @@ _FOCUS_NARRATIVE_JSON_SCHEMA = {
 }
 
 
+def _openrouter_client_kwargs() -> dict[str, Any]:
+    # START_FUNCTION_CONTRACT: F-M-LLM-SERVICE._openrouter_client_kwargs
+    # purpose: Build optional httpx.AsyncClient proxy kwargs strictly for OpenRouter egress.
+    # inputs: none (reads settings.openrouter_proxy_url)
+    # returns: {"proxy": proxy_url, "trust_env": False} when configured, else {}
+    # side_effects: none
+    # emitted_logs: none (never logs proxy credentials)
+    # error_behavior: treats non-string / blank settings values as unconfigured
+    # END_FUNCTION_CONTRACT: F-M-LLM-SERVICE._openrouter_client_kwargs
+    raw_proxy = getattr(settings, "openrouter_proxy_url", "")
+    proxy_url = raw_proxy.strip() if isinstance(raw_proxy, str) else ""
+    if proxy_url:
+        return {"proxy": proxy_url, "trust_env": False}
+    return {}
+
+
 class LLMService:
 
     def __init__(self):
@@ -354,7 +376,7 @@ class LLMService:
                 raise TimeoutError("Deadline exceeded before request start")
             timeout = min(60.0, remaining)
 
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(**_openrouter_client_kwargs()) as client:
             resp = await client.post(
                 f"{settings.openrouter_base_url}/chat/completions",
                 headers={
