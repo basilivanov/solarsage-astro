@@ -268,7 +268,7 @@ function ReadyContent({
         aria-label="Дополнительный контекст дня"
         className="min-w-0 space-y-4"
       >
-        {payload.periodContext ? <PeriodContext context={payload.periodContext} /> : null}
+        {isFullCalculation && payload.periodContext ? <PeriodContext context={payload.periodContext} /> : null}
         <SphereNavigator payload={payload} onOpenDrilldown={setOpenSphere} />
         {isFullCalculation ? <HowCalculated payload={payload} chart={natalChart} /> : null}
       </aside>

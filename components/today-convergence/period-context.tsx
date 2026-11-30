@@ -1,15 +1,15 @@
 // ############################################################################
-// AI_HEADER: MODULE_TODAY_CONVERGENCE_PERIOD_CONTEXT — quiet-day period disclosure.
+// AI_HEADER: MODULE_TODAY_CONVERGENCE_PERIOD_CONTEXT — period context disclosure.
 // ROLE: Keeps deterministic period context in the DOM while exposing disclosure state.
 // ############################################################################
 
 // START_MODULE_CONTRACT: M-TODAY-CONVERGENCE-PERIOD-CONTEXT
-// purpose: Render active/no-accent period context with accessible disclosure semantics.
+// purpose: Render active/no-accent period context with accessible disclosure semantics and human-readable Russian dates.
 // owns:
 //   - components/today-convergence/period-context.tsx
 // inputs: generated TodayConvergencePeriodContext.
 // outputs: button aria-expanded/aria-controls and hidden persistent content.
-// dependencies: packages/contracts/today-convergence.ts.
+// dependencies: packages/contracts/today-convergence.ts, ./today-formatters.
 // side_effects: local disclosure state only.
 // emitted_logs: none.
 // invariants: collapsing toggles hidden and never removes the content node.
@@ -29,8 +29,18 @@
 
 import { useState } from "react";
 import type { TodayConvergencePeriodContext } from "@/packages/contracts/today-convergence";
+import { formatIsoDateRu, getTodaySphereLabel } from "./today-formatters";
 
 type Props = { context: TodayConvergencePeriodContext };
+
+function formatActiveRange(activeFrom: string | null | undefined, activeUntil: string | null | undefined): string | null {
+  const from = formatIsoDateRu(activeFrom);
+  const until = formatIsoDateRu(activeUntil);
+  if (from && until) return `Активен с ${from} по ${until}.`;
+  if (from) return `Активен с ${from}.`;
+  if (until) return `Активен до ${until}.`;
+  return null;
+}
 
 // START_BLOCK: PERIOD_DISCLOSURE
 export function PeriodContext({ context }: Props) {
@@ -40,13 +50,19 @@ export function PeriodContext({ context }: Props) {
   // returns: disclosure section with persistent hidden content.
   // side_effects: local open/closed state.
   // emitted_logs: none.
-  // error_behavior: null title is rendered as an empty detail rather than fabricated copy.
+  // error_behavior: null title/dates degrade gracefully without fabricated copy.
   // END_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-PERIOD-CONTEXT.PeriodContext
   const [open, setOpen] = useState(false);
   const contentId = "today-period-context-details";
+  const sphereLabel = context.kind === "active_period" && context.sphere ? getTodaySphereLabel(context.sphere) : null;
+  const activeRange = context.kind === "active_period" ? formatActiveRange(context.activeFrom, context.activeUntil) : null;
 
   return (
-    <section data-testid="period-context" className="rounded-[24px] border border-border/40 bg-card shadow-(--shadow-card)">
+    <section
+      data-testid="period-context"
+      data-kind={context.kind}
+      className="rounded-[24px] border border-border/40 bg-card shadow-(--shadow-card)"
+    >
       <button
         type="button"
         aria-expanded={open}
@@ -58,9 +74,14 @@ export function PeriodContext({ context }: Props) {
         <span aria-hidden className="text-muted-foreground">{open ? "⌃" : "⌄"}</span>
       </button>
       <div id={contentId} hidden={!open} className="border-t border-border/50 px-4 py-3 text-[13px] text-muted-foreground">
-        <p>{context.title}</p>
-        {context.kind === "active_period" && context.activeFrom && context.activeUntil ? (
-          <p className="mt-1">Активен с {context.activeFrom} по {context.activeUntil}.</p>
+        {sphereLabel ? (
+          <p data-testid="period-context-sphere" className="text-[12px] font-medium text-foreground/80">
+            {sphereLabel}
+          </p>
+        ) : null}
+        <p className={sphereLabel ? "mt-1 text-foreground" : undefined}>{context.title}</p>
+        {activeRange ? (
+          <p data-testid="period-context-dates" className="mt-1">{activeRange}</p>
         ) : null}
       </div>
     </section>

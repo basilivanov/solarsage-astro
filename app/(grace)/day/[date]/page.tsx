@@ -71,7 +71,7 @@ const TRANSPORT_PAYLOAD = {
   lookahead: null,
   events: [],
   contentState: "not_needed",
-  formulaVersion: "today-convergence-2",
+  formulaVersion: "today-convergence-3",
   calculationVersion: "transport",
 } satisfies Parameters<typeof TodayScreen>[0]["payload"];
 

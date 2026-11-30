@@ -23,6 +23,7 @@
 //   - getPolarityToneClasses
 //   - getDayToneBackgroundClass
 //   - formatTargetDateRu
+//   - formatIsoDateRu
 //   - formatEventTime
 //   - getEventTimeDateTime
 // semantic_blocks:
@@ -112,6 +113,27 @@ export function formatTargetDateRu(targetDate: string): string {
   if (!month || day < 1 || day > 31) return targetDate;
 
   return `${day} ${month}`;
+}
+
+export function formatIsoDateRu(isoDate: string | null | undefined): string | null {
+  // START_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-FORMATTERS.formatIsoDateRu
+  // purpose: Format an ISO YYYY-MM-DD date string as Russian day/month/year copy without timezone conversion.
+  // inputs: isoDate — nullable ISO date string.
+  // returns: formatted "D month YYYY" string, raw string fallback for non-ISO values, or null for empty inputs.
+  // side_effects: none.
+  // emitted_logs: none.
+  // error_behavior: malformed non-empty strings fall back to the raw value.
+  // END_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-FORMATTERS.formatIsoDateRu
+  if (!isoDate) return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(isoDate);
+  if (!match) return isoDate;
+
+  const year = Number(match[1]);
+  const month = MONTHS_RU_GEN[Number(match[2]) - 1];
+  const day = Number(match[3]);
+  if (!year || !month || day < 1 || day > 31) return isoDate;
+
+  return `${day} ${month} ${year}`;
 }
 // END_BLOCK: TARGET_DATE
 

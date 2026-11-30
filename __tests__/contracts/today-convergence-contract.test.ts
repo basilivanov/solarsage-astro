@@ -44,6 +44,16 @@ describe("Today Convergence generated wire contract", () => {
     }
   });
 
+  it("keeps historical formulaVersion today-convergence-2 payloads valid under v3 schema", () => {
+    for (const payload of [hero, quiet, preview, locked, unavailable]) {
+      const legacyFormulaPayload = {
+        ...payload,
+        formulaVersion: "today-convergence-2",
+      };
+      expect(TodayConvergencePayloadWireSchema.safeParse(legacyFormulaPayload).success).toBe(true);
+    }
+  });
+
   it("accepts additive root fields but strips legacy and unknown keys from parsed output", () => {
     for (const [key, value] of [
       ["dayStatus", "tense"],

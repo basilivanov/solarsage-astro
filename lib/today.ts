@@ -1,7 +1,7 @@
 // ############################################################################
 // AI_HEADER: MODULE_LIB_TODAY
 // ROLE: UI — today date constant and calendar utilities
-// DEPENDENCIES: lib/contracts/today
+// DEPENDENCIES: none
 // GRACE_ANCHORS: [TODAY_CONSTANTS, DATE_UTILITIES]
 // SLICE: SLICE-TODAY-CALENDAR
 // ############################################################################
@@ -12,7 +12,7 @@
 //   - lib/today.ts
 // inputs: Date objects
 // outputs: Date manipulation helpers and TODAY date constant
-// dependencies: lib/contracts/today
+// dependencies: none
 // side_effects: none (pure)
 // emitted_logs: none
 // invariants:
@@ -34,22 +34,8 @@
 // END_MODULE_MAP: M-LIB-TODAY
 
 /**
- * Today — утилиты и типы для экрана дня.
- *
- * Типы данных определены в контрактах (lib/contracts/today.ts).
- * Здесь только календарные утилиты и константы.
+ * Today — календарные утилиты и константы.
  */
-
-// Реэкспорт типов из контрактов
-export type {
-  TodayNote,
-  TodayReading,
-  TodayWhySection,
-  TodayWhySection as TodayWhySectionUI,
-  AdaptedTodayPayload,
-  AdaptedTopFlag,
-  DayStatus,
-} from "@/lib/contracts/today"
 
 // START_BLOCK: TODAY_CONSTANTS
 /**

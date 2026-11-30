@@ -861,5 +861,40 @@ describe("Today Convergence public time and access projections", () => {
     expect(reverseOrder).toEqual(["communication", "finance", "work"]);
     expect(forwardOrder).toEqual(reverseOrder);
   });
+
+  it("renders active period context with sphere label and Russian dates on both quiet_day and convergence_today", () => {
+    renderToday(quietGeneralBackground);
+    const quietPeriod = screen.getByTestId("period-context");
+    expect(quietPeriod.getAttribute("data-kind")).toBe("active_period");
+    expect(screen.getByTestId("period-context-sphere").textContent).toBe("Работа");
+    expect(quietPeriod.textContent).toContain("Длительный рабочий фон");
+    expect(screen.getByTestId("period-context-dates").textContent).toBe("Активен с 27 июля 2026 по 5 августа 2026.");
+
+    cleanup();
+
+    renderToday({
+      ...heroSupportive,
+      periodContext: {
+        id: "period_v3_00000000000000000000000000000001",
+        kind: "active_period",
+        sphere: "work",
+        title: "Фон профессионального роста",
+        activeFrom: "2026-07-15",
+        activeUntil: "2026-08-20",
+        eventIds: ["evt_v1_00000000000000000000000000000001"],
+      },
+    });
+    expect(screen.getByTestId("convergence-unified-list")).toBeTruthy();
+    const heroPeriod = screen.getByTestId("period-context");
+    expect(heroPeriod.getAttribute("data-kind")).toBe("active_period");
+    expect(screen.getByTestId("period-context-sphere").textContent).toBe("Работа");
+    expect(heroPeriod.textContent).toContain("Фон профессионального роста");
+    expect(screen.getByTestId("period-context-dates").textContent).toBe("Активен с 15 июля 2026 по 20 августа 2026.");
+    expect(Array.from(screen.getByTestId("today-layout-rail").children).map((child) => child.getAttribute("data-testid"))).toEqual([
+      "period-context",
+      "sphere-navigator",
+      "how-calculated",
+    ]);
+  });
 });
 // END_BLOCK: TIME_FORMAT

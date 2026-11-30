@@ -35,6 +35,8 @@ import {
   PromoPreviewResponseWireSchema,
   PromoRedeemResponseWireSchema,
   PromoErrorDetailWireSchema,
+  TodayConvergencePayloadWireSchema,
+  TodaySpherePagePayloadWireSchema,
 } from "@/packages/contracts/runtime"
 import {
   HoraryAnswerRead,
@@ -403,6 +405,11 @@ describe("generated runtime zod schemas", () => {
     }
     expect(PromoErrorDetailWireSchema.safeParse(validErrorDetail).success).toBe(true)
     expect(PromoErrorDetailWireSchema.safeParse({}).success).toBe(false)
+
+    expect(typeof TodayConvergencePayloadWireSchema.safeParse).toBe("function")
+    expect(TodayConvergencePayloadWireSchema.safeParse({}).success).toBe(false)
+    expect(typeof TodaySpherePagePayloadWireSchema.safeParse).toBe("function")
+    expect(TodaySpherePagePayloadWireSchema.safeParse({}).success).toBe(false)
   })
 })
 // END_BLOCK: SCHEMA_TESTS

@@ -36,7 +36,6 @@ const { mockFetchCalendar } = vi.hoisted(() => ({
 
 vi.mock('../../lib/grace/api/client', () => ({
   fetchCalendar: mockFetchCalendar,
-  fetchDay: vi.fn(),
   ApiError: class ApiError extends Error {
     status: number;
     code?: string;

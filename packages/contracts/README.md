@@ -51,7 +51,7 @@ CI workflow runs this check automatically.
 
 ## Fetch boundary validation
 
-Production fetch validates the payload once at the fetch boundary (`lib/grace/api/client.ts:fetchDay`); the frontend adapter `adaptTodayPayload` does not reparse/revalidate. Responses are parsed against `TodayPayloadWireSchema` to ensure correctness at the API client layer.
+Production fetch validates the payload once at the fetch boundary (`lib/api/today-convergence.ts:fetchTodayConvergence`). Responses are parsed against `TodayConvergencePayloadWireSchema` to ensure correctness at the API client layer.
 
 ## Additive consumer-first fields vs breaking version bump
 

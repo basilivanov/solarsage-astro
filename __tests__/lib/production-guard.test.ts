@@ -21,7 +21,7 @@
 // END_MODULE_CONTRACT
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { assertProductionSafety } from "../../lib/env/production-guard"
-import { fetchDay } from "../../lib/grace/api/client"
+import { fetchTodayConvergence } from "../../lib/api/today-convergence"
 
 describe("assertProductionSafety", () => {
   beforeEach(() => {
@@ -120,6 +120,6 @@ describe("API error does not return demo payload in production", () => {
       json: async () => ({ detail: "Internal Server Error" }),
     })
 
-    await expect(fetchDay("2026-06-09")).rejects.toThrow()
+    await expect(fetchTodayConvergence("2026-06-09")).rejects.toThrow()
   })
 })
