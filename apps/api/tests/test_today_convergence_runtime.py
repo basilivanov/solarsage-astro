@@ -688,3 +688,193 @@ async def test_figure_completion_passes_real_sidecar_v3_ruled_houses_payloads(mo
     mars_trine = next(u for u in figure_units if u.source_key == "MARS" and u.target_key == "SUN")
     assert mars_trine.figure_name == "Большой трин"
     assert mars_trine.temporal_role == "anchor_today"
+
+
+@pytest.mark.asyncio
+async def test_figure_completion_filters_out_lilith_selena_and_south_node(monkeypatch) -> None:
+    """Regression (#34 High #3 / #32 Low #8): Lilith, Selena, and SouthNode
+    must be excluded before detect_transit_completed_figures so they cannot
+    leak into Today figure_completion units as triggers, apexes, or vertices,
+    while NorthNode and real planets remain supported."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    # Geometry:
+    # - Natal Sun (0°) + Natal Jupiter (180°) + Natal Lilith (90°) + Transit Mars (270°):
+    #   without filtering Lilith this forms a Grand Cross ("Большой крест") with Lilith;
+    #   with filtering it yields only the pure real-planet T-Square ("Тау-квадрат").
+    # - Natal Sun (0°) + Natal Mercury (120°) + Transit Selena (240°) / Transit SouthNode (240°):
+    #   without filtering, Selena and SouthNode each complete a Grand Trine;
+    #   with filtering, both are excluded while Transit NorthNode (240°) still completes it.
+    signs = (
+        "Aries", "Taurus", "Gemini", "Cancer", "Leo", "Virgo",
+        "Libra", "Scorpio", "Sagittarius", "Capricorn", "Aquarius", "Pisces",
+    )
+    natal_payload = {
+        "house_system": "PLACIDUS",
+        "chart_ruler": "Mars",
+        "planets": [
+            {"name": "Sun", "longitude": 0.0, "latitude": 0.0, "speed": 1.0, "sign": "Aries", "retrograde": False, "house": 1, "ruled_houses": [5]},
+            {"name": "Mercury", "longitude": 120.0, "latitude": 0.0, "speed": 1.2, "sign": "Leo", "retrograde": False, "house": 5, "ruled_houses": [3]},
+            {"name": "Jupiter", "longitude": 180.0, "latitude": 0.0, "speed": 0.1, "sign": "Libra", "retrograde": False, "house": 7, "ruled_houses": [9]},
+        ],
+        "houses": [
+            {
+                "number": house_num,
+                "cusp": float((house_num - 1) * 30),
+                "sign": signs[house_num - 1],
+                "ruler": "Mars",
+                "modern_ruler": "Pluto",
+            }
+            for house_num in range(1, 13)
+        ],
+        "special_points": [
+            {"name": "Lilith", "longitude": 90.0, "sign": "Cancer", "house": 4, "speed": 0.11, "retrograde": False},
+            {"name": "Selena", "longitude": 270.0, "sign": "Capricorn", "house": 10, "speed": 0.14, "retrograde": False},
+            {"name": "SouthNode", "longitude": 60.0, "sign": "Gemini", "house": 3, "speed": -0.05, "retrograde": True},
+        ],
+    }
+    transits_payload = {
+        "target_jd": 2461252.875,
+        "planets": [
+            {"name": "Mars", "longitude": 270.0, "latitude": 0.0, "speed": 0.6, "sign": "Capricorn", "retrograde": False, "house": None, "ruled_houses": []},
+        ],
+        "special_points": [
+            {"name": "Lilith", "longitude": 90.0, "sign": "Cancer", "house": None, "speed": 0.11, "retrograde": False},
+            {"name": "Selena", "longitude": 240.0, "sign": "Sagittarius", "house": None, "speed": 0.14, "retrograde": False},
+            {"name": "SouthNode", "longitude": 240.0, "sign": "Sagittarius", "house": None, "speed": -0.05, "retrograde": True},
+            {"name": "NorthNode", "longitude": 240.0, "sign": "Sagittarius", "house": None, "speed": -0.05, "retrograde": True},
+        ],
+    }
+
+    async def fake_post(url: str, *, json: dict):
+        resp = MagicMock()
+        resp.raise_for_status = MagicMock()
+        if url == "/v1/natal":
+            resp.json.return_value = natal_payload
+        elif url == "/v1/transits":
+            resp.json.return_value = transits_payload
+        elif url == "/v1/activation-layer-grid":
+            resp.json.return_value = {
+                "meta": {
+                    "calculation_version": CALCULATION_VERSION,
+                    "activation_layer_version": ACTIVATION_LAYER_VERSION,
+                    "sample_count": 1,
+                    "ephemeris_artifact_id": EPHEMERIS_ARTIFACT_ID,
+                },
+                "samples": [
+                    {
+                        "birth_time": "14:30",
+                        "activation_layer": empty_layer("Europe/Moscow").model_dump(mode="json"),
+                    }
+                ],
+            }
+        else:
+            raise AssertionError(f"Unexpected sidecar path: {url}")
+        return resp
+
+    real_client = SolarSageClient()
+    monkeypatch.setattr(real_client.client, "post", AsyncMock(side_effect=fake_post))
+    try:
+        result = await calculate_today_convergence(profile(), TARGET_DATE, client=real_client)
+    finally:
+        await real_client.close()
+
+    assert isinstance(result, TodayConvergenceCalculationBuilt)
+    figure_units = [u for u in result.pipeline.ledger.units if u.event_class == "figure_completion"]
+    banned = {"LILITH", "SELENA", "SOUTH_NODE"}
+    for unit in figure_units:
+        assert unit.source_key not in banned
+        assert unit.target_key not in banned
+        assert "lilith" not in unit.canonical_event_id.lower()
+        assert "selena" not in unit.canonical_event_id.lower()
+        assert "southnode" not in unit.canonical_event_id.lower()
+        assert "south_node" not in unit.canonical_event_id.lower()
+    # Mars at 270° with Sun (0°) and Jupiter (180°) forms a pure real-planet T-Square
+    # (no Lilith/Selena Grand Cross), and Transit NorthNode (240°) with Natal Sun (0°)
+    # + Natal Mercury (120°) proves NorthNode remains allowed.
+    assert any(u.source_key == "MARS" and u.figure_name == "Тау-квадрат" for u in figure_units)
+    assert any(u.source_key == "NORTH_NODE" and u.figure_name == "Большой трин" for u in figure_units)
+    assert not any(u.figure_name == "Большой крест" for u in figure_units)
+
+
+@pytest.mark.asyncio
+async def test_figure_completion_uses_prefixed_transit_label_exclusively_on_same_named_collision() -> None:
+    """Medium #9: when Transit_<Body> collides with a same-named natal body,
+    _figure_completion_facts must match Transit_<Body> exclusively so wider natal edges
+    or same-named natal apexes are neither conflated with the trigger nor discarded."""
+
+    # Case 1: Transit_Sun (91°) is the T-square apex with 1.0° transit edges to
+    # Natal Sun (0°) and Natal Mars (182°), while natal Sun–Mars has a 2.0° orb.
+    async def get_natal_apex_collision(**_kwargs):
+        return {
+            "planets": [
+                {"name": "Sun", "longitude": 0.0},
+                {"name": "Mars", "longitude": 182.0},
+            ]
+        }
+
+    async def get_transits_apex_collision(**_kwargs):
+        return {
+            "planets": [
+                {"name": "Sun", "longitude": 91.0},
+            ]
+        }
+
+    resolution = runtime_module.resolve_profile_birth_time(profile(), CANON)
+
+    facts_apex_collision = await runtime_module._figure_completion_facts(
+        profile_values={
+            "birthday": date(1990, 1, 1),
+            "birth_lat": 0.0,
+            "birth_lon": 0.0,
+            "birth_tz": "UTC",
+        },
+        resolution=resolution,
+        target_date=TARGET_DATE,
+        target_timezone="UTC",
+        selected_client=SimpleNamespace(
+            get_natal=get_natal_apex_collision,
+            get_transits=get_transits_apex_collision,
+        ),
+    )
+    assert len(facts_apex_collision) == 1
+    assert facts_apex_collision[0].source_key == "SUN"
+    assert facts_apex_collision[0].target_key == "MARS"
+    assert facts_apex_collision[0].orb == 1.0
+
+    # Case 2: Natal Sun (92°) IS the figure apex (unprefixed "Sun"), while
+    # Transit_Sun (1°) completes a T-square leg with Natal Mars (180°) via 1.0° edges.
+    async def get_natal_target_sun(**_kwargs):
+        return {
+            "planets": [
+                {"name": "Sun", "longitude": 92.0},
+                {"name": "Mars", "longitude": 180.0},
+            ]
+        }
+
+    async def get_transits_target_sun(**_kwargs):
+        return {
+            "planets": [
+                {"name": "Sun", "longitude": 1.0},
+            ]
+        }
+
+    facts_target_sun = await runtime_module._figure_completion_facts(
+        profile_values={
+            "birthday": date(1990, 1, 1),
+            "birth_lat": 0.0,
+            "birth_lon": 0.0,
+            "birth_tz": "UTC",
+        },
+        resolution=resolution,
+        target_date=TARGET_DATE,
+        target_timezone="UTC",
+        selected_client=SimpleNamespace(
+            get_natal=get_natal_target_sun,
+            get_transits=get_transits_target_sun,
+        ),
+    )
+    assert len(facts_target_sun) == 1
+    assert facts_target_sun[0].source_key == "SUN"
+    assert facts_target_sun[0].target_key == "SUN"
+    assert facts_target_sun[0].orb == 1.0

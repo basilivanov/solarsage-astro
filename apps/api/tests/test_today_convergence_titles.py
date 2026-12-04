@@ -106,12 +106,12 @@ def test_real_angle_aspect_units_get_localized_public_titles(
 @pytest.mark.parametrize(
     ("source_key", "target_key", "aspect_type", "expected"),
     [
-        ("LILITH", "VENUS", "conjunction", "Лилит сошлась с твоим Венерой"),
+        ("LILITH", "VENUS", "conjunction", "Лилит сошлась с твоей Венерой"),
         ("Transit_Lilith", "Natal_Mercury", "square", "Лилит в напряжении с твоим Меркурием"),
-        ("SELENA", "MOON", "trine", "Селена в гармонии с твоим Луной"),
+        ("SELENA", "MOON", "trine", "Селена в гармонии с твоей Луной"),
         ("Transit_NorthNode", "Natal_Mars", "sextile", "Северный узел в гармонии с твоим Марсом"),
         ("NORTH_NODE", "SUN", "opposition", "Северный узел напротив твоего Солнца"),
-        ("Transit_SouthNode", "Natal_Venus", "conjunction", "Южный узел сошёлся с твоим Венерой"),
+        ("Transit_SouthNode", "Natal_Venus", "conjunction", "Южный узел сошёлся с твоей Венерой"),
     ],
 )
 def test_fictional_points_and_nodes_produce_russian_titles(

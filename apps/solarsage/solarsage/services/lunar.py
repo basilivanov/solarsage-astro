@@ -10,10 +10,10 @@
 #   - apps/solarsage/solarsage/services/lunar.py
 # inputs: date range
 # outputs: list of LunarDayInfo
-# dependencies: swisseph
+# dependencies: swisseph, solarsage.core.ephemeris_runtime
 # side_effects: calculation using ephemeris
 # emitted_logs: n/a (pure)
-# failure_policy: raises ValueError/RuntimeError
+# failure_policy: raises ValueError/EphemerisError
 # END_MODULE_CONTRACT
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ import math
 from datetime import UTC, date, datetime, time, timedelta
 import swisseph as swe
 
+from ..core.ephemeris_runtime import calc_ut_checked, cross_ut_checked
 from ..schemas.lunar import LunarDayInfo, VocInterval
 
 MOON_SIGNS = [
@@ -79,7 +80,7 @@ def _is_moon_voc_at_jd(jd: float) -> bool:
     Check if Moon is Void of Course (VOC) at a specific Julian Day:
     True if Moon will make NO applying major aspect to Sun..Pluto before exiting its current sign.
     """
-    res_m = swe.calc_ut(jd, swe.MOON, swe.FLG_SWIEPH | swe.FLG_SPEED)
+    res_m = calc_ut_checked(jd, swe.MOON, swe.FLG_SWIEPH | swe.FLG_SPEED)
     moon_lon = res_m[0][0]
     moon_speed = res_m[0][3]
 
@@ -93,7 +94,7 @@ def _is_moon_voc_at_jd(jd: float) -> bool:
 
     # Check each target planet
     for planet in TARGET_PLANETS:
-        res_p = swe.calc_ut(jd, planet, swe.FLG_SWIEPH | swe.FLG_SPEED)
+        res_p = calc_ut_checked(jd, planet, swe.FLG_SWIEPH | swe.FLG_SPEED)
         p_lon = res_p[0][0]
         p_speed = res_p[0][3]
 
@@ -132,7 +133,7 @@ class LunarService:
         pass
 
     def compute_window(self, from_date: date, to_date: date) -> list[LunarDayInfo]:
-        if (to_date - from_date).days > 62:
+        if (to_date - from_date).days + 1 > 62:
             raise ValueError("Maximum date range is 62 days")
 
         results: list[LunarDayInfo] = []
@@ -150,9 +151,9 @@ class LunarService:
         noon_dt = datetime.combine(target_date, time(12, 0, 0), tzinfo=UTC)
         jd_noon = _datetime_to_jd(noon_dt)
 
-        res_moon = swe.calc_ut(jd_noon, swe.MOON, swe.FLG_SWIEPH | swe.FLG_SPEED)
-        res_sun = swe.calc_ut(jd_noon, swe.SUN, swe.FLG_SWIEPH | swe.FLG_SPEED)
-        res_merc = swe.calc_ut(jd_noon, swe.MERCURY, swe.FLG_SWIEPH | swe.FLG_SPEED)
+        res_moon = calc_ut_checked(jd_noon, swe.MOON, swe.FLG_SWIEPH | swe.FLG_SPEED)
+        res_sun = calc_ut_checked(jd_noon, swe.SUN, swe.FLG_SWIEPH | swe.FLG_SPEED)
+        res_merc = calc_ut_checked(jd_noon, swe.MERCURY, swe.FLG_SWIEPH | swe.FLG_SPEED)
 
         moon_lon_noon = res_moon[0][0]
         sun_lon_noon = res_sun[0][0]
@@ -176,13 +177,13 @@ class LunarService:
         sign_ingress_iso: str | None = None
         try:
             # Next boundary multiple of 30°
-            res_start = swe.calc_ut(jd_start, swe.MOON, swe.FLG_SWIEPH | swe.FLG_SPEED)
+            res_start = calc_ut_checked(jd_start, swe.MOON, swe.FLG_SWIEPH | swe.FLG_SPEED)
             curr_deg = res_start[0][0]
             target_deg = ((int(curr_deg // 30) + 1) * 30) % 360
-            cross_jd = swe.mooncross_ut(target_deg, jd_start)
+            cross_jd = cross_ut_checked(swe.mooncross_ut, target_deg, jd_start)
             if jd_start <= cross_jd <= jd_end:
                 sign_ingress_iso = _jd_to_iso(cross_jd)
-        except Exception:
+        except swe.Error:
             pass
 
         # VOC Step-Scan: 288 steps (5-minute intervals)

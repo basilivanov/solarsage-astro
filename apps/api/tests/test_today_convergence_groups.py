@@ -662,3 +662,166 @@ def test_v3_hero_branch_a2_slow_peak_plus_fresh_trigger_and_branch_b_multidriver
     assert len(b_result.groups) == 1
     assert b_result.groups[0].hero_eligible is True
     assert b_result.groups[0].evidence_level == "medium"
+
+
+def test_neutral_firdar_start_never_becomes_hero_anchor_or_prefers_neutral_over_public_anchor() -> None:
+    firdar_start = fact(
+        technique="firdar_minor",
+        technique_family="firdar",
+        source_key="SATURN",
+        target_key="Natal_SATURN",
+        target_type="natal_planet",
+        aspect_type=None,
+        orb=None,
+        event_class="timelord_period_change",
+        phase="period",
+        temporal_role="anchor_today",
+        technical_spheres=("work_status_achievement",),
+        polarity="neutral",
+        strength=0.95,
+    )
+    public_supporting = fact(
+        source_key="Transit_VENUS",
+        target_key="Natal_SATURN",
+        aspect_type="TRINE",
+        orb=0.4,
+        temporal_role="supporting",
+        technical_spheres=("work_status_achievement",),
+        polarity="supportive",
+        strength=0.80,
+    )
+    firdar_plus_support = build_canonical_groups(
+        ledger_for(firdar_start, public_supporting),
+        CANON,
+        target_date=date(2026, 7, 31),
+        timezone_name="UTC",
+    )
+    assert len(firdar_plus_support.groups) == 1
+    assert firdar_plus_support.groups[0].hero_eligible is False
+    assert firdar_plus_support.groups[0].hero_anchor_id is None
+    assert firdar_plus_support.groups[0].hero_confirmation_id is None
+
+    public_anchor = fact(
+        source_key="Transit_MARS",
+        target_key="Natal_SATURN",
+        aspect_type="SQUARE",
+        orb=0.4,
+        temporal_role="anchor_today",
+        technical_spheres=("work_status_achievement",),
+        polarity="tense",
+        strength=0.75,
+    )
+    mixed_with_public_anchor = build_canonical_groups(
+        ledger_for(firdar_start, public_anchor, public_supporting),
+        CANON,
+        target_date=date(2026, 7, 31),
+        timezone_name="UTC",
+    )
+    assert len(mixed_with_public_anchor.groups) == 1
+    assert mixed_with_public_anchor.groups[0].anchor_unit_id == unit_for(public_anchor).canonical_event_id
+
+    public_rare = fact(
+        source_key="Transit_JUPITER",
+        target_key="Natal_SATURN",
+        aspect_type="TRINE",
+        orb=0.4,
+        temporal_role="anchor_today",
+        technical_spheres=("work_status_achievement",),
+        polarity="supportive",
+        strength=0.85,
+    )
+    rare_plus_neutral_only = build_canonical_groups(
+        ledger_for(
+            public_rare,
+            fact(
+                source_key="Transit_SATURN",
+                target_key="Natal_SATURN",
+                aspect_type="SEXTILE",
+                temporal_role="supporting",
+                technical_spheres=("work_status_achievement",),
+                polarity="neutral",
+                strength=0.80,
+            ),
+        ),
+        CANON,
+        target_date=date(2026, 7, 31),
+        timezone_name="UTC",
+    )
+    assert len(rare_plus_neutral_only.groups) == 1
+    assert rare_plus_neutral_only.groups[0].hero_eligible is False
+
+
+def test_house_6_non_saturn_branch_b_hero_preserves_daily_work_facet() -> None:
+    """Regression (#32/#34 High #2): Sun-Mercury / Mercury-Sun in House 6
+    with technical_spheres=() must resolve to ('work', 'daily_work') and
+    remain hero_eligible under Branch (b)."""
+    first = fact(
+        source_key="Transit_SUN",
+        target_key="Natal_MERCURY",
+        aspect_type="TRINE",
+        orb=0.2,
+        house=6,
+        technical_spheres=(),
+        temporal_role="anchor_today",
+        polarity="supportive",
+        strength=0.9,
+    )
+    second = fact(
+        source_key="Transit_MERCURY",
+        target_key="Natal_SUN",
+        aspect_type="SEXTILE",
+        orb=0.2,
+        house=6,
+        technical_spheres=(),
+        temporal_role="anchor_today",
+        polarity="supportive",
+        strength=0.85,
+    )
+    result = build_canonical_groups(
+        ledger_for(first, second),
+        CANON,
+        target_date=date(2026, 7, 31),
+        timezone_name="UTC",
+    )
+    assert len(result.groups) == 1
+    group = result.groups[0]
+    assert group.sphere == "work"
+    assert group.facet == "daily_work"
+    assert group.hero_eligible is True
+    assert group.evidence_level == "medium"
+
+
+def test_branch_a1_low_strength_public_pair_below_min_side_weight_is_not_hero() -> None:
+    """Regression (#32/#34 Medium #6): Branch (a1) with public rare anchor and
+    public confirmation whose combined weighted balance stays below
+    tone_policy.min_side_weight (steady tone) must not become hero_eligible."""
+    low_rare = fact(
+        source_key="Transit_JUPITER",
+        target_key="Natal_SATURN",
+        aspect_type="TRINE",
+        orb=0.3,
+        temporal_role="anchor_today",
+        technical_spheres=("work_status_achievement",),
+        polarity="supportive",
+        strength=0.10,
+    )
+    low_confirmation = fact(
+        source_key="Transit_MARS",
+        target_key="Natal_SATURN",
+        aspect_type="SEXTILE",
+        orb=0.4,
+        temporal_role="supporting",
+        technical_spheres=("work_status_achievement",),
+        polarity="supportive",
+        strength=0.10,
+    )
+    result = build_canonical_groups(
+        ledger_for(low_rare, low_confirmation),
+        CANON,
+        target_date=date(2026, 7, 31),
+        timezone_name="UTC",
+    )
+    assert len(result.groups) == 1
+    assert result.groups[0].hero_eligible is False
+    assert result.groups[0].hero_anchor_id is None
+    assert result.groups[0].hero_confirmation_id is None

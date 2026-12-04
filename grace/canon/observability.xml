@@ -418,6 +418,11 @@
     <event name="calendar.viewed"         owner="W-1.4">
       <payload-field name="month" type="string" format="YYYY-MM" required="true" />
     </event>
+    <event name="calendar.lunar_sidecar_failed" owner="W-1.4" desc="Calendar lunar sidecar fetch failed or returned malformed data; degraded to synodic fallback for missing dates.">
+      <payload-field name="error_type" type="string" required="true" />
+      <payload-field name="chunk_start" type="string" format="YYYY-MM-DD" required="true" />
+      <payload-field name="chunk_end" type="string" format="YYYY-MM-DD" required="true" />
+    </event>
 
     <!-- ================ access / referral / payments =================== -->
     <event name="access.checked"          owner="W-2.1">

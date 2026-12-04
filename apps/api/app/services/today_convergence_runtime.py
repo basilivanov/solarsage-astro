@@ -62,7 +62,10 @@ from app.clients.solarsage_client import (
     SolarSageClientError,
     get_solarsage_client,
 )
-from app.services.aspect_figures_service import detect_transit_completed_figures
+from app.services.aspect_figures_service import (
+    detect_transit_completed_figures,
+    normalize_body_name,
+)
 from app.services.today_birth_time import (
     BirthTimeResolution,
     TodayBirthTimeError,
@@ -172,6 +175,18 @@ _FIGURE_POLARITY = {
 }
 _FIGURE_SLOW_TRIGGERS = frozenset({"JUPITER", "SATURN", "URANUS", "NEPTUNE", "PLUTO"})
 _FIGURE_FICTIONAL_TRIGGERS = frozenset({"LILITH", "SELENA", "NORTH_NODE", "SOUTH_NODE"})
+_FIGURE_EXCLUDED_FICTIONAL_BODIES = frozenset({"Lilith", "Selena", "SouthNode"})
+
+
+def _filter_today_figure_bodies(entries: Sequence[Any]) -> tuple[Any, ...]:
+    filtered: list[Any] = []
+    for entry in entries:
+        raw_name = entry.get("name") if isinstance(entry, Mapping) else getattr(entry, "name", None)
+        canonical = normalize_body_name(raw_name) if isinstance(raw_name, str) else None
+        if canonical in _FIGURE_EXCLUDED_FICTIONAL_BODIES:
+            continue
+        filtered.append(entry)
+    return tuple(filtered)
 
 
 def _is_figure_anchor_peak(source_upper: str, fig_type: str, trigger_orb: float) -> bool:
@@ -253,10 +268,14 @@ async def _figure_completion_facts(
         return ()
     if not isinstance(natal_data, Mapping) or not isinstance(transit_data, Mapping):
         return ()
-    natal_planets = natal_data.get("planets") or ()
-    natal_specials = natal_data.get("special_points") or natal_data.get("specialPoints") or ()
-    transit_planets = transit_data.get("planets") or ()
-    transit_specials = transit_data.get("special_points") or transit_data.get("specialPoints") or ()
+    natal_planets = _filter_today_figure_bodies(natal_data.get("planets") or ())
+    natal_specials = _filter_today_figure_bodies(
+        natal_data.get("special_points") or natal_data.get("specialPoints") or ()
+    )
+    transit_planets = _filter_today_figure_bodies(transit_data.get("planets") or ())
+    transit_specials = _filter_today_figure_bodies(
+        transit_data.get("special_points") or transit_data.get("specialPoints") or ()
+    )
     try:
         figures = detect_transit_completed_figures(
             natal_planets=natal_planets,
@@ -277,9 +296,14 @@ async def _figure_completion_facts(
         if not trigger_raw:
             continue
         prefixed_label = f"Transit_{trigger_raw}"
+        uses_prefixed_label = fig.apex == prefixed_label or any(
+            edge.planet_a == prefixed_label or edge.planet_b == prefixed_label
+            for edge in fig.edges
+        )
+        trigger_label = prefixed_label if uses_prefixed_label else trigger_raw
         trigger_edges = [
             edge for edge in fig.edges
-            if edge.planet_a in {trigger_raw, prefixed_label} or edge.planet_b in {trigger_raw, prefixed_label}
+            if edge.planet_a == trigger_label or edge.planet_b == trigger_label
         ]
         trigger_orb = max((float(edge.orb) for edge in trigger_edges), default=float(fig.avg_orb))
         if trigger_orb > _FIGURE_COMPLETION_MAX_TRIGGER_ORB:
@@ -288,15 +312,15 @@ async def _figure_completion_facts(
         # Pick tightest trigger-edge natal partner (prefer natal apex if present).
         partner_candidates: list[tuple[float, str]] = []
         for edge in trigger_edges:
-            if edge.planet_a in {trigger_raw, prefixed_label}:
+            if edge.planet_a == trigger_label:
                 other = edge.planet_b
             else:
                 other = edge.planet_a
-            if other not in {trigger_raw, prefixed_label}:
+            if other != trigger_label:
                 partner_candidates.append((float(edge.orb), other))
         target_raw = (
             fig.apex
-            if fig.apex and fig.apex not in {trigger_raw, prefixed_label}
+            if fig.apex and fig.apex != trigger_label
             else (min(partner_candidates)[1] if partner_candidates else None)
         )
         if not target_raw:

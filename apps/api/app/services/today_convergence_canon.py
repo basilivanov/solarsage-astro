@@ -1122,6 +1122,14 @@ def _planet_values(source_key: str | None, target_key: str | None) -> frozenset[
     )
 
 
+def _is_facet_context_eligible(
+    item: tuple[str, ProductFacetCanon],
+    context_values: set[str],
+) -> bool:
+    required_context = item[1].required_context
+    return not required_context or bool(set(required_context) & context_values)
+
+
 def resolve_product_sphere(
     canon: TodayConvergenceCanon,
     house: int | None = None,
@@ -1166,28 +1174,42 @@ def resolve_product_sphere(
         house_value = house
 
     technical_values = frozenset(_input_token_tuple(technical_spheres))
-    context_values = set(_input_token_tuple(context_keys))
+    explicit_context_values = set(_input_token_tuple(context_keys))
+    explicit_context_values.update(_input_token_tuple(context))
+    context_values = set(explicit_context_values)
     context_values.update(_input_token_tuple(theme_keys))
     context_values.update(_input_token_tuple(context_theme_keys))
-    context_values.update(_input_token_tuple(context))
     effective_source = source_key if source_key is not None else source_planet
     effective_target = target_key if target_key is not None else target_planet
     planets = _planet_values(effective_source, effective_target)
     candidates = _product_facet_candidates(canon)
 
+    context_only_mode = False
     if house_value is not None:
         base = [item for item in candidates if house_value in item[1].houses]
         if not base:
             return None
         technical_base = [item for item in base if set(item[1].technical_spheres) & technical_values]
-        if technical_base:
+        if technical_base and (
+            any(_is_facet_context_eligible(item, context_values) for item in technical_base)
+            or not any(_is_facet_context_eligible(item, context_values) for item in base)
+        ):
             base = technical_base
     elif technical_values:
         base = [item for item in candidates if set(item[1].technical_spheres) & technical_values]
-        if not base and context_values:
-            base = [item for item in candidates if set(item[1].required_context) & context_values]
     elif context_values:
-        base = [item for item in candidates if set(item[1].required_context) & context_values]
+        context_only_mode = True
+        base = [
+            item for item in candidates
+            if (set(item[1].required_context) & context_values)
+            or (
+                not item[1].required_context
+                and any(
+                    set(canon.technical_sphere_themes.get(ts, ())) & context_values
+                    for ts in item[1].technical_spheres
+                )
+            )
+        ]
     else:
         # A planet is only a modifier/tie-break, never an origin of a product
         # sphere or a narrow facet.
@@ -1196,9 +1218,24 @@ def resolve_product_sphere(
     if not base:
         return None
 
+    if context_only_mode and explicit_context_values:
+        explicit_base = [
+            item for item in base
+            if (set(item[1].required_context) & explicit_context_values)
+            or (
+                not item[1].required_context
+                and any(
+                    set(canon.technical_sphere_themes.get(ts, ())) & explicit_context_values
+                    for ts in item[1].technical_spheres
+                )
+            )
+        ]
+        if explicit_base:
+            base = explicit_base
+
     eligible = [
         item for item in base
-        if not item[1].required_context or set(item[1].required_context) & context_values
+        if _is_facet_context_eligible(item, context_values)
     ]
     if not eligible:
         # The physical/technical evidence still identifies a sphere, but not a
@@ -1216,17 +1253,39 @@ def resolve_product_sphere(
             return planet_sphere_matches[0][0], None
         return base[0][0], None
 
-    contextual = [item for item in eligible if set(item[1].required_context) & context_values]
-    # S15/F3: no cross-sphere planet override here — master §5 makes planets a
-    # tie-break only inside the candidates already chosen by house/context.
-    selected = contextual or eligible
+    if context_only_mode:
+        selected = eligible
+        use_max_planet_hits = True
+    else:
+        contextual = [item for item in eligible if set(item[1].required_context) & context_values]
+        if explicit_context_values and contextual:
+            explicit_contextual = [
+                item for item in contextual
+                if set(item[1].required_context) & explicit_context_values
+            ]
+            if explicit_contextual:
+                contextual = explicit_contextual
+        # S15/F3: no cross-sphere planet override here — master §5 makes planets a
+        # tie-break only inside the candidates already chosen by house/context.
+        selected = contextual or eligible
+        use_max_planet_hits = bool(contextual)
     if len(selected) > 1 and planets:
-        planet_matches = [
-            item for item in selected
-            if set(item[1].modifiers["planets"]) & planets
-        ]
-        if planet_matches:
-            selected = planet_matches
+        if use_max_planet_hits:
+            max_planet_hits = max(
+                len(set(item[1].modifiers["planets"]) & planets) for item in selected
+            )
+            if max_planet_hits > 0:
+                selected = [
+                    item for item in selected
+                    if len(set(item[1].modifiers["planets"]) & planets) == max_planet_hits
+                ]
+        else:
+            planet_matches = [
+                item for item in selected
+                if set(item[1].modifiers["planets"]) & planets
+            ]
+            if planet_matches:
+                selected = planet_matches
 
     sphere_key, facet = selected[0]
     return sphere_key, facet.key

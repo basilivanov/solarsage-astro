@@ -86,6 +86,7 @@ export type LogEventName =
   | "sphere.natal_generation_completed"
   | "sphere.natal_generation_failed"
   | "calendar.viewed"
+  | "calendar.lunar_sidecar_failed"
   // access / referral / payments
   | "access.checked"
   | "access.subscription_granted"

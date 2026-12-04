@@ -261,8 +261,10 @@ def test_invalid_timezone_is_unavailable_at_tone_with_typed_reason() -> None:
     assert result.tone is None
 
 
-def test_steady_only_hero_is_unavailable_at_selection() -> None:
-    result = run_canonical_today_pipeline(
+def test_steady_only_units_do_not_crash_and_hero_guard_is_unavailable_at_selection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    steady_result = run_canonical_today_pipeline(
         [
             fact(source_key="Transit_JUPITER", polarity="neutral"),
             fact(source_key="Transit_SATURN", polarity="neutral", aspect_type="TRINE", temporal_role="supporting"),
@@ -272,12 +274,79 @@ def test_steady_only_hero_is_unavailable_at_selection() -> None:
         canon=CANON,
     )
 
-    assert isinstance(result, CanonicalPipelineUnavailable)
-    assert result.failure_stage == "selection"
-    assert result.failure_reason == "today_convergence_selection:hero_without_public_polarity"
-    assert result.ledger is not None
-    assert result.grouping is not None
-    assert result.tone is not None
+    assert isinstance(steady_result, CanonicalPipelineBuilt)
+    assert steady_result.state == "quiet_day"
+    assert steady_result.tone.day_tone == "steady"
+    assert all(group.hero_eligible is False for group in steady_result.grouping.groups)
+
+    firdar_start = fact(
+        technique="firdar_minor",
+        technique_family="firdar",
+        source_key="SATURN",
+        target_key="Natal_VENUS",
+        target_type="natal_planet",
+        aspect_type=None,
+        orb=None,
+        event_class="timelord_period_change",
+        phase="period",
+        temporal_role="anchor_today",
+        technical_spheres=("relationships_partnership",),
+        polarity="neutral",
+        strength=0.95,
+    )
+    firdar_with_transit = run_canonical_today_pipeline(
+        [
+            firdar_start,
+            fact(
+                source_key="Transit_VENUS",
+                target_key="Natal_VENUS",
+                aspect_type="TRINE",
+                orb=0.4,
+                temporal_role="supporting",
+                technical_spheres=("relationships_partnership",),
+                polarity="supportive",
+                strength=0.80,
+            ),
+        ],
+        TARGET_DATE,
+        "UTC",
+        canon=CANON,
+    )
+    assert isinstance(firdar_with_transit, CanonicalPipelineBuilt)
+    assert firdar_with_transit.state in {"quiet_day", "convergence_today"}
+
+    def _inject_steady_hero(*args, **kwargs):
+        grouping = build_canonical_groups(*args, **kwargs)
+        first_id, second_id = (unit.canonical_event_id for unit in grouping.groups[0].member_units[:2])
+        return replace(
+            grouping,
+            groups=(
+                replace(
+                    grouping.groups[0],
+                    hero_eligible=True,
+                    hero_anchor_id=first_id,
+                    hero_confirmation_id=second_id,
+                ),
+            ),
+        )
+
+    monkeypatch.setattr(pipeline_module, "build_canonical_groups", _inject_steady_hero)
+    unavailable_result = run_canonical_today_pipeline(
+        [
+            fact(source_key="Transit_JUPITER", polarity="neutral"),
+            fact(source_key="Transit_SATURN", polarity="neutral", aspect_type="TRINE", temporal_role="supporting"),
+        ],
+        TARGET_DATE,
+        "UTC",
+        canon=CANON,
+    )
+
+    assert isinstance(unavailable_result, CanonicalPipelineUnavailable)
+    assert unavailable_result.failure_stage == "selection"
+    assert unavailable_result.failure_reason == "today_convergence_selection:hero_without_public_polarity"
+    assert unavailable_result.ledger is not None
+    assert unavailable_result.grouping is not None
+    assert unavailable_result.tone is not None
 
 
 def test_ordinary_excluded_rows_remain_a_built_quiet_day() -> None:

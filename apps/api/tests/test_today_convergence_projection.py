@@ -772,7 +772,7 @@ def test_v3_active_period_context_priority_hierarchy_and_event_ids_empty() -> No
     assert p1_payload.period_context is not None
     assert p1_payload.period_context.kind == "active_period"
     assert p1_payload.period_context.event_ids == []
-    assert p1_payload.period_context.title == "Сатурн в напряжении с твоим Венерой"
+    assert p1_payload.period_context.title == "Сатурн в напряжении с твоей Венерой"
 
     # Priority 2: annual profection when no tight slow peak.
     p2_snapshot = _snapshot(_quiet_result(with_main_and_impulses=False), [profection, firdar])

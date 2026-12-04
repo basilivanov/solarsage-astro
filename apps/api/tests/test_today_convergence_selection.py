@@ -593,11 +593,26 @@ def test_v3_moon_sniper_cap_and_no_slow_non_exact_or_groundhog_main_repeat() -> 
 
 # START_BLOCK: VALIDATION
 def test_steady_only_hero_fails_closed_instead_of_mapping_to_public_polarity() -> None:
+    ledger, grouping, tone = pipeline(
+        fact(source_key="Transit_JUPITER", polarity="neutral"),
+        fact(source_key="Transit_SATURN", polarity="neutral", aspect_type="TRINE", temporal_role="supporting"),
+    )
+    assert grouping.groups[0].hero_eligible is False
+
+    first_id, second_id = (unit.canonical_event_id for unit in grouping.groups[0].member_units[:2])
+    synthetic_hero_grouping = replace(
+        grouping,
+        groups=(
+            replace(
+                grouping.groups[0],
+                hero_eligible=True,
+                hero_anchor_id=first_id,
+                hero_confirmation_id=second_id,
+            ),
+        ),
+    )
     with pytest.raises(TodayConvergenceSelectionError, match="hero_without_public_polarity"):
-        select(
-            fact(source_key="Transit_JUPITER", polarity="neutral"),
-            fact(source_key="Transit_SATURN", polarity="neutral", aspect_type="TRINE", temporal_role="supporting"),
-        )
+        select_canonical_presentation(ledger, synthetic_hero_grouping, tone, TARGET_DATE, "UTC", CANON)
 
 
 def test_foreign_and_missing_group_references_are_typed_errors() -> None:

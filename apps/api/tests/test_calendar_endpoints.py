@@ -293,22 +293,25 @@ async def test_calendar_hides_stale_snapshots_immediately_after_profile_birth_ed
     )
     await db_session.commit()
 
-    before = await async_client.get("/api/calendar?month=2026-05")
-    assert before.status_code == 200
-    before_days = {day["date"]: day for day in before.json()["days"]}
-    assert before_days["2026-05-10"]["dayState"] == "hero"
+    sidecar = Mock()
+    sidecar.get_lunar_window = AsyncMock(return_value={"days": []})
+    with patch("app.clients.solarsage_client.get_solarsage_client", return_value=sidecar):
+        before = await async_client.get("/api/calendar?month=2026-05")
+        assert before.status_code == 200
+        before_days = {day["date"]: day for day in before.json()["days"]}
+        assert before_days["2026-05-10"]["dayState"] == "hero"
 
-    updated = await async_client.put(
-        "/api/profile",
-        json={"birth": {"birthday": "1991-02-20"}},
-    )
-    assert updated.status_code == 200
+        updated = await async_client.put(
+            "/api/profile",
+            json={"birth": {"birthday": "1991-02-20"}},
+        )
+        assert updated.status_code == 200
 
-    after = await async_client.get("/api/calendar?month=2026-05")
-    assert after.status_code == 200
-    after_days = {day["date"]: day for day in after.json()["days"]}
-    assert after_days["2026-05-10"]["dayState"] == "not-computed"
-    assert after_days["2026-05-10"]["dayTone"] is None
+        after = await async_client.get("/api/calendar?month=2026-05")
+        assert after.status_code == 200
+        after_days = {day["date"]: day for day in after.json()["days"]}
+        assert after_days["2026-05-10"]["dayState"] == "not-computed"
+        assert after_days["2026-05-10"]["dayTone"] is None
 
 
 @pytest.mark.asyncio
@@ -389,4 +392,61 @@ async def test_calendar_service_unit_branches_for_hash_access_tone_and_rollover(
     svc = CalendarService(_FakeDb([]))
     assert svc._add_months(datetime(2026, 12, 1), 1) == datetime(2027, 1, 1)
     assert svc._add_months(datetime(2026, 1, 1), -1) == datetime(2025, 12, 1)
+
+
+@pytest.mark.asyncio
+async def test_calendar_endpoint_projects_real_sidecar_lunar_window_data(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    make_initdata,
+) -> None:
+    await _onboard_user(async_client, db_session, make_initdata, user_id=7782)
+
+    async def _fake_lunar_window(*, from_date: str, to_date: str) -> dict:
+        if from_date <= "2026-05-02" <= to_date:
+            return {
+                "days": [
+                    {
+                        "date": "2026-05-01",
+                        "moon_sign": "scorpio",
+                        "moon_sign_ru": "Скорпион",
+                        "phase_angle": 177.49,
+                        "illumination": 1.0,
+                        "is_voc_noon": False,
+                    },
+                    {
+                        "date": "2026-05-02",
+                        "moon_sign": "scorpio",
+                        "moon_sign_ru": "Скорпион",
+                        "phase_angle": 188.62,
+                        "illumination": 0.99,
+                        "is_voc_noon": True,
+                    },
+                ]
+            }
+        return {"days": []}
+
+    sidecar = Mock()
+    sidecar.get_transits = AsyncMock()
+    sidecar.get_lunar_window = AsyncMock(side_effect=_fake_lunar_window)
+    with patch("app.clients.solarsage_client.get_solarsage_client", return_value=sidecar):
+        response = await async_client.get("/api/calendar?month=2026-05")
+
+    assert response.status_code == 200
+    days = {day["date"]: day for day in response.json()["days"]}
+
+    assert days["2026-05-01"]["lunar"] == {
+        "phase": "full_moon",
+        "phaseIndex": 4,
+        "phaseLabel": "полнолуние",
+        "illumination": 100.0,
+        "moonSign": "Scorpio",
+        "moonSignLabel": "Скорпион",
+        "lunarDay": 15,
+        "voidOfCourse": False,
+    }
+    assert days["2026-05-02"]["lunar"]["voidOfCourse"] is True
+    assert days["2026-05-02"]["lunar"]["moonSign"] == "Scorpio"
+    assert sidecar.get_lunar_window.await_count == 2
+    sidecar.get_transits.assert_not_awaited()
 # END_BLOCK: SNAPSHOT_STATE_MATRIX

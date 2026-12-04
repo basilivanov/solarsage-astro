@@ -258,7 +258,7 @@ def _group_balance_is_public(members: Sequence[CanonicalUnit], canon: TodayConve
     supportive = 0.0
     tense = 0.0
     split = policy.role_weights["mixed_split"]
-    for _, polarity, weight in best.values():
+    for _, polarity, weight in sorted(best.values(), key=lambda item: item[0].canonical_event_id):
         if polarity == "supportive":
             supportive += weight
         elif polarity == "tense":
@@ -439,14 +439,17 @@ def _select_anchor(
         raise TodayConvergenceGroupingError("star has no anchor_today unit")
     return min(
         anchors,
-        key=lambda unit: _anchor_sort_key(
-            unit,
-            canon,
-            target_date=target_date,
-            local_zone=local_zone,
-            lord_of_year=lord_of_year,
-            firdar_lords=firdar_lords,
-            active_slow_targets=active_slow_targets,
+        key=lambda unit: (
+            0 if _public_polarity_value(unit, canon) is not None else 1,
+            *_anchor_sort_key(
+                unit,
+                canon,
+                target_date=target_date,
+                local_zone=local_zone,
+                lord_of_year=lord_of_year,
+                firdar_lords=firdar_lords,
+                active_slow_targets=active_slow_targets,
+            ),
         ),
     )
 
@@ -481,48 +484,49 @@ def _hero_pair(
         )
 
     # Branch (a1): rare anchor exact today + independent confirmation
-    rare_anchors = sorted(
-        (
-            unit
-            for unit in members
-            if unit.temporal_role == "anchor_today"
-            and (target_date is None or unit.exact_at is None or unit_is_exact_today(unit, target_date, local_zone))
-            and unit.rare_anchor_eligible
-            and _clean_point_key(unit.source_key) not in _FICTIONAL_SOURCES
-            and unit.target_type in canon.hero_target_types
-        ),
-        key=rank_key,
-    )
-    for rare in rare_anchors:
-        if not rare.driver_key.strip():
-            continue
-        is_special = rare.event_class in _V3_SPECIAL_HERO_CLASSES
-        confirmations = sorted(
+    if _group_balance_is_public(members, canon):
+        rare_anchors = sorted(
             (
                 unit
                 for unit in members
-                if unit.canonical_event_id != rare.canonical_event_id
-                and unit.temporal_role != "background"
-                and (
-                    unit.hero_confirmation_eligible
-                    or (
-                        is_special
-                        and _same_target(rare, unit)
-                        and (unit.orb is None or unit.orb <= 0.6)
-                    )
-                )
+                if unit.temporal_role == "anchor_today"
+                and (target_date is None or unit.exact_at is None or unit_is_exact_today(unit, target_date, local_zone))
+                and unit.rare_anchor_eligible
+                and _clean_point_key(unit.source_key) not in _FICTIONAL_SOURCES
+                and unit.target_type in canon.hero_target_types
+                and _public_polarity_value(unit, canon) is not None
                 and unit.driver_key.strip()
-                and unit.driver_key != rare.driver_key
-                and _directly_related(rare, unit)
             ),
-            key=lambda unit: (
-                0 if _public_polarity_value(unit, canon) is not None else 1,
-                0 if unit.hero_confirmation_eligible else 1,
-                *rank_key(unit),
-            ),
+            key=rank_key,
         )
-        if confirmations:
-            return rare, confirmations[0], "high"
+        for rare in rare_anchors:
+            is_special = rare.event_class in _V3_SPECIAL_HERO_CLASSES
+            confirmations = sorted(
+                (
+                    unit
+                    for unit in members
+                    if unit.canonical_event_id != rare.canonical_event_id
+                    and unit.temporal_role != "background"
+                    and (
+                        unit.hero_confirmation_eligible
+                        or (
+                            is_special
+                            and _same_target(rare, unit)
+                            and (unit.orb is None or unit.orb <= 0.6)
+                        )
+                    )
+                    and _public_polarity_value(unit, canon) is not None
+                    and unit.driver_key.strip()
+                    and unit.driver_key != rare.driver_key
+                    and _directly_related(rare, unit)
+                ),
+                key=lambda unit: (
+                    0 if unit.hero_confirmation_eligible else 1,
+                    *rank_key(unit),
+                ),
+            )
+            if confirmations:
+                return rare, confirmations[0], "high"
 
     # Branch (a2): tight peak-core slow transit triggered today by fresh fast/medium planet
     slow_peaks = sorted(

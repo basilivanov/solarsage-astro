@@ -15,17 +15,17 @@ allowed_technical_spheres:
    crisis_transformation_control, meaning_expansion_vector]
 
 allowed_context_keys:
-  [career, career_ambition, career_social_status, communication,
+  [career, career_ambition, career_social_status, change_innovation, communication,
    communication_learning, communication_learning_documents, contract,
-   creative, creative_work, creativity, crisis_transformation, daily_routine,
-   direction_growth_meaning, documents, education, education_documents, family, finance, finance_money,
+   creative, creative_work, creativity, creativity_visibility, crisis_transformation, daily_routine,
+   direction_growth_meaning, documents, education, education_documents, energy_body_pacing, family, finance, finance_money,
    financial, foreign, friendship_social, friends, goals, group, health,
-   healing, higher_education, hidden_matters, home, home_family, housing,
+   healing, higher_education, hidden_matters, home, home_belonging, home_family, housing,
    inheritance, inner_clarity_recovery, legal, legal_affairs, local_travel, movement, negotiation,
    obligation, partnership, partnerships_contracts, philosophy,
    private_creativity, project, property, public_image, public_speech,
    recovery, relationships_values_closeness, relocation, relationships, resources_security, service_routine,
-   sport, study, symptoms, training, transaction, travel, travel_adventure,
+   sport, structure_boundaries_control, study, symptoms, training, transaction, travel, travel_adventure,
    travel_long_distance, work]
 
 allowed_planets: [SUN, MOON, MERCURY, VENUS, MARS, JUPITER, SATURN, URANUS, NEPTUNE, PLUTO]
@@ -55,7 +55,7 @@ spheres:
         technical_spheres: [work_status_achievement]
         required_context: []
         modifiers:
-          planets: [MARS, SATURN, SUN]
+          planets: [MARS, SATURN]
       - key: career_status
         label: "Карьера и статус"
         houses: [10]
@@ -289,7 +289,7 @@ spheres:
       - key: long_distance_foreign_travel
         label: "Дальние и заграничные поездки"
         houses: [9]
-        technical_spheres: [thinking_speech_learning, meaning_expansion_vector]
+        technical_spheres: [meaning_expansion_vector]
         required_context: [travel, travel_long_distance, travel_adventure, foreign]
         modifiers:
           planets: [JUPITER, URANUS]
@@ -303,7 +303,7 @@ spheres:
         label: "Самовыражение"
         houses: [5]
         technical_spheres: []
-        required_context: [creative, creativity]
+        required_context: [creative, creativity, creativity_visibility]
         modifiers:
           planets: [SUN, VENUS, NEPTUNE]
       - key: creative_work
@@ -317,7 +317,7 @@ spheres:
         label: "Творчество в уединении"
         houses: [5, 12]
         technical_spheres: [inner_background_unconscious]
-        required_context: [private_creativity, creative]
+        required_context: [private_creativity, creative, creativity_visibility]
         modifiers:
           planets: [NEPTUNE, URANUS]
 
@@ -357,13 +357,13 @@ spheres:
         label: "Коллективные проекты"
         houses: [11]
         technical_spheres: [work_status_achievement]
-        required_context: [project, work]
+        required_context: [project, work, change_innovation]
         modifiers:
           planets: [MARS, JUPITER, URANUS]
       - key: long_term_goals
         label: "Долгосрочные планы"
         houses: [11]
         technical_spheres: []
-        required_context: [goals]
+        required_context: [goals, direction_growth_meaning]
         modifiers:
           planets: [SATURN, JUPITER]

@@ -28,7 +28,7 @@ lunar_service = LunarService()
 
 
 @router.post("/lunar-window", response_model=LunarWindowResponse)
-async def post_lunar_window(request: LunarWindowRequest) -> LunarWindowResponse:
+def post_lunar_window(request: LunarWindowRequest) -> LunarWindowResponse:
     """Calculate daily lunar window details for date range (max 62 days)."""
     if request.to_date < request.from_date:
         raise HTTPException(

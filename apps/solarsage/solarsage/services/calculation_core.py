@@ -11,7 +11,7 @@
 #   - apps/solarsage/solarsage/services/calculation_core.py
 # inputs: validated birth, target, location, house-system, and technique data.
 # outputs: NatalResponse, TransitsResponse, or ActivationLayer models with
-#   physical natal-target speed debug on transit-to-natal planet evidence.
+#   natal-target speed debug on transit-to-natal planet/fictional-point evidence.
 # dependencies: NatalService; ephemeris utilities; activation_builder; sidecar
 #   response schemas.
 # side_effects: Swiss Ephemeris artifact reads and process-local canon caches.
@@ -19,8 +19,9 @@
 # invariants:
 #   - HTTP routes and offline replay call these same functions.
 #   - Returned models serialize identically for identical inputs.
-#   - Target-speed debug uses only finite speed from the exact natal context;
-#     angle, missing, and invalid speeds never receive a fallback.
+#   - Target-speed debug uses only finite speed from the exact natal context
+#     (natal_by_name and natal_fictional_by_key); angle, missing, and invalid
+#     speeds never receive a fallback.
 # failure_policy: propagates validation and calculation errors fail-closed.
 # END_MODULE_CONTRACT: M-SIDECAR-CALCULATION-CORE
 
@@ -58,6 +59,7 @@ from solarsage.services.activation_builder import (
     ALL_TECHNIQUES,
     NatalCalculationContext,
     TargetCalculationContext,
+    _canonical_body_key,
     build_activation_layer,
     prepare_natal_context,
     prepare_target_context,
@@ -134,7 +136,7 @@ def calculate_transits_response(
 # START_BLOCK: ACTIVATION_LAYER
 def _enrich_target_speed(layer: ActivationLayer, natal_context: NatalCalculationContext) -> ActivationLayer:
     # START_FUNCTION_CONTRACT: F-M-SIDECAR-CALCULATION-CORE._enrich_target_speed
-    # purpose: Add physical natal-target speed to transit-to-natal planet debug only.
+    # purpose: Add natal-target speed (physical planets and natal fictional points) to transit-to-natal planet debug only.
     # inputs: builder-produced ActivationLayer and the exact NatalCalculationContext used to build it.
     # returns: Equivalent ActivationLayer with finite target-speed debug enrichment.
     # side_effects: none; returns a model copy when enrichment changes an activation.
@@ -142,9 +144,11 @@ def _enrich_target_speed(layer: ActivationLayer, natal_context: NatalCalculation
     # error_behavior: missing or non-finite natal speed omits the debug key without fallback.
     # END_FUNCTION_CONTRACT: F-M-SIDECAR-CALCULATION-CORE._enrich_target_speed
     speed_by_target = {
-        str(name).strip().upper(): value.get("speed")
+        _canonical_body_key(str(name)): value.get("speed")
         for name, value in natal_context.natal_by_name.items()
     }
+    for key, value in (getattr(natal_context, "natal_fictional_by_key", None) or {}).items():
+        speed_by_target.setdefault(_canonical_body_key(str(key)), value.get("speed"))
     enriched = []
     changed = False
     for activation in layer.activations:
@@ -152,7 +156,7 @@ def _enrich_target_speed(layer: ActivationLayer, natal_context: NatalCalculation
             enriched.append(activation)
             continue
         debug = dict(activation.debug)
-        speed = speed_by_target.get(activation.target_key.strip().upper())
+        speed = speed_by_target.get(_canonical_body_key(activation.target_key))
         if not isinstance(speed, bool) and isinstance(speed, (int, float)) and isfinite(float(speed)):
             debug["target_speed_deg_per_hour"] = abs(float(speed)) / 24.0
         else:

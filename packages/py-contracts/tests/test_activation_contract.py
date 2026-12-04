@@ -103,7 +103,7 @@ def _evidence_payload(**overrides: Any) -> dict[str, Any]:
 
 def _layer_payload(**overrides: Any) -> dict[str, Any]:
     payload: dict[str, Any] = {
-        "calculation_version": "ss-calc-2.1.0",
+        "calculation_version": "ss-calc-2.2.0",
         "target_date": "2026-07-08",
         "target_time": "12:00",
         "target_tz": "Europe/Moscow",

@@ -93,6 +93,8 @@ _POINT_ALIASES: dict[str, str] = {
 _FEMININE_TARGET_POINTS: frozenset[str] = frozenset({
     "LILITH",
     "SELENA",
+    "MOON",
+    "VENUS",
 })
 
 _FEMININE_SOURCE_POINTS: frozenset[str] = frozenset({

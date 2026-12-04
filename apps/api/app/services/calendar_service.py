@@ -54,6 +54,7 @@ from __future__ import annotations
 
 import uuid
 from calendar import monthrange
+from collections.abc import Mapping
 from datetime import UTC, date as Date, datetime
 from typing import Literal
 
@@ -63,7 +64,7 @@ from sqlalchemy.orm import aliased
 
 from app.db.models import AccessLedger, TodaySnapshot, UserProfile
 from app.schemas.access import ContentAccessState
-from app.schemas.calendar import AllowedRange, CalendarDay, CalendarMeta, CalendarPayload
+from app.schemas.calendar import AllowedRange, CalendarDay, CalendarLunarFields, CalendarMeta, CalendarPayload
 from app.schemas.today_convergence import DayTone
 from app.services.lunar_facts_service import LunarFactsService
 from app.services.today_birth_time import TodayBirthTimeError, resolve_profile_birth_time
@@ -105,16 +106,20 @@ class CalendarService:
         curr_month = requested_date
         next_month = self._add_months(requested_date, 1)
 
+        grid_start = Date(prev_month.year, prev_month.month, 1)
+        grid_end = Date(
+            next_month.year,
+            next_month.month,
+            monthrange(next_month.year, next_month.month)[1],
+        )
+
         snapshot_index = await self._load_snapshot_index(
             user_id,
-            start_date=Date(prev_month.year, prev_month.month, 1),
-            end_date=Date(
-                next_month.year,
-                next_month.month,
-                monthrange(next_month.year, next_month.month)[1],
-            ),
+            start_date=grid_start,
+            end_date=grid_end,
         )
         access_entries = await self._load_access_entries(user_id)
+        lunar_by_date = await self._lunar_facts.facts_for_window(grid_start, grid_end)
 
         # Generate all days for 3 months
         days = []
@@ -126,6 +131,7 @@ class CalendarService:
                     today,
                     snapshot_index=snapshot_index,
                     access_entries=access_entries,
+                    lunar_by_date=lunar_by_date,
                 )
             )
 
@@ -159,6 +165,7 @@ class CalendarService:
         *,
         snapshot_index: dict[Date, TodaySnapshot],
         access_entries: list[AccessLedger],
+        lunar_by_date: Mapping[Date, CalendarLunarFields] | None = None,
     ) -> list[CalendarDay]:
         """Generate days for one month."""
         year = month_date.year
@@ -175,7 +182,11 @@ class CalendarService:
             snapshot = snapshot_index.get(date)
             day_state = self._day_state(snapshot)
             day_tone = self._day_tone(snapshot)
-            lunar = self._lunar_facts.facts_for_date(date)
+            lunar = (
+                lunar_by_date.get(date)
+                if lunar_by_date is not None
+                else None
+            ) or self._lunar_facts.facts_for_date(date)
 
             # Disabled if outside current month (for UI purposes)
             disabled = not is_current_month

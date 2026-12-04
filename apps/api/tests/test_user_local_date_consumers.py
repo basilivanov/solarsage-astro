@@ -230,6 +230,9 @@ async def test_calendar_service_uses_explicit_today_for_range_and_is_today(
     # END_FUNCTION_CONTRACT: F-M-TESTS-USER-LOCAL-DATE-CONSUMERS.calendar_service
     service = CalendarService(db_session)
     monkeypatch.setattr(service, "_load_access_entries", AsyncMock(return_value=[]))
+    sidecar = Mock()
+    sidecar.get_lunar_window = AsyncMock(return_value={"days": []})
+    monkeypatch.setattr("app.clients.solarsage_client.get_solarsage_client", lambda: sidecar)
 
     payload = await service.get_calendar(
         uuid.uuid4(), "2026-12", today=date(2027, 1, 1)

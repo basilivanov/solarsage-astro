@@ -1,7 +1,7 @@
 # ############################################################################
 # AI_HEADER: MODULE_SIDECAR_ACTIVATION_BUILDER — sidecar activation layer builder.
 # ROLE: High-precision transit (aspects + stations), profection, firdar, return,
-#       and eclipse activation extraction (al-2.0 / ss-calc-2.1.0).
+#       and eclipse activation extraction (al-2.0 / ss-calc-2.2.0).
 #       Supports transit_to_natal, transit_to_angle, planetary_station,
 #       annual_profection, firdar_major, firdar_minor, solar_return, and
 #       eclipse_window.
@@ -25,9 +25,10 @@
 # invariants:
 #   - Only the 8 active high-signal techniques are supported; deferred/legacy
 #     techniques emit unsupported_technique_deferred warnings and are skipped.
-#   - Fictional points (Lilith, Selena, NorthNode; SouthNode is omitted as a mirror
-#     axis in transit_to_natal) enter transit_to_natal only when configured in
-#     orb_profile_default, using major aspects only and never fictional-to-fictional pairs.
+#   - Only NorthNode among fictional points enters transit_to_natal (when
+#     configured in orb_profile_default), using major aspects only and never
+#     fictional-to-fictional pairs; Lilith, Selena, and SouthNode are excluded
+#     from transit_to_natal while remaining in /v1/natal and /v1/transits.
 #   - Planetary stations are detected within +-2 local days via single-body
 #     calc_ut_checked without inflating calculate_positions call budget.
 #   - 10 physical planets behavior and call-budget invariants stay unchanged.
@@ -48,7 +49,7 @@
 # semantic_blocks:
 #   - CANON_AND_MATH: YAML loaders, orb/polarity resolution, house geometry, and date helpers.
 #   - PRECOMPUTED_CONTEXTS: invariant natal and target calculation context builders.
-#   - FICTIONAL_TIMING: request-scoped timing solver for Lilith, Selena, and Lunar Nodes.
+#   - FICTIONAL_TIMING: request-scoped timing solver for NorthNode (and fictional helpers).
 #   - TECHNIQUE_BUILDERS: per-technique activation extraction helpers.
 #   - LAYER_ORCHESTRATION: top-level build_activation_layer entrypoint.
 # owned_tests:
@@ -132,7 +133,7 @@ _FICTIONAL_CANONICAL_KEYS: dict[str, str] = {
     "SOUTH_NODE": "SOUTH_NODE",
 }
 _FICTIONAL_CANONICAL_SET = frozenset({"LILITH", "SELENA", "NORTH_NODE", "SOUTH_NODE"})
-_FICTIONAL_TRANSIT_CANONICAL_SET = frozenset({"LILITH", "SELENA", "NORTH_NODE"})
+_FICTIONAL_TRANSIT_CANONICAL_SET = frozenset({"NORTH_NODE"})
 _FICTIONAL_ALLOWED_ASPECTS = frozenset({"conjunction", "opposition", "trine", "square", "sextile"})
 _FICTIONAL_FALLBACK_ORB_DEG = 1.5
 
@@ -1086,6 +1087,14 @@ def _append_transit_aspect_activations(
     by_angle: dict[str, list[str]],
     warnings_list: list[str],
 ) -> None:
+    # START_FUNCTION_CONTRACT: F-M-SIDECAR-ACTIVATION-BUILDER._append_transit_aspect_activations
+    # purpose: Extract transit_to_natal (10 planets + NorthNode) and transit_to_angle activations.
+    # inputs: aspect canon, natal/transit physical and fictional contexts, target timing state, output lists.
+    # returns: None; appends ActivationEvidence items and updates by_planet/by_angle/warnings_list.
+    # side_effects: Ephemeris lookups via timing solvers for local-day scanning and exactness timing.
+    # emitted_logs: none.
+    # error_behavior: Captures TransitTimingError into warnings_list and falls back to probe phase.
+    # END_FUNCTION_CONTRACT: F-M-SIDECAR-ACTIVATION-BUILDER._append_transit_aspect_activations
     target_meta: dict[str, dict[str, Any]] = {}
     if tech == "transit_to_natal":
         targets: dict[str, tuple[str, float]] = {}
@@ -1098,11 +1107,12 @@ def _append_transit_aspect_activations(
                 "ruled_houses": list(ruled_houses_by_planet.get(tkey, [])),
             }
         for ckey, fpos in natal_fictional_by_key.items():
-            if ckey == "SOUTH_NODE":
+            canonical_key = _canonical_body_key(ckey)
+            if canonical_key not in _FICTIONAL_TRANSIT_CANONICAL_SET:
                 continue
-            if _is_fictional_orb_enabled(aspect_rules, ckey):
-                targets[ckey] = ("planet", fpos["longitude"])
-                target_meta[ckey] = {
+            if _is_fictional_orb_enabled(aspect_rules, canonical_key):
+                targets[canonical_key] = ("planet", fpos["longitude"])
+                target_meta[canonical_key] = {
                     "sign": fpos.get("sign") or get_sign(fpos["longitude"]),
                     "retrograde": bool(fpos.get("retrograde", False)),
                     "ruled_houses": [],
@@ -1148,9 +1158,10 @@ def _append_transit_aspect_activations(
     sources: list[tuple[str, dict[str, Any]]] = list(transit_by_name.items())
     if tech == "transit_to_natal":
         for ckey, fpos in transit_fictional_by_key.items():
-            if ckey == "SOUTH_NODE":
+            canonical_key = _canonical_body_key(ckey)
+            if canonical_key not in _FICTIONAL_TRANSIT_CANONICAL_SET:
                 continue
-            if _is_fictional_orb_enabled(aspect_rules, ckey):
+            if _is_fictional_orb_enabled(aspect_rules, canonical_key):
                 sources.append((fpos["name"], fpos))
 
     for tname, tpos in sources:

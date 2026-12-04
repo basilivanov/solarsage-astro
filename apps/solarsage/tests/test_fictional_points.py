@@ -23,8 +23,10 @@
 #   - PLANETS remains strictly 10 physical planets across services and HTTP APIs.
 #   - Unmodified canon leaves transit_to_natal activations free of fictional points
 #     only when orb_profile_default omits them.
-#   - Configured fictional transit_to_natal activations exclude SouthNode, exclude
-#     fictional-to-fictional pairs, use major aspects only, and emit canonical keys.
+#   - Even when configured in orb_profile_default, Lilith, Selena, and SouthNode
+#     are excluded from transit_to_natal while remaining in /v1/natal and /v1/transits;
+#     NorthNode enters transit_to_natal using major aspects only, never fictional-to-fictional pairs,
+#     and emits canonical keys with target_speed_deg_per_hour when natal target.
 # failure_policy: pytest failure on any mathematical, schema, or contract drift.
 # END_MODULE_CONTRACT: M-TEST-FICTIONAL-POINTS
 
@@ -435,7 +437,7 @@ def test_get_orb_fictional_point_clamping_fallback_and_fail_closed() -> None:
 def test_activation_builder_fictional_points_opt_in_timing_and_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Configured fictional points emit canonical physical<->fictional major hits with solved timing."""
+    """Configured NorthNode emits canonical physical<->NORTH_NODE major hits with solved timing & target_speed; Lilith/Selena stay excluded."""
     base_rules = ab._load_aspect_rules()
     custom_rules = deepcopy(base_rules)
     custom_rules["orb_profile_default"].update({
@@ -473,49 +475,32 @@ def test_activation_builder_fictional_points_opt_in_timing_and_budget(
     assert not any(abs(jd - (target_jd + 0.1)) < 1e-8 for jd in calc_pos_calls)
 
     t2n = [a for a in layer.activations if a.technique == "transit_to_natal"]
-    # Transit Lilith sextile natal Pluto (fictional -> physical major hit, canonical source key)
-    lilith_pluto = next(a for a in t2n if a.id == "t2n__LILITH__SEXTILE__PLUTO")
-    assert lilith_pluto.source_planet == "LILITH"
-    assert lilith_pluto.target_key == "PLUTO"
-    assert lilith_pluto.target_planet == "PLUTO"
-    assert lilith_pluto.target_type == "planet"
-    assert isinstance(lilith_pluto.house, int) and 1 <= lilith_pluto.house <= 12
-    assert lilith_pluto.debug["max_orb"] == 3.0
-    assert "Transit Lilith sextile natal Pluto" in lilith_pluto.evidence
-    assert lilith_pluto.active_from is not None
-    assert lilith_pluto.exact_at is not None
-    assert lilith_pluto.active_until is not None
-    assert "target_speed_deg_per_hour" in lilith_pluto.debug
+    # Lilith and Selena are excluded from transit_to_natal even when enabled in orb_profile_default.
+    assert "LILITH" not in layer.by_planet
+    assert "SELENA" not in layer.by_planet
+    for act in t2n:
+        assert act.source_planet not in {"LILITH", "SELENA", "Lilith", "Selena"}
+        assert act.target_key not in {"LILITH", "SELENA"}
+        assert act.target_planet not in {"LILITH", "SELENA"}
 
-    # Verify exact_at matches actual Lilith ephemeris longitude.
-    lilith_exact_jd = _utc_z_to_jd(lilith_pluto.exact_at)
-    lilith_lon_at_exact = next(
-        p["longitude"] for p in eph.calculate_fictional_points(lilith_exact_jd) if p["name"] == "Lilith"
-    )
-    assert abs(signed_delta(lilith_lon_at_exact, lilith_pluto.debug["timing"]["selected_exact_longitude"])) <= 1e-3
-
-    # Transit Mercury square natal Lilith & Saturn trine natal NorthNode (physical -> fictional target)
-    merc_lilith = next(a for a in t2n if a.id == "t2n__MERCURY__SQUARE__LILITH")
-    assert merc_lilith.debug["max_orb"] == 3.0
-    assert merc_lilith.exact_at is not None
-    assert "target_speed_deg_per_hour" not in merc_lilith.debug
-    assert "LILITH" in layer.by_planet and merc_lilith.id in layer.by_planet["LILITH"]
+    # Physical -> natal NorthNode receives solved timing AND target_speed_deg_per_hour via natal_fictional_by_key.
+    natal_jd = eph.calculate_julian_day("1980-10-30", "19:50", "Europe/Moscow")
+    natal_nnode = next(p for p in eph.calculate_fictional_points(natal_jd) if p["name"] == "NorthNode")
+    expected_nnode_speed = abs(float(natal_nnode["speed"])) / 24.0
 
     saturn_nnode = next(a for a in t2n if a.id == "t2n__SATURN__TRINE__NORTH_NODE")
     assert saturn_nnode.debug["max_orb"] == 3.0
     assert saturn_nnode.active_from is not None and saturn_nnode.active_until is not None
-    assert "target_speed_deg_per_hour" not in saturn_nnode.debug
+    assert saturn_nnode.debug["target_speed_deg_per_hour"] == pytest.approx(expected_nnode_speed)
     assert "NORTH_NODE" in layer.by_planet and saturn_nnode.id in layer.by_planet["NORTH_NODE"]
 
-    mars_selena = next(a for a in t2n if a.id == "t2n__MARS__SQUARE__SELENA")
-    assert mars_selena.debug["max_orb"] == 3.0
-    assert mars_selena.exact_at is not None
-    assert "target_speed_deg_per_hour" not in mars_selena.debug
-    assert "SELENA" in layer.by_planet and mars_selena.id in layer.by_planet["SELENA"]
+    moon_nnode = next(a for a in t2n if a.id == "t2n__MOON__TRINE__NORTH_NODE")
+    assert moon_nnode.debug["max_orb"] == 3.0
+    assert moon_nnode.exact_at is not None
+    assert moon_nnode.debug["target_speed_deg_per_hour"] == pytest.approx(expected_nnode_speed)
+    assert moon_nnode.id in layer.by_planet["NORTH_NODE"]
 
-    # Transit Selena (on 2026-07-08) and Transit NORTH_NODE (on 2026-04-21) resolve canonical keys & timing.
-    selena_hit = next(a for a in t2n if a.id == "t2n__SELENA__SEXTILE__MERCURY")
-    assert selena_hit.source_planet == "SELENA"
+    # Transit NORTH_NODE (on 2026-04-21) resolves canonical key, timing, and physical target_speed.
     apr_layer = calculate_activation_layer(
         birth_date="1980-10-30",
         birth_time="19:50",
@@ -531,18 +516,17 @@ def test_activation_builder_fictional_points_opt_in_timing_and_budget(
     nnode_hit = next(a for a in apr_layer.activations if a.id == "t2n__NORTH_NODE__TRINE__SUN")
     assert nnode_hit.source_planet == "NORTH_NODE"
     assert "Transit North Node trine natal Sun" in nnode_hit.evidence
+    assert nnode_hit.debug["max_orb"] == 3.0
+    assert nnode_hit.phase in ("applying", "exact", "separating")
+    assert isinstance(nnode_hit.applying, bool)
+    assert nnode_hit.active_from is not None and nnode_hit.active_until is not None
+    assert "target_speed_deg_per_hour" in nnode_hit.debug
+    if nnode_hit.exact_at is not None:
+        ex_jd = _utc_z_to_jd(nnode_hit.exact_at)
+        lon_ex = next(p["longitude"] for p in eph.calculate_fictional_points(ex_jd) if p["name"] == "NorthNode")
+        assert abs(signed_delta(lon_ex, nnode_hit.debug["timing"]["selected_exact_longitude"])) <= 1e-3
 
-    for f_act, sp_name in [(selena_hit, "Selena"), (nnode_hit, "NorthNode")]:
-        assert f_act.debug["max_orb"] == 3.0
-        assert f_act.phase in ("applying", "exact", "separating")
-        assert isinstance(f_act.applying, bool)
-        assert f_act.active_from is not None and f_act.active_until is not None
-        if f_act.exact_at is not None:
-            ex_jd = _utc_z_to_jd(f_act.exact_at)
-            lon_ex = next(p["longitude"] for p in eph.calculate_fictional_points(ex_jd) if p["name"] == sp_name)
-            assert abs(signed_delta(lon_ex, f_act.debug["timing"]["selected_exact_longitude"])) <= 1e-3
-
-    # convergence_eligible skips below-gate fictional timing cleanly without 0.1d probe calls.
+    # convergence_eligible skips below-gate NorthNode timing cleanly without 0.1d probe calls.
     calc_pos_calls.clear()
     scoped = calculate_activation_layer(
         birth_date="1980-10-30",
@@ -558,9 +542,29 @@ def test_activation_builder_fictional_points_opt_in_timing_and_budget(
         timing_scope="convergence_eligible",
     )
     assert not any(abs(jd - (target_jd + 0.1)) < 1e-8 for jd in calc_pos_calls)
-    scoped_selena = next(a for a in scoped.activations if a.id == "t2n__SELENA__SQUARE__MARS")
-    assert scoped_selena.source_planet == "SELENA"
-    assert scoped_selena.debug["timing"]["status"] == "not_requested"
+    scoped_saturn_nnode = next(a for a in scoped.activations if a.id == "t2n__SATURN__TRINE__NORTH_NODE")
+    assert scoped_saturn_nnode.debug["timing"]["status"] == "not_requested"
+    assert scoped_saturn_nnode.debug["target_speed_deg_per_hour"] == pytest.approx(expected_nnode_speed)
+
+    calc_pos_calls.clear()
+    may_jd = eph.calculate_julian_day("2026-05-10", "12:00", "Europe/Moscow")
+    scoped_may = calculate_activation_layer(
+        birth_date="1980-10-30",
+        birth_time="19:50",
+        birth_lat=67.9394,
+        birth_lon=32.8144,
+        birth_tz="Europe/Moscow",
+        target_date="2026-05-10",
+        target_time="12:00",
+        target_tz="Europe/Moscow",
+        house_system="PLACIDUS",
+        techniques=["transit_to_natal"],
+        timing_scope="convergence_eligible",
+    )
+    assert not any(abs(jd - (may_jd + 0.1)) < 1e-8 for jd in calc_pos_calls)
+    scoped_nnode = next(a for a in scoped_may.activations if a.id == "t2n__NORTH_NODE__TRINE__SUN")
+    assert scoped_nnode.source_planet == "NORTH_NODE"
+    assert scoped_nnode.debug["timing"]["status"] == "not_requested"
 
 
 def _synthetic_contexts(
@@ -691,7 +695,10 @@ def test_activation_builder_fictional_no_self_or_fictional_to_fictional_aspects(
     )
     syn_ids = {act.id for act in syn_layer.activations}
     assert "t2n__MARS__CONJUNCTION__SUN" in syn_ids
+    assert "t2n__NORTH_NODE__CONJUNCTION__NORTH_NODE" not in syn_ids
     for act in syn_layer.activations:
+        assert ab._canonical_body_key(act.source_planet) not in {"LILITH", "SELENA"}
+        assert ab._canonical_body_key(act.target_key) not in {"LILITH", "SELENA"}
         assert not (
             ab._canonical_body_key(act.source_planet) in fictional_canonical
             and ab._canonical_body_key(act.target_key) in fictional_canonical
@@ -734,13 +741,13 @@ def test_activation_builder_fictional_major_aspects_only(
                 assert act.aspect in ab._FICTIONAL_ALLOWED_ASPECTS
                 assert act.aspect not in minor_aspects
 
-    # 2. Synthetic exact-0°-orb check for all 4 minor angles in both directions.
+    # 2. Synthetic exact-0°-orb check for all 4 minor angles in both directions on NorthNode.
     for minor_deg in (30.0, 45.0, 135.0, 150.0):
         natal_ctx, target_ctx = _synthetic_contexts(
             natal_planets={"Sun": 0.0},
-            natal_fictional={"Selena": 0.0},
+            natal_fictional={"NorthNode": 0.0},
             transit_planets={"Mars": minor_deg},
-            transit_fictional={"Lilith": minor_deg},
+            transit_fictional={"NorthNode": minor_deg},
         )
         syn_layer = ab.build_activation_layer(
             birth_date="1980-10-30",
@@ -771,7 +778,7 @@ def test_activation_builder_fictional_major_aspects_only(
 def test_activation_builder_nodal_axis_deduplicates_south_node_and_canonicalizes_keys(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """transit_to_natal omits SOUTH_NODE mirror hits and uses canonical NORTH_NODE/LILITH/SELENA source_planet."""
+    """transit_to_natal excludes LILITH, SELENA, and SOUTH_NODE while keeping canonical NORTH_NODE."""
     rules = deepcopy(ab._load_aspect_rules())
     rules["orb_profile_default"].update({"LILITH": 3.0, "SELENA": 3.0, "NORTH_NODE": 3.0, "SOUTH_NODE": 3.0})
     monkeypatch.setattr(ab, "_load_aspect_rules", lambda: deepcopy(rules))
@@ -791,19 +798,23 @@ def test_activation_builder_nodal_axis_deduplicates_south_node_and_canonicalizes
             techniques=["transit_to_natal"],
         )
         assert "SOUTH_NODE" not in layer.by_planet
+        assert "LILITH" not in layer.by_planet
+        assert "SELENA" not in layer.by_planet
         for act in layer.activations:
             assert "SOUTH_NODE" not in act.id
-            assert ab._canonical_body_key(act.source_planet) != "SOUTH_NODE"
-            assert act.target_key != "SOUTH_NODE"
-            assert act.target_planet != "SOUTH_NODE"
+            assert "LILITH" not in act.id
+            assert "SELENA" not in act.id
+            assert ab._canonical_body_key(act.source_planet) not in {"SOUTH_NODE", "LILITH", "SELENA"}
+            assert act.target_key not in {"SOUTH_NODE", "LILITH", "SELENA"}
+            assert act.target_planet not in {"SOUTH_NODE", "LILITH", "SELENA"}
             if ab._is_fictional_body(act.source_planet):
-                assert act.source_planet in {"LILITH", "SELENA", "NORTH_NODE"}
+                assert act.source_planet == "NORTH_NODE"
                 seen_fictional_sources.add(act.source_planet)
 
-    assert seen_fictional_sources == {"LILITH", "SELENA", "NORTH_NODE"}
+    assert seen_fictional_sources == {"NORTH_NODE"}
 
     # Even at exact 0° conjunction on SouthNode, SOUTH_NODE must remain absent from transit_to_natal
-    # (only the mirrored opposition to NORTH_NODE is emitted), while /v1/natal & /v1/transits keep SouthNode.
+    # (only the mirrored opposition to NORTH_NODE is emitted), while /v1/natal & /v1/transits keep all 4.
     natal_ctx, target_ctx = _synthetic_contexts(
         natal_planets={"Sun": 180.0},
         natal_fictional={"NorthNode": 0.0, "SouthNode": 180.0},
@@ -842,14 +853,123 @@ def test_activation_builder_nodal_axis_deduplicates_south_node_and_canonicalizes
         },
     )
     assert natal_resp.status_code == 200
-    assert any(sp["name"] == "SouthNode" for sp in natal_resp.json()["special_points"])
+    natal_sp_names = {sp["name"] for sp in natal_resp.json()["special_points"]}
+    assert {"Lilith", "Selena", "NorthNode", "SouthNode"}.issubset(natal_sp_names)
 
     transits_resp = client.post(
         "/v1/transits",
         json={"target_date": "2026-07-08", "target_time": "12:00", "target_tz": "Europe/Moscow"},
     )
     assert transits_resp.status_code == 200
-    assert any(sp["name"] == "SouthNode" for sp in transits_resp.json()["special_points"])
+    transit_sp_names = [sp["name"] for sp in transits_resp.json()["special_points"]]
+    assert transit_sp_names == ["Lilith", "Selena", "NorthNode", "SouthNode"]
+
+
+@pytest.mark.usefixtures("moshier_mode")
+def test_activation_builder_excludes_lilith_and_selena_while_preserving_natal_and_transits() -> None:
+    """Real unmodified canon excludes Lilith and Selena from transit_to_natal while keeping NorthNode, angles, eclipses, and /v1/natal."""
+    # Real dates across all 8 default techniques (unmodified grace/canon/aspect_rules.v1.yml).
+    for target_date in ("2026-07-08", "2026-04-21", "2026-03-03"):
+        layer = calculate_activation_layer(
+            birth_date="1980-10-30",
+            birth_time="19:50",
+            birth_lat=67.9394,
+            birth_lon=32.8144,
+            birth_tz="Europe/Moscow",
+            target_date=target_date,
+            target_time="12:00",
+            target_tz="Europe/Moscow",
+            house_system="PLACIDUS",
+            techniques=[],
+        )
+        assert "LILITH" not in layer.by_planet
+        assert "SELENA" not in layer.by_planet
+        for act in layer.activations:
+            if act.source_planet is not None:
+                assert ab._canonical_body_key(act.source_planet) not in {"LILITH", "SELENA"}
+            assert act.target_key not in {"LILITH", "SELENA"}
+            assert act.target_planet not in {"LILITH", "SELENA"}
+            assert "LILITH" not in act.id and "SELENA" not in act.id
+
+    # 2026-07-08 still preserves physical planets, angles, and NORTH_NODE.
+    jul_layer = calculate_activation_layer(
+        birth_date="1980-10-30",
+        birth_time="19:50",
+        birth_lat=67.9394,
+        birth_lon=32.8144,
+        birth_tz="Europe/Moscow",
+        target_date="2026-07-08",
+        target_time="12:00",
+        target_tz="Europe/Moscow",
+        house_system="PLACIDUS",
+        techniques=[],
+    )
+    jul_techs = {act.technique for act in jul_layer.activations}
+    assert {"transit_to_natal", "transit_to_angle", "annual_profection", "firdar_major", "firdar_minor", "solar_return"}.issubset(jul_techs)
+    assert "NORTH_NODE" in jul_layer.by_planet
+
+    # Eclipse window remains active on eclipse fixture date.
+    ecl_layer = calculate_activation_layer(
+        birth_date="1992-07-17",
+        birth_time="11:25",
+        birth_lat=55.7558,
+        birth_lon=37.6173,
+        birth_tz="Europe/Moscow",
+        target_date="2026-03-03",
+        target_time="12:00",
+        target_tz="Europe/Moscow",
+        house_system="PLACIDUS",
+        techniques=[],
+    )
+    assert any(act.technique == "eclipse_window" for act in ecl_layer.activations)
+    assert "LILITH" not in ecl_layer.by_planet and "SELENA" not in ecl_layer.by_planet
+
+    # Synthetic 0° exact overlaps in both directions (transit->natal and natal<-transit) still emit zero Lilith/Selena.
+    natal_ctx, target_ctx = _synthetic_contexts(
+        natal_planets={"Sun": 100.0},
+        natal_fictional={"Lilith": 100.0, "Selena": 100.0, "NorthNode": 100.0, "SouthNode": 280.0},
+        transit_planets={"Moon": 100.0},
+        transit_fictional={"Lilith": 100.0, "Selena": 100.0, "NorthNode": 220.0, "SouthNode": 40.0},
+    )
+    syn_layer = ab.build_activation_layer(
+        birth_date="1980-10-30",
+        birth_time="19:50",
+        birth_lat=67.9394,
+        birth_lon=32.8144,
+        birth_tz="Europe/Moscow",
+        target_date="2026-07-08",
+        target_time="12:00",
+        target_tz="Europe/Moscow",
+        house_system="PLACIDUS",
+        techniques=["transit_to_natal", "transit_to_angle"],
+        natal_context=natal_ctx,
+        target_context=target_ctx,
+        timing_scope="convergence_eligible",
+    )
+    syn_ids = {act.id for act in syn_layer.activations}
+    assert "t2n__MOON__CONJUNCTION__SUN" in syn_ids
+    assert "t2n__MOON__CONJUNCTION__NORTH_NODE" in syn_ids
+    assert "t2n__NORTH_NODE__TRINE__SUN" in syn_ids
+    assert not any("LILITH" in aid or "SELENA" in aid or "SOUTH_NODE" in aid for aid in syn_ids)
+    assert "LILITH" not in syn_layer.by_planet
+    assert "SELENA" not in syn_layer.by_planet
+
+    # /v1/natal still computes Lilith and Selena normally.
+    natal_resp = client.post(
+        "/v1/natal",
+        json={
+            "birth_date": "1980-10-30",
+            "birth_time": "19:50",
+            "birth_lat": 67.9394,
+            "birth_lon": 32.8144,
+            "birth_tz": "Europe/Moscow",
+        },
+    )
+    assert natal_resp.status_code == 200
+    natal_sp = {sp["name"]: sp for sp in natal_resp.json()["special_points"]}
+    assert {"Lilith", "Selena", "NorthNode", "SouthNode"}.issubset(natal_sp.keys())
+    assert isinstance(natal_sp["Lilith"]["house"], int)
+    assert isinstance(natal_sp["Selena"]["house"], int)
 
 
 @pytest.mark.usefixtures("moshier_mode")

@@ -48,7 +48,7 @@ def test_aspect_title_phrasings_and_declensions():
         "aspect_type": "square",
     }
     human, tech = build_event_title(f_sq)
-    assert human == "Солнце в напряжении с твоим Луной"
+    assert human == "Солнце в напряжении с твоей Луной"
     assert tech == "Солнце квадратура Луна"
 
     # Trine
@@ -247,14 +247,14 @@ def test_minor_aspect_labels_never_leak_machine_keys():
             "Transit_Lilith",
             "Natal_Venus",
             "conjunction",
-            "Лилит сошлась с твоим Венерой",
+            "Лилит сошлась с твоей Венерой",
             "Лилит соединение Венера",
         ),
         (
             "Selena",
             "Moon",
             "trine",
-            "Селена в гармонии с твоим Луной",
+            "Селена в гармонии с твоей Луной",
             "Селена тригон Луна",
         ),
         (
@@ -341,3 +341,36 @@ def test_fictional_points_and_node_aliases_get_clean_russian_titles(
     assert human == expected_human
     assert tech == expected_tech
     assert check_public_title_eligibility(human) is None
+
+
+@pytest.mark.parametrize(
+    ("source_key", "target_key", "aspect_type", "expected_human"),
+    [
+        ("MARS", "MOON", "opposition", "Марс напротив твоей Луны"),
+        ("MARS", "MOON", "square", "Марс в напряжении с твоей Луной"),
+        ("JUPITER", "MOON", "trine", "Юпитер в гармонии с твоей Луной"),
+        ("SUN", "MOON", "conjunction", "Солнце сошлось с твоей Луной"),
+        ("SATURN", "VENUS", "opposition", "Сатурн напротив твоей Венеры"),
+        ("SATURN", "VENUS", "quincunx", "Сатурн в напряжении с твоей Венерой"),
+        ("SUN", "VENUS", "sextile", "Солнце в гармонии с твоей Венерой"),
+        ("MOON", "VENUS", "conjunction", "Луна сошлась с твоей Венерой"),
+    ],
+)
+def test_feminine_target_planets_moon_and_venus_use_feminine_pronoun(
+    source_key: str,
+    target_key: str,
+    aspect_type: str,
+    expected_human: str,
+) -> None:
+    human, _tech = build_event_title(
+        {
+            "factor_id": f"sig:aspect:{source_key}:{aspect_type.upper()}:{target_key}",
+            "source_key": source_key,
+            "target_key": target_key,
+            "target_type": "natal_planet",
+            "aspect_type": aspect_type,
+        }
+    )
+    assert human == expected_human
+    assert "твоим " not in human
+    assert "твоего " not in human

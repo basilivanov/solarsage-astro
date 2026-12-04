@@ -443,3 +443,262 @@ def test_pair_max_orb_matches_sidecar_and_fails_closed() -> None:
     assert pair_max_orb(canon, "Transit_SOLAR", "Natal_SUN") is None
     assert pair_max_orb(canon, "PROGRESSED", "MOON") is None
     assert pair_max_orb(canon, None, "SUN") is None
+
+
+def test_all_ten_themes_and_twelve_product_spheres_are_reachable_including_bucket_unknown_and_exact_creativity() -> None:
+    canon = load_today_convergence_canon()
+    digest_1 = compute_today_convergence_canon_hash()
+    digest_2 = compute_today_convergence_canon_hash()
+    assert len(digest_1) == 64
+    assert digest_1 == digest_2
+
+    # Every canonical narrow theme resolves deterministically to a valid (sphere, facet).
+    assert len(canon.theme_canonical_order) == 10
+    for theme_key in canon.theme_canonical_order:
+        resolved = resolve_product_sphere(canon, theme_keys=[theme_key])
+        assert resolved is not None, f"unmapped theme: {theme_key}"
+        sphere, facet = resolved
+        assert sphere in canon.canonical_spheres
+        assert facet is not None
+
+    # In bucket/unknown mode (no house and no technical_spheres), planet pairs map via themes
+    # cleanly across all 12 canonical product spheres, including creativity.
+    planets = ("SUN", "MOON", "MERCURY", "VENUS", "MARS", "JUPITER", "SATURN", "URANUS", "NEPTUNE", "PLUTO")
+    reachable_bucket_unknown: set[str] = set()
+    for index, source_planet in enumerate(planets):
+        for target_planet in planets[index:]:
+            themes = map_factor_to_theme_keys(
+                canon,
+                source_key=f"Transit_{source_planet}",
+                target_key=f"Natal_{target_planet}",
+            )
+            forward = resolve_product_sphere(
+                canon,
+                theme_keys=themes,
+                source_key=source_planet,
+                target_key=target_planet,
+            )
+            backward = resolve_product_sphere(
+                canon,
+                theme_keys=list(reversed(themes)),
+                source_key=target_planet,
+                target_key=source_planet,
+            )
+            assert forward is not None
+            assert forward == backward
+            reachable_bucket_unknown.add(forward[0])
+
+    # Every planet-emitted product sphere (10 of 12; home_family requires
+    # home_belonging / home_family_roots / house=4 and travel requires explicit
+    # travel context or houses 3/9, never planet-only Uranus change_innovation)
+    # is reachable in bucket/unknown planet-pair mode.
+    assert reachable_bucket_unknown == set(canon.canonical_spheres) - {"home_family", "travel"}
+    assert resolve_product_sphere(canon, theme_keys=["home_belonging"]) == (
+        "home_family",
+        "family_roots",
+    )
+    assert resolve_product_sphere(canon, technical_spheres=["home_family_roots"]) == (
+        "home_family",
+        "family_roots",
+    )
+    # Uranus and Eclipse in bucket/unknown must never fabricate home_family/relocation
+    # or travel/long_distance_foreign_travel without explicit travel evidence or houses 3/9.
+    for src, tgt in (("URANUS", "URANUS"), ("URANUS", "JUPITER"), ("URANUS", "SATURN"), ("ECLIPSE", "SUN")):
+        themes = map_factor_to_theme_keys(canon, source_key=src, target_key=tgt)
+        resolved = resolve_product_sphere(canon, theme_keys=themes, source_key=src, target_key=tgt)
+        assert resolved is not None
+        assert resolved != ("home_family", "relocation")
+        assert resolved[0] != "travel"
+        assert resolved != ("travel", "long_distance_foreign_travel")
+
+    # Explicit travel context resolves to travel (and house=9 keeps nullable facet without travel context).
+    assert resolve_product_sphere(
+        canon,
+        context_keys=["travel"],
+        theme_keys=["change_innovation"],
+        source_key="URANUS",
+        target_key="JUPITER",
+    ) == ("travel", "long_distance_foreign_travel")
+    assert resolve_product_sphere(
+        canon,
+        house=9,
+        theme_keys=["change_innovation"],
+        source_key="URANUS",
+        target_key="URANUS",
+    ) == ("travel", None)
+    assert resolve_product_sphere(
+        canon,
+        house=9,
+        context_keys=["travel"],
+        theme_keys=["change_innovation"],
+        source_key="URANUS",
+        target_key="URANUS",
+    ) == ("travel", "long_distance_foreign_travel")
+
+    # Exact mode: creativity is reachable in houses 5 and 12 when creativity_visibility context is present.
+    themes_sun = map_factor_to_theme_keys(canon, source_key="Transit_SUN", target_key="Natal_VENUS")
+    assert resolve_product_sphere(
+        canon,
+        house=5,
+        theme_keys=themes_sun,
+        source_key="SUN",
+        target_key="VENUS",
+    ) == ("creativity", "self_expression")
+    themes_neptune = map_factor_to_theme_keys(
+        canon,
+        technical_spheres=["inner_background_unconscious"],
+        source_key="Transit_URANUS",
+        target_key="Natal_NEPTUNE",
+    )
+    assert resolve_product_sphere(
+        canon,
+        house=12,
+        technical_spheres=["inner_background_unconscious"],
+        theme_keys=themes_neptune,
+        source_key="URANUS",
+        target_key="NEPTUNE",
+    ) == ("creativity", "private_inner_creativity")
+
+
+def test_exact_mode_twelve_houses_preserve_defaults_and_unknown_technical_sphere_fails_closed() -> None:
+    canon = load_today_convergence_canon()
+    planets = ("SUN", "MOON", "MERCURY", "VENUS", "MARS", "JUPITER", "SATURN", "URANUS", "NEPTUNE", "PLUTO")
+
+    # Unknown technical_spheres must stay fail-closed even when valid theme_keys are passed.
+    assert (
+        resolve_product_sphere(
+            canon,
+            technical_spheres=["unknown_factor"],
+            theme_keys=["direction_growth_meaning"],
+            source_key="JUPITER",
+            target_key="SUN",
+        )
+        is None
+    )
+
+    # House-only defaults across all 12 houses (crucially house=6 -> work/daily_work).
+    assert resolve_product_sphere(canon, house=1) == ("sport", "physical_energy")
+    assert resolve_product_sphere(canon, house=2) == ("finance", "personal_money")
+    assert resolve_product_sphere(canon, house=3) == ("documents", "admin_documents")
+    assert resolve_product_sphere(canon, house=4) == ("home_family", "family_roots")
+    assert resolve_product_sphere(canon, house=5) == ("relationships", "romance")
+    assert resolve_product_sphere(canon, house=6) == ("work", "daily_work")
+    assert resolve_product_sphere(canon, house=6, technical_spheres=["work_status_achievement"]) == (
+        "work",
+        "daily_work",
+    )
+    # Medium #8: house=6 with technical_spheres=["body_energy_health"] preserves House-6
+    # default ("work", "daily_work") unless explicit training/health context is present.
+    assert resolve_product_sphere(canon, house=6, technical_spheres=["body_energy_health"]) == (
+        "work",
+        "daily_work",
+    )
+    assert resolve_product_sphere(
+        canon,
+        house=6,
+        technical_spheres=["body_energy_health"],
+        theme_keys=["energy_body_pacing", "creativity_visibility"],
+        source_key="MARS",
+        target_key="SUN",
+    ) == ("work", "daily_work")
+    assert resolve_product_sphere(
+        canon,
+        house=6,
+        technical_spheres=["body_energy_health"],
+        context_keys=["training"],
+        source_key="MARS",
+        target_key="SUN",
+    ) == ("sport", "training_routine")
+    assert resolve_product_sphere(canon, house=7) == ("documents", None)
+    assert resolve_product_sphere(canon, house=8) == ("finance", "shared_money")
+    assert resolve_product_sphere(canon, house=9) == ("documents", None)
+    assert resolve_product_sphere(canon, house=10) == ("work", "career_status")
+    assert resolve_product_sphere(canon, house=11) == ("friends_goals", "friends_community")
+    assert resolve_product_sphere(canon, house=12) == ("health", None)
+
+    # House 6 exact mode: ALL 100/100 planet pairs (including non-Saturn/Pluto/Mars pairs
+    # like Sun-Mercury, Venus-Jupiter, Moon-Sun) resolve to ("work", "daily_work").
+    for p1 in planets:
+        for p2 in planets:
+            themes = map_factor_to_theme_keys(
+                canon,
+                source_key=f"Transit_{p1}",
+                target_key=f"Natal_{p2}",
+                target_type="natal_planet",
+                house=6,
+            )
+            assert resolve_product_sphere(
+                canon,
+                house=6,
+                theme_keys=themes,
+                source_key=p1,
+                target_key=p2,
+            ) == ("work", "daily_work"), f"House 6 degraded for {p1}-{p2}"
+
+    # House 1 & body_energy_health: Moon stays health/general_condition; Mars/Sun stay sport/physical_energy.
+    assert resolve_product_sphere(canon, house=1, source_key="MARS") == ("sport", "physical_energy")
+    assert resolve_product_sphere(canon, house=1, source_key="MOON") == ("health", "general_condition")
+    h1_moon_themes = map_factor_to_theme_keys(
+        canon,
+        technical_spheres=["body_energy_health"],
+        source_key="Transit_MOON",
+        target_key="Natal_VENUS",
+        target_type="natal_planet",
+        house=1,
+    )
+    assert resolve_product_sphere(
+        canon,
+        house=1,
+        technical_spheres=["body_energy_health"],
+        theme_keys=h1_moon_themes,
+        source_key="MOON",
+        target_key="VENUS",
+    ) == ("health", "general_condition")
+
+    # House 9: Jupiter pairs preserve study/higher_education_worldview without travel/documents cannibalization.
+    for partner in ("MERCURY", "SUN", "JUPITER", "VENUS", "NEPTUNE"):
+        h9_themes = map_factor_to_theme_keys(
+            canon,
+            source_key="Transit_JUPITER",
+            target_key=f"Natal_{partner}",
+            target_type="natal_planet",
+            house=9,
+        )
+        assert resolve_product_sphere(
+            canon,
+            house=9,
+            theme_keys=h9_themes,
+            source_key="JUPITER",
+            target_key=partner,
+        ) == ("study", "higher_education_worldview")
+
+    # House 4: all 100 planet pairs (including Uranus) and -> IC stay home_family/family_roots.
+    for p1 in planets:
+        ic_themes = map_factor_to_theme_keys(
+            canon,
+            source_key=f"Transit_{p1}",
+            target_key="Natal_IC",
+            target_type="angle",
+            house=4,
+        )
+        assert resolve_product_sphere(
+            canon,
+            house=4,
+            theme_keys=ic_themes,
+            source_key=p1,
+            target_key="IC",
+        ) == ("home_family", "family_roots")
+        uranus_h4 = map_factor_to_theme_keys(
+            canon,
+            source_key="Transit_URANUS",
+            target_key=f"Natal_{p1}",
+            target_type="natal_planet",
+            house=4,
+        )
+        assert resolve_product_sphere(
+            canon,
+            house=4,
+            theme_keys=uranus_h4,
+            source_key="URANUS",
+            target_key=p1,
+        ) == ("home_family", "family_roots")

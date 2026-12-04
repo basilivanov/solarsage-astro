@@ -79,6 +79,16 @@ def _clear_geonames_search_cache():
     geonames._search_geonames_cached.cache_clear()
 
 
+@pytest.fixture(autouse=True)
+def _clear_lunar_facts_cache():
+    """Isolate process-level lunar facts cache across tests in one worker."""
+    from app.services.lunar_facts_service import clear_lunar_facts_cache
+
+    clear_lunar_facts_cache()
+    yield
+    clear_lunar_facts_cache()
+
+
 @pytest_asyncio.fixture()
 async def db_session(db_engine) -> AsyncIterator[AsyncSession]:
     factory = async_sessionmaker(db_engine, expire_on_commit=False)
