@@ -785,6 +785,9 @@ export const TodayConvergenceEvent = z.object({
     "friends_goals",
   ]),
   time: TodayConvergenceEventTime,
+  timescale: z
+    .union([z.enum(["fast_hours", "medium_days", "slow_months"]), z.null()])
+    .optional(),
   title: z.union([z.string(), z.null()]),
 });
 export const TodayConvergenceImpulse = z.object({
@@ -810,6 +813,9 @@ export const TodayConvergenceImpulse = z.object({
   ]),
   summary: z.union([TodayConvergenceSummary, z.null()]).optional(),
   time: TodayConvergenceEventTime,
+  timescale: z
+    .union([z.enum(["fast_hours", "medium_days", "slow_months"]), z.null()])
+    .optional(),
 });
 export const TodayConvergenceLookahead = z.object({
   snapshotId: z.string(),
@@ -853,6 +859,9 @@ export const TodayConvergenceMainEvent = z.object({
   ]),
   summary: z.union([TodayConvergenceSummary, z.null()]).optional(),
   time: TodayConvergenceEventTime,
+  timescale: z
+    .union([z.enum(["fast_hours", "medium_days", "slow_months"]), z.null()])
+    .optional(),
 });
 export const TodayConvergencePeriodContext = z.object({
   activeFrom: z.union([z.string(), z.null()]),

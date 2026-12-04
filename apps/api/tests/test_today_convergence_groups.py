@@ -45,6 +45,7 @@ from app.services.today_convergence_groups import (
     build_canonical_groups,
     extract_timelords,
     unit_effective_score,
+    unit_is_exact_today,
 )
 from app.services.today_convergence_ledger import CanonicalLedger, build_canonical_ledger
 from app.services.today_convergence_units import RawPhysicalFact, build_canonical_unit
@@ -825,3 +826,196 @@ def test_branch_a1_low_strength_public_pair_below_min_side_weight_is_not_hero() 
     assert result.groups[0].hero_eligible is False
     assert result.groups[0].hero_anchor_id is None
     assert result.groups[0].hero_confirmation_id is None
+
+
+def test_exact_at_none_non_timelord_never_satisfies_unit_is_exact_today_or_branch_a1_hero() -> None:
+    target_date = date(2026, 7, 31)
+    utc = ZoneInfo("UTC")
+    # Forged non-timelord transit with anchor_today role but exact_at=None
+    forged_anchor = fact(
+        source_key="Transit_JUPITER",
+        target_key="Natal_SATURN",
+        aspect_type="CONJUNCTION",
+        orb=0.2,
+        exact_at=None,
+        active_from=date(2026, 7, 31),
+        active_until=date(2026, 8, 5),
+        phase="exact",
+        temporal_role="anchor_today",
+        strength=0.95,
+    )
+    confirm = fact(
+        source_key="Transit_SATURN",
+        target_key="Natal_SATURN",
+        aspect_type="TRINE",
+        orb=0.4,
+        exact_at=date(2026, 7, 15),
+        phase="separating",
+        temporal_role="supporting",
+        strength=0.80,
+    )
+    forged_unit = unit_for(forged_anchor)
+    assert unit_is_exact_today(forged_unit, target_date, utc) is False
+
+    # Genuine timelord period change with exact_at=None and anchor_today IS exact today
+    timelord = fact(
+        technique="firdar_minor",
+        technique_family="firdar",
+        source_key="MARS",
+        target_key="Natal_MARS",
+        aspect_type=None,
+        orb=None,
+        event_class="timelord_period_change",
+        exact_at=None,
+        active_from=date(2026, 7, 31),
+        active_until=date(2027, 7, 31),
+        phase="period",
+        temporal_role="anchor_today",
+    )
+    assert unit_is_exact_today(unit_for(timelord), target_date, utc) is True
+
+    result = build_canonical_groups(
+        ledger_for(forged_anchor, confirm),
+        CANON,
+        target_date=target_date,
+        timezone_name="UTC",
+    )
+    assert len(result.groups) == 1
+    assert result.groups[0].hero_eligible is False
+    assert result.groups[0].evidence_level == "medium"
+
+
+def test_unit_effective_score_parity_between_canonical_unit_and_factor_dicts() -> None:
+    target_date = date(2026, 7, 31)
+    moscow = ZoneInfo("Europe/Moscow")
+    unit = unit_for(
+        fact(
+            source_key="Transit_PLUTO",
+            target_key="Natal_VENUS",
+            aspect_type="CONJUNCTION",
+            orb=0.5,
+            target_salience=0.8,
+            exact_at=datetime(2026, 7, 31, 20, 0, tzinfo=timezone.utc),  # 23:00 MSK on 2026-07-31
+            applying=True,
+            phase="exact",
+            strength=0.9,
+        )
+    )
+    snake_dict = {
+        "source_key": "PLUTO",
+        "target_key": "VENUS",
+        "event_class": "aspect",
+        "aspect_type": "CONJUNCTION",
+        "target_salience": 0.8,
+        "orb_ratio": unit.orb_ratio,
+        "exact_at": "2026-07-31T20:00:00+00:00",
+        "applying": True,
+        "phase": "exact",
+        "strength": 0.9,
+        "temporal_role": "anchor_today",
+    }
+    camel_dict = {
+        "sourceKey": "Transit_PLUTO",
+        "targetKey": "Natal_VENUS",
+        "eventClass": "aspect",
+        "aspectType": "CONJUNCTION",
+        "targetSalience": 0.8,
+        "orbRatio": unit.orb_ratio,
+        "exactAt": "2026-07-31T20:00:00Z",
+        "applying": True,
+        "phase": "exact",
+        "strength": 0.9,
+        "temporalRole": "anchor_today",
+    }
+    kwargs = {
+        "target_date": target_date,
+        "local_zone": moscow,
+        "lord_of_year": "VENUS",
+        "firdar_lords": frozenset({"SATURN"}),
+    }
+    expected = unit_effective_score(unit, CANON, **kwargs)
+    assert unit_effective_score(snake_dict, CANON, **kwargs) == pytest.approx(expected)
+    assert unit_effective_score(camel_dict, CANON, **kwargs) == pytest.approx(expected)
+
+
+def test_undated_figure_completion_never_becomes_slow_peak_hero_anchor_and_stays_supporting() -> None:
+    """Regression (Medium #2): undated figure_completion on a slow planet must not enter
+    Branch (a2) slow_peaks as hero_anchor; it remains supporting evidence only."""
+    target_day = date(2026, 7, 31)
+    undated_figure = fact(
+        technique="figure_completion",
+        technique_family="transit",
+        source_key="Transit_PLUTO",
+        target_key="Natal_SUN",
+        aspect_type=None,
+        orb=0.1,
+        event_class="figure_completion",
+        exact_at=None,
+        active_from=target_day,
+        active_until=target_day,
+        phase="supporting",
+        temporal_role="supporting",
+        birth_time_robustness="time_sensitive",
+        technical_spheres=("work_status_achievement",),
+        polarity="mixed",
+        strength=0.98,
+        figure_name="Большой трин",
+    )
+    fresh_trigger = fact(
+        source_key="Transit_SUN",
+        target_key="Natal_SUN",
+        aspect_type="TRINE",
+        orb=0.3,
+        phase="exact",
+        exact_at=EXACT_AT,
+        temporal_role="anchor_today",
+        technical_spheres=("work_status_achievement",),
+        polarity="supportive",
+        strength=0.9,
+    )
+
+    without_slow_aspect = build_canonical_groups(
+        ledger_for(undated_figure, fresh_trigger),
+        CANON,
+        target_date=target_day,
+        timezone_name="UTC",
+    )
+    assert len(without_slow_aspect.groups) == 1
+    no_hero_group = without_slow_aspect.groups[0]
+    assert no_hero_group.hero_eligible is False
+    assert no_hero_group.hero_anchor_id is None
+    assert no_hero_group.hero_confirmation_id is None
+    assert no_hero_group.evidence_level == "medium"
+    assert no_hero_group.anchor_unit_id == unit_for(fresh_trigger).canonical_event_id
+    assert unit_for(undated_figure).canonical_event_id in {
+        u.canonical_event_id for u in no_hero_group.member_units
+    }
+
+    slow_transit = fact(
+        source_key="Transit_SATURN",
+        target_key="Natal_SUN",
+        aspect_type="SQUARE",
+        orb=0.25,
+        applying=True,
+        phase="applying",
+        exact_at=datetime(2026, 8, 2, 12, 0, tzinfo=timezone.utc),
+        temporal_role="supporting",
+        technical_spheres=("work_status_achievement",),
+        polarity="tense",
+        strength=0.85,
+    )
+    with_slow_aspect = build_canonical_groups(
+        ledger_for(undated_figure, fresh_trigger, slow_transit),
+        CANON,
+        target_date=target_day,
+        timezone_name="UTC",
+    )
+    assert len(with_slow_aspect.groups) == 1
+    hero_group = with_slow_aspect.groups[0]
+    assert hero_group.hero_eligible is True
+    assert hero_group.evidence_level == "high"
+    assert hero_group.hero_anchor_id == unit_for(slow_transit).canonical_event_id
+    assert hero_group.hero_confirmation_id == unit_for(fresh_trigger).canonical_event_id
+    assert unit_for(undated_figure).canonical_event_id in {
+        u.canonical_event_id for u in hero_group.member_units
+    }

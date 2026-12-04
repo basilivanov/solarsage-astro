@@ -31,8 +31,10 @@
 from __future__ import annotations
 
 import copy
+from datetime import datetime, timezone
 import json
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 from pydantic import ValidationError
@@ -497,3 +499,87 @@ def test_summary_limit_duplicate_ids_and_duplicate_sources_are_rejected() -> Non
     payload = fixture("today-convergence-full-hero-ready.json")
     payload["convergences"][0]["summary"]["sourceEventIds"] = ["evt-1", "evt-1"]
     invalid(payload, "duplicate_id")
+
+
+def test_event_time_accepts_window_without_peak_and_rejects_inverted_bounds_without_peak() -> None:
+    window_only = TodayConvergenceEventTime.model_validate(
+        {
+            "mode": "exact",
+            "peak": None,
+            "start": "23:30",
+            "end": "01:30",
+            "peakAt": None,
+            "startAt": "2026-07-31T23:30:00+03:00",
+            "endAt": "2026-08-01T01:30:00+03:00",
+            "partOfDay": None,
+        }
+    )
+    assert window_only.peak is None
+    assert window_only.peak_at is None
+
+    with pytest.raises(ValidationError, match="event_time_absolute_order"):
+        TodayConvergenceEventTime.model_validate(
+            {
+                "mode": "exact",
+                "peak": None,
+                "peakAt": None,
+                "startAt": "2026-08-01T02:00:00+03:00",
+                "endAt": "2026-08-01T01:00:00+03:00",
+            }
+        )
+
+
+def test_optional_timescale_is_backward_compatible_and_validated() -> None:
+    payload = _max_quiet_composition()
+    payload["mainEvent"]["timescale"] = "slow_months"
+    payload["impulses"][0]["timescale"] = "fast_hours"
+    payload["impulses"][1]["timescale"] = "medium_days"
+    payload["events"][0]["timescale"] = "slow_months"
+    payload["events"][1]["timescale"] = "fast_hours"
+    payload["events"][2]["timescale"] = "medium_days"
+
+    parsed = TodayConvergencePayload.model_validate(payload)
+    assert parsed.main_event is not None
+    assert parsed.main_event.timescale == "slow_months"
+    assert [imp.timescale for imp in parsed.impulses] == ["fast_hours", "medium_days", None]
+
+    payload["events"][0]["timescale"] = "instant_minutes"
+    invalid(payload, "literal_error")
+
+
+def test_event_time_dst_rollback_compares_absolute_instants_in_utc_preserving_local_offsets() -> None:
+    """Regression (Medium #3): 2026-11-01 America/New_York fall-back (05:50Z..06:10Z ->
+    01:50-04:00..01:10-05:00) must validate in UTC without failing wall-clock comparison."""
+    ny = ZoneInfo("America/New_York")
+    start_local = datetime(2026, 11, 1, 5, 50, tzinfo=timezone.utc).astimezone(ny)
+    peak_local = datetime(2026, 11, 1, 6, 0, tzinfo=timezone.utc).astimezone(ny)
+    end_local = datetime(2026, 11, 1, 6, 10, tzinfo=timezone.utc).astimezone(ny)
+
+    event_time = TodayConvergenceEventTime.model_validate(
+        {
+            "mode": "exact",
+            "start": "01:50",
+            "peak": "01:00",
+            "end": "01:10",
+            "startAt": start_local,
+            "peakAt": peak_local,
+            "endAt": end_local,
+            "partOfDay": None,
+        }
+    )
+    dumped = event_time.model_dump(mode="json", by_alias=True)
+    assert dumped["startAt"] == "2026-11-01T01:50:00-04:00"
+    assert dumped["peakAt"] == "2026-11-01T01:00:00-05:00"
+    assert dumped["endAt"] == "2026-11-01T01:10:00-05:00"
+
+    with pytest.raises(ValidationError, match="event_time_absolute_order"):
+        TodayConvergenceEventTime.model_validate(
+            {
+                "mode": "exact",
+                "start": "01:10",
+                "end": "01:50",
+                "startAt": end_local,
+                "endAt": start_local,
+                "partOfDay": None,
+            }
+        )

@@ -14,26 +14,23 @@ from app.services.canon_service import (
 
 
 def test_validate_canon_bundle_success():
-    """All six core canon files load and validate successfully."""
+    """All four core canon files load and validate successfully."""
     bundle = validate_canon_bundle()
     assert "spheres.v1.yml" in bundle
     assert "dignities.v1.yml" in bundle
     assert "aspect_rules.v1.yml" in bundle
     assert "activation_rules.v1.yml" in bundle
-    assert "scoring_v2.v1.yml" in bundle
-    assert "day_valence.v1.yml" in bundle
     assert bundle["spheres.v1.yml"]["schema_version"] == "spheres.v1"
-    assert bundle["scoring_v2.v1.yml"]["schema_version"] == "scoring_v2.v1"
+    assert bundle["aspect_rules.v1.yml"]["schema_version"] == "aspect_rules.v1"
 
 
 def test_get_canon_versions():
     """Canon versions dict has expected keys."""
     versions = get_canon_versions()
     assert "spheres" in versions
+    assert "dignities" in versions
     assert "aspect_rules" in versions
     assert "activation_rules" in versions
-    assert "scoring_v2" in versions
-    assert "day_valence" in versions
 
 
 def test_load_canon_bundle_from_repo():
@@ -61,8 +58,6 @@ def test_invalid_canon_data_raises(tmp_path: Path):
     (d / "activation_rules.v1.yml").write_text(
         "schema_version: activation_rules.v1\ntechnique_families: {}\n", encoding="utf-8"
     )
-    (d / "scoring_v2.v1.yml").write_text("schema_version: scoring_v2.v1\n", encoding="utf-8")
-    (d / "day_valence.v1.yml").write_text("schema_version: day_valence.v1\naspect_weights: {}\nplanet_weights: {}\nfamily_independence_weights: {}\ntechnical_to_product_spheres: {}\nverdict_thresholds: {}\n", encoding="utf-8")
     with pytest.raises(CanonValidationError, match="is empty"):
         validate_canon_bundle(d)
 
@@ -79,8 +74,6 @@ def test_missing_required_key_raises(tmp_path: Path):
         "schema_version: activation_rules.v1\ntechnique_families:\n  transit:\n    members: [transit_to_natal]\n    independence_weight: 1.0\n",
         encoding="utf-8",
     )
-    (d / "scoring_v2.v1.yml").write_text("schema_version: scoring_v2.v1\n", encoding="utf-8")
-    (d / "day_valence.v1.yml").write_text("schema_version: day_valence.v1\naspect_weights: {}\nplanet_weights: {}\nfamily_independence_weights: {}\ntechnical_to_product_spheres: {}\nverdict_thresholds: {}\n", encoding="utf-8")
     with pytest.raises(CanonValidationError, match="missing required key"):
         validate_canon_bundle(d)
 
@@ -95,8 +88,6 @@ def test_core_canons_are_required_by_strict_startup_validation(tmp_path: Path):
         "dignities.v1.yml",
         "aspect_rules.v1.yml",
         "activation_rules.v1.yml",
-        "scoring_v2.v1.yml",
-        "day_valence.v1.yml",
     ):
         isolated = tmp_path / filename
         shutil.copytree(CANON_DIR, isolated)

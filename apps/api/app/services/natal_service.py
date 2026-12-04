@@ -60,8 +60,6 @@ from app.schemas.natal import (
     NatalPreviewRead,
     NatalSpherePreview,
 )
-from app.services.astro_utils import find_house
-from app.services.normalization_service import NormalizationService
 
 _SPHERE_TITLES = {
     "love": "Отношения",
@@ -146,75 +144,6 @@ def _sphere_label(sphere_id: str) -> str:
     return _SPHERE_TITLES_CAP.get(sphere_id) or _SPHERE_TITLES.get(sphere_id) or sphere_id.replace("_", " ").title()
 
 
-def _find_special_point(chart_data: dict, name: str) -> dict | None:
-    return next((p for p in chart_data.get("special_points", []) if p.get("name") == name), None)
-
-
-def _aspect_count(chart_data: dict) -> int:
-    planets = chart_data.get("planets", [])
-    normalization = NormalizationService()
-    count = 0
-    for i, p1 in enumerate(planets):
-        for p2 in planets[i + 1 :]:
-            if normalization._calculate_aspect(p1.get("longitude", 0), p2.get("longitude", 0)):
-                count += 1
-    return count
-
-
-def _extract_planet_scores(scores: dict, chart_data: dict, signals=None) -> dict[str, float]:
-    planet_scores: dict[str, float] = {}
-    for planet in chart_data.get("planets", []):
-        name = planet.get("name")
-        if not name:
-            continue
-        total = 0.0
-        if signals:
-            for s in signals:
-                if s.planet == name or s.target_planet == name:
-                    total += float(s.strength)
-        planet_scores[name] = round(total, 2)
-    return planet_scores
-
-
-def _build_highlights(chart_data, gender: str) -> list[NatalHighlight]:
-    asc = _find_special_point(chart_data, "ASC")
-    sun = next((p for p in chart_data.get("planets", []) if p.get("name") == "Sun"), None)
-    moon = next((p for p in chart_data.get("planets", []) if p.get("name") == "Moon"), None)
-    highlights: list[NatalHighlight] = []
-
-    if asc:
-        sign = _SIGN_RU.get(asc.get("sign") or "", asc.get("sign") or "—")
-        highlights.append(
-            NatalHighlight(
-                id="asc",
-                title="Асцендент",
-                value=sign,
-                description="Как ты входишь в контакт и проявляешься внешне.",
-            )
-        )
-    if sun:
-        sign = _SIGN_RU.get(sun.get("sign") or "", sun.get("sign") or "—")
-        highlights.append(
-            NatalHighlight(
-                id="sun-sign",
-                title="Солнце",
-                value=sign,
-                description=f"Твой базовый вектор личности: через что {_gender_forms(gender)['manifested']} сильнее всего.",
-            )
-        )
-    if moon:
-        sign = _SIGN_RU.get(moon.get("sign") or "", moon.get("sign") or "—")
-        highlights.append(
-            NatalHighlight(
-                id="moon-sign",
-                title="Луна",
-                value=sign,
-                description=f"Эмоциональный отклик: как ты {_gender_forms(gender)['feels']} мир и восстанавливаешься.",
-            )
-        )
-    return highlights[:3]
-
-
 def _build_spheres(scores, gender: str) -> list[NatalSpherePreview]:
     ranked = sorted(scores.get("sphere_scores", {}).items(), key=lambda item: item[1], reverse=True)
     _sphere_hints = {
@@ -242,44 +171,6 @@ def _build_spheres(scores, gender: str) -> list[NatalSpherePreview]:
             )
         )
     return result
-
-
-def _build_planets(chart_data, scores, gender: str, signals=None) -> list[NatalPlanetPreview]:
-    _planet_hints = {
-        "Sun": "Твоё Солнце показывает базовый вектор личности и главный источник жизненной силы.",
-        "Moon": "Луна раскрывает эмоциональные потребности, интуицию и способ восстановления.",
-        "Mercury": "Меркурий определяет стиль мышления, речи и обработки информации.",
-        "Venus": "Венера показывает твой стиль любви, красоты, ценностей и привязанностей.",
-        "Mars": "Марс — это твоя воля, активность, инициатива и способ действия.",
-        "Jupiter": "Юпитер указывает на зоны роста, удачи и естественного расширения.",
-        "Saturn": "Сатурн показывает твои опоры, границы, ответственность и зоны дисциплины.",
-        "Uranus": "Уран отвечает за оригинальность, свободу и нестандартные решения.",
-        "Neptune": "Нептун связан с интуицией, мечтами, вдохновением и размытием границ.",
-        "Pluto": "Плутон — зона глубинной трансформации, силы и перерождения.",
-    }
-    houses = chart_data.get("houses", [])
-    planet_scores = _extract_planet_scores(scores, chart_data, signals)
-    planets: list[NatalPlanetPreview] = []
-
-    for planet in chart_data.get("planets", [])[:5]:
-        name = planet.get("name") or "Planet"
-        house = planet.get("house") or find_house(planet.get("longitude", 0), houses)
-        sign_en = planet.get("sign")
-        sign_nom = _SIGN_NOM.get(sign_en or "", sign_en or "")
-        sign_prep = _SIGN_RU.get(sign_en or "", sign_en or "знаке")
-        house_text = f"{house} дом" if house is not None else ""
-        hint = _planet_hints.get(name, f"{_planet_label(name)} — важный элемент твоей карты.")
-        planets.append(
-            NatalPlanetPreview(
-                id=name.lower(),
-                name=_planet_label(name),
-                sign=sign_nom,
-                house=house,
-                score=planet_scores.get(name),
-                description=f"{_planet_label(name)} в {sign_prep}, {house_text}. {hint}" if house_text else f"{_planet_label(name)} в {sign_prep}. {hint}",
-            )
-        )
-    return planets
 
 
 def _build_chapters(gender: str) -> list[NatalChapterPreview]:
@@ -342,44 +233,6 @@ def _build_personal_hook(meta, highlights, spheres, gender: str) -> str:
     sun = highlights[1].value if len(highlights) > 1 else "—"
     top_sphere = spheres[0].title if spheres else "ключевая сфера"
     return f"{forms['assembled']}: с ASC в {asc} и Солнцем в {sun} у тебя особенно заметна тема «{top_sphere}», через неё ярче всего читается твой личный стиль."
-
-
-def _build_calculation_stats(chart_data, scores) -> NatalCalculationStats:
-    planets_count = len(chart_data.get("planets", []))
-    houses_count = len(chart_data.get("houses", []))
-    aspects_count = _aspect_count(chart_data)
-    spheres_count = len(scores.get("sphere_scores", {}))
-    special_points_count = len(chart_data.get("special_points", []))
-    scoring_factors_count = len(scores.get("top_signals", []))
-    dignity_factors_count = 0
-    total_factors_count = (
-        planets_count
-        + houses_count
-        + aspects_count
-        + spheres_count
-        + special_points_count
-        + scoring_factors_count
-        + dignity_factors_count
-    )
-    if total_factors_count >= 350:
-        display_label = "350+ факторов карты"
-    elif total_factors_count >= 300:
-        display_label = "300+ факторов карты"
-    elif total_factors_count >= 200:
-        display_label = "200+ факторов карты"
-    else:
-        display_label = f"{total_factors_count} факторов карты"
-    return NatalCalculationStats(
-        planets_count=planets_count,
-        houses_count=houses_count,
-        aspects_count=aspects_count,
-        spheres_count=spheres_count,
-        special_points_count=special_points_count,
-        scoring_factors_count=scoring_factors_count,
-        dignity_factors_count=dignity_factors_count,
-        total_factors_count=total_factors_count,
-        display_label=display_label,
-    )
 
 
 def _build_sales_bullets(gender: str) -> list[str]:

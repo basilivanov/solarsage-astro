@@ -56,6 +56,7 @@ from app.schemas.natal import (
     NatalChartPlanet,
     NatalContextData,
 )
+from app.services import today_narrative_service as narrative_module
 from app.services.today_narrative_service import (
     TodayNarrativeFailure,
     TodayNarrativePerson,
@@ -901,7 +902,9 @@ async def test_prompt_is_bounded_to_selected_units_and_forwards_configured_token
     assert direct_prompt == prompt
 
 
-def test_prompt_event_time_uses_cross_date_absolute_instants_in_local_timezone() -> None:
+def test_prompt_event_time_uses_cross_date_absolute_instants_without_midpoint() -> None:
+    assert not hasattr(narrative_module, "_midpoint")
+
     snapshot = _quiet_snapshot()
     factor = snapshot.canonical_input_json["factor_units"][0]  # type: ignore[index]
     factor["exact_at"] = None  # type: ignore[index]
@@ -910,12 +913,47 @@ def test_prompt_event_time_uses_cross_date_absolute_instants_in_local_timezone()
 
     prompt = build_today_narrative_prompt(snapshot, prompt_version="today-narrative-v1")
 
-    assert '"peakAt":"2026-08-01T00:30:00+03:00"' in prompt
+    assert '"peakAt":null' in prompt
+    assert '"peak":null' in prompt
     assert '"startAt":"2026-07-31T23:30:00+03:00"' in prompt
     assert '"endAt":"2026-08-01T01:30:00+03:00"' in prompt
-    assert '"peak":"00:30"' in prompt
     assert '"start":"23:30"' in prompt
     assert '"end":"01:30"' in prompt
+
+    # One-sided datetime window in exact mode keeps the available boundary with peak=None.
+    factor["active_until"] = None  # type: ignore[index]
+    half_prompt = build_today_narrative_prompt(snapshot, prompt_version="today-narrative-v1")
+    assert '"peak":null' in half_prompt
+    assert '"peakAt":null' in half_prompt
+    assert '"start":"23:30"' in half_prompt
+    assert '"startAt":"2026-07-31T23:30:00+03:00"' in half_prompt
+    assert '"end":null' in half_prompt
+    assert '"endAt":null' in half_prompt
+
+    # Bucket and unknown modes without exact_at never invent partOfDay from active window bounds.
+    for non_exact_mode in ("bucket", "unknown"):
+        for active_from, active_until in (
+            ("2026-07-31T20:30:00+00:00", "2026-07-31T22:30:00+00:00"),
+            ("2026-07-31T20:30:00+00:00", None),
+            (None, "2026-07-31T22:30:00+00:00"),
+        ):
+            non_exact_snapshot = _quiet_snapshot(mode=non_exact_mode)
+            non_exact_factor = non_exact_snapshot.canonical_input_json["factor_units"][0]  # type: ignore[index]
+            non_exact_factor["exact_at"] = None  # type: ignore[index]
+            non_exact_factor["active_from"] = active_from  # type: ignore[index]
+            non_exact_factor["active_until"] = active_until  # type: ignore[index]
+            non_exact_prompt = build_today_narrative_prompt(non_exact_snapshot, prompt_version="today-narrative-v7")
+            main_ev = _extract_v7_prompt_input(non_exact_prompt)["mainEvent"]  # type: ignore[index]
+            assert main_ev["eventTime"] == {
+                "mode": "date",
+                "peak": None,
+                "start": None,
+                "end": None,
+                "peakAt": None,
+                "startAt": None,
+                "endAt": None,
+                "partOfDay": None,
+            }
 
 
 @pytest.mark.asyncio

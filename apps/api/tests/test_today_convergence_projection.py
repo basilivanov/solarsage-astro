@@ -14,7 +14,7 @@
 # side_effects: none.
 # emitted_logs: none.
 # invariants: Projection tests use stable input rows and never require HTTP/DB/LLM;
-#   exact EventTime assertions cover date-aware absolute instants and midpoint fallback;
+#   exact EventTime assertions cover date-aware absolute instants without invented midpoints;
 #   overlapping selected convergence evidence is unioned once with first-group precedence.
 # failure_policy: pytest failure on contract or atomic-fallback drift.
 # END_MODULE_CONTRACT: M-TEST-TODAY-CONVERGENCE-PROJECTION
@@ -44,6 +44,7 @@ from app.core.versions import CALCULATION_VERSION
 from app.db.models import TodaySnapshot, TodaySnapshotNarrative
 from app.schemas.access import ContentAccessState
 from app.schemas.today_convergence import TodayConvergenceBirthTime
+from app.services import today_convergence_projection as projection_module
 from app.services.today_convergence_projection import (
     TodayConvergenceProjectionError,
     project_empty_payload,
@@ -453,11 +454,12 @@ def test_full_hero_ready_projection_matches_frozen_fixture() -> None:
     for event in actual["events"]:
         for field in ("peakAt", "startAt", "endAt"):
             event["time"].pop(field, None)
+        event.pop("timescale", None)
 
     assert actual == expected
 
 
-def test_exact_event_time_exposes_cross_date_absolute_midpoint_and_bounds() -> None:
+def test_exact_event_time_exposes_cross_date_bounds_without_invented_peak() -> None:
     result = _quiet_result(with_main_and_impulses=False) | {
         "selected": {
             "convergences": [],
@@ -472,16 +474,17 @@ def test_exact_event_time_exposes_cross_date_absolute_midpoint_and_bounds() -> N
             "selected_spheres": ["work"],
         }
     }
+    factors = [
+        _factor(
+            "evt-cross-date",
+            exact_at=None,
+            active_from="2026-07-31T20:30:00+00:00",
+            active_until="2026-07-31T22:30:00+00:00",
+        )
+    ]
     snapshot = _snapshot(
         result,
-        [
-            _factor(
-                "evt-cross-date",
-                exact_at=None,
-                active_from="2026-07-31T20:30:00+00:00",
-                active_until="2026-07-31T22:30:00+00:00",
-            )
-        ],
+        factors,
         snapshot_id="snap-cross-date-2026-07-31",
     )
 
@@ -489,12 +492,33 @@ def test_exact_event_time_exposes_cross_date_absolute_midpoint_and_bounds() -> N
     event_time = payload.events[0].time
     wire_time = event_time.model_dump(mode="json", by_alias=True)
 
-    assert event_time.peak == "00:30"
+    assert event_time.mode == "exact"
+    assert event_time.peak is None
     assert event_time.start == "23:30"
     assert event_time.end == "01:30"
-    assert wire_time["peakAt"] == "2026-08-01T00:30:00+03:00"
+    assert event_time.peak_at is None
+    assert wire_time["peakAt"] is None
     assert wire_time["startAt"] == "2026-07-31T23:30:00+03:00"
     assert wire_time["endAt"] == "2026-08-01T01:30:00+03:00"
+
+    for non_exact_mode, bucket_arg, r_start, r_end in (
+        ("bucket", "morning", "06:00", "12:00"),
+        ("unknown", None, "00:00", "24:00"),
+    ):
+        non_exact_snapshot = _snapshot(
+            result,
+            factors,
+            snapshot_id=f"snap-cross-date-{non_exact_mode}",
+            mode=non_exact_mode,
+            bucket=bucket_arg,
+            range_start=r_start,
+            range_end=r_end,
+            exact_timing=False,
+        )
+        non_exact_payload = project_snapshot_payload(non_exact_snapshot, None, _access("full"))
+        assert non_exact_payload.events[0].time.mode == "date"
+        assert non_exact_payload.events[0].time.peak is None
+        assert non_exact_payload.events[0].time.part_of_day is None
 
 
 def test_exact_figure_completion_with_date_only_window_projects_as_date_never_noon() -> None:
@@ -814,6 +838,111 @@ def test_v3_active_period_context_priority_hierarchy_and_event_ids_empty() -> No
     assert bucket_date_payload.events[0].time.mode == "date"
 
 
+def test_active_period_context_uses_canonical_unit_effective_score_without_duplicate_scorer() -> None:
+    assert not hasattr(projection_module, "_factor_unit_score")
+    assert not hasattr(projection_module, "_midpoint")
+
+    saturn_sextile = _factor(
+        "evt-0-saturn",
+        event_class="aspect",
+        source_key="SATURN",
+        target_key="VENUS",
+        target_type="natal_planet",
+        aspect_type="SEXTILE",
+        exact_at="2026-08-03T12:00:00+00:00",
+        active_from="2026-07-20T00:00:00+00:00",
+        active_until="2026-08-15T00:00:00+00:00",
+    ) | {"orb": 0.4, "applying": True, "phase": "applying", "orb_ratio": 0.08, "target_salience": 0.8}
+    pluto_conj = _factor(
+        "evt-1-pluto",
+        event_class="aspect",
+        source_key="PLUTO",
+        target_key="SUN",
+        target_type="natal_planet",
+        aspect_type="CONJUNCTION",
+        exact_at="2026-08-03T12:00:00+00:00",
+        active_from="2026-07-20T00:00:00+00:00",
+        active_until="2026-08-15T00:00:00+00:00",
+    ) | {"orb": 0.4, "applying": True, "phase": "applying", "orb_ratio": 0.08, "target_salience": 0.8}
+
+    snapshot = _snapshot(_quiet_result(with_main_and_impulses=False), [saturn_sextile, pluto_conj])
+    payload = project_snapshot_payload(snapshot, None, _access("full"))
+    assert payload.period_context is not None
+    assert payload.period_context.id == "pcx_v1_evt-1-pluto"
+
+
+def test_projection_exposes_timescale_on_events_main_event_and_impulses() -> None:
+    result = {
+        "schema_version": "today-deterministic-result.v1",
+        "state": "quiet_day",
+        "day_tone": "mixed",
+        "selected": {
+            "convergences": [],
+            "main_event": {
+                "event_id": "evt-slow",
+                "sphere": "work",
+                "polarity": "tense",
+                "evidence_level": "medium",
+            },
+            "impulses": [
+                {
+                    "event_id": "evt-moon",
+                    "sphere": "documents",
+                    "polarity": "supportive",
+                    "evidence_level": "medium",
+                },
+                {
+                    "event_id": "evt-mars",
+                    "sphere": "sport",
+                    "polarity": "mixed",
+                    "evidence_level": "medium",
+                },
+            ],
+            "selected_unit_ids": ["evt-slow", "evt-moon", "evt-mars"],
+            "selected_spheres": ["work", "documents", "sport"],
+        },
+    }
+    factors = [
+        _factor(
+            "evt-slow",
+            event_class="aspect",
+            source_key="SATURN",
+            target_key="VENUS",
+            target_type="natal_planet",
+            aspect_type="SQUARE",
+        ),
+        _factor(
+            "evt-moon",
+            event_class="aspect",
+            source_key="MOON",
+            target_key="SUN",
+            target_type="natal_planet",
+            aspect_type="TRINE",
+        ),
+        _factor(
+            "evt-mars",
+            event_class="aspect",
+            source_key="MARS",
+            target_key="MERCURY",
+            target_type="natal_planet",
+            aspect_type="SEXTILE",
+        ),
+    ]
+    payload = project_snapshot_payload(
+        _snapshot(result, factors, snapshot_id="snap-timescale-2026-07-31"),
+        None,
+        _access("full"),
+    )
+    assert payload.main_event is not None
+    assert payload.main_event.timescale == "slow_months"
+    assert [imp.timescale for imp in payload.impulses] == ["fast_hours", "medium_days"]
+    assert [ev.timescale for ev in payload.events] == ["slow_months", "fast_hours", "medium_days"]
+    wire = payload.model_dump(mode="json", by_alias=True)
+    assert wire["mainEvent"]["timescale"] == "slow_months"
+    assert [imp["timescale"] for imp in wire["impulses"]] == ["fast_hours", "medium_days"]
+    assert [ev["timescale"] for ev in wire["events"]] == ["slow_months", "fast_hours", "medium_days"]
+
+
 # END_BLOCK: MATRIX
 
 
@@ -867,7 +996,7 @@ def test_duplicate_evidence_pair_id_is_a_typed_projection_error() -> None:
         project_snapshot_payload(snapshot, None, _access("full"))
 
 
-def test_exact_event_without_exact_window_fails_closed() -> None:
+def test_exact_event_without_exact_window_fails_closed_while_one_sided_datetime_windows_project() -> None:
     snapshot = _snapshot(
         _quiet_result(),
         [_factor("evt-main", exact_at=None, active_from=None, active_until=None)],
@@ -876,12 +1005,86 @@ def test_exact_event_without_exact_window_fails_closed() -> None:
     with pytest.raises(TodayConvergenceProjectionError, match="today_convergence_projection:event_time_exact_missing"):
         project_snapshot_payload(snapshot, None, _access("full"))
 
-    half_window = _snapshot(
-        _quiet_result(),
+    start_only = _snapshot(
+        _quiet_result(with_main_and_impulses=False)
+        | {
+            "selected": {
+                "convergences": [],
+                "main_event": {
+                    "event_id": "evt-main",
+                    "sphere": "work",
+                    "polarity": "supportive",
+                    "evidence_level": "medium",
+                },
+                "impulses": [],
+                "selected_unit_ids": ["evt-main"],
+                "selected_spheres": ["work"],
+            }
+        },
         [_factor("evt-main", exact_at=None, active_from="2026-07-31T12:00:00+03:00", active_until=None)],
     )
-    with pytest.raises(TodayConvergenceProjectionError, match="today_convergence_projection:event_time_exact_missing"):
-        project_snapshot_payload(half_window, None, _access("full"))
+    start_payload = project_snapshot_payload(start_only, None, _access("full"))
+    start_time = start_payload.events[0].time
+    assert start_time.mode == "exact"
+    assert start_time.peak is None
+    assert start_time.peak_at is None
+    assert start_time.start == "12:00"
+    assert start_time.start_at == datetime.fromisoformat("2026-07-31T12:00:00+03:00")
+    assert start_time.end is None
+    assert start_time.end_at is None
+
+    end_only = _snapshot(
+        start_only.deterministic_result_json,
+        [_factor("evt-main", exact_at=None, active_from=None, active_until="2026-07-31T18:30:00+03:00")],
+    )
+    end_payload = project_snapshot_payload(end_only, None, _access("full"))
+    end_time = end_payload.events[0].time
+    assert end_time.mode == "exact"
+    assert end_time.peak is None
+    assert end_time.peak_at is None
+    assert end_time.start is None
+    assert end_time.start_at is None
+    assert end_time.end == "18:30"
+    assert end_time.end_at == datetime.fromisoformat("2026-07-31T18:30:00+03:00")
+
+    for non_exact_mode, bucket_arg, r_start, r_end in (
+        ("bucket", "morning", "06:00", "12:00"),
+        ("unknown", None, "00:00", "24:00"),
+    ):
+        for active_from, active_until in (
+            ("2026-07-31T12:00:00+03:00", None),
+            (None, "2026-07-31T18:30:00+03:00"),
+        ):
+            non_exact_snapshot = _snapshot(
+                start_only.deterministic_result_json,
+                [_factor("evt-main", exact_at=None, active_from=active_from, active_until=active_until)],
+                mode=non_exact_mode,
+                bucket=bucket_arg,
+                range_start=r_start,
+                range_end=r_end,
+                exact_timing=False,
+            )
+            non_exact_payload = project_snapshot_payload(non_exact_snapshot, None, _access("full"))
+            assert non_exact_payload.events[0].time.mode == "date"
+            assert non_exact_payload.events[0].time.part_of_day is None
+
+
+def test_active_period_context_wraps_grouping_errors_as_typed_projection_error() -> None:
+    naive_slow_unit = _factor(
+        "evt-naive-slow",
+        event_class="aspect",
+        source_key="SATURN",
+        target_key="VENUS",
+        target_type="natal_planet",
+        aspect_type="SQUARE",
+        exact_at="2026-08-03T12:00:00",
+        active_from="2026-07-20T00:00:00+00:00",
+        active_until="2026-08-15T00:00:00+00:00",
+    ) | {"orb": 0.4, "applying": True, "phase": "applying"}
+    snapshot = _snapshot(_quiet_result(with_main_and_impulses=False), [naive_slow_unit])
+
+    with pytest.raises(TodayConvergenceProjectionError, match="today_convergence_projection:period_context_score"):
+        project_snapshot_payload(snapshot, None, _access("full"))
 
 
 def test_projection_is_non_mutating_and_byte_deterministic() -> None:
@@ -895,6 +1098,55 @@ def test_projection_is_non_mutating_and_byte_deterministic() -> None:
     assert _wire_json(first) == _wire_json(second)
     assert snapshot.deterministic_result_json == before_result
     assert snapshot.canonical_input_json == before_input
+
+
+def test_dst_rollback_window_in_america_new_york_preserves_offsets_and_utc_order() -> None:
+    """Regression (Medium #3): 2026-11-01 05:50Z..06:10Z in America/New_York projects to
+    01:50-04:00..01:10-05:00 without triggering wall-clock ordering errors."""
+    dst_date = date(2026, 11, 1)
+    result = _quiet_result(with_main_and_impulses=False) | {
+        "selected": {
+            "convergences": [],
+            "main_event": {
+                "event_id": "evt-dst-window",
+                "sphere": "work",
+                "polarity": "supportive",
+                "evidence_level": "medium",
+            },
+            "impulses": [],
+            "selected_unit_ids": ["evt-dst-window"],
+            "selected_spheres": ["work"],
+        }
+    }
+    factors = [
+        _factor(
+            "evt-dst-window",
+            exact_at="2026-11-01T06:00:00Z",
+            active_from="2026-11-01T05:50:00Z",
+            active_until="2026-11-01T06:10:00Z",
+        )
+    ]
+    snapshot = _snapshot(
+        result,
+        factors,
+        snapshot_id="snap-dst-rollback-ny",
+        target_date=dst_date,
+    )
+    snapshot.timezone = "America/New_York"
+
+    payload = project_snapshot_payload(snapshot, None, _access("full"))
+    event_time = payload.events[0].time
+    wire_time = event_time.model_dump(mode="json", by_alias=True)
+
+    assert event_time.mode == "exact"
+    assert event_time.start == "01:50"
+    assert event_time.peak == "01:00"
+    assert event_time.end == "01:10"
+    assert wire_time["startAt"] == "2026-11-01T01:50:00-04:00"
+    assert wire_time["peakAt"] == "2026-11-01T01:00:00-05:00"
+    assert wire_time["endAt"] == "2026-11-01T01:10:00-05:00"
+    assert event_time.start_at is not None and event_time.peak_at is not None and event_time.end_at is not None
+    assert event_time.start_at < event_time.peak_at < event_time.end_at
 
 
 # END_BLOCK: FAIL_CLOSED

@@ -50,7 +50,10 @@ from app.services.today_convergence_pipeline import (
     run_canonical_today_pipeline,
 )
 from app.services.today_convergence_selection import select_canonical_presentation
-from app.services.today_convergence_tone import compute_canonical_tone
+from app.services.today_convergence_tone import (
+    bind_canonical_tone_selection,
+    compute_canonical_tone,
+)
 from app.services.today_convergence_units import RawPhysicalFact, build_canonical_unit
 
 
@@ -103,8 +106,8 @@ def direct_records(*rows: RawPhysicalFact, timezone_name: str = "UTC", delta_key
     selection = select_canonical_presentation(
         ledger, grouping, provisional, TARGET_DATE, timezone_name, CANON
     )
-    final = compute_canonical_tone(
-        ledger, grouping, TARGET_DATE, timezone_name, selection.selected_unit_ids, CANON
+    final = bind_canonical_tone_selection(
+        ledger, provisional, selection.selected_unit_ids, CANON
     )
     return ledger, grouping, provisional, selection, final
 
@@ -403,26 +406,83 @@ def test_invalid_raw_facts_collection_returns_typed_ledger_unavailable() -> None
 
 def test_tone_rebind_dependency_returns_changed_final_tone_record(monkeypatch) -> None:
     real_compute = pipeline_module.compute_canonical_tone
-    calls = 0
+    real_bind = pipeline_module.bind_canonical_tone_selection
+    compute_calls = 0
+    rebind_calls = 0
 
-    def compute_with_changed_rebind(*args, **kwargs):
-        nonlocal calls
-        calls += 1
-        real_result = real_compute(*args, **kwargs)
-        if calls == 2:
-            return replace(real_result, day_tone="supportive")
-        return real_result
+    def compute_once(*args, **kwargs):
+        nonlocal compute_calls
+        compute_calls += 1
+        return real_compute(*args, **kwargs)
 
-    monkeypatch.setattr(pipeline_module, "compute_canonical_tone", compute_with_changed_rebind)
+    def bind_with_changed_rebind(*args, **kwargs):
+        nonlocal rebind_calls
+        rebind_calls += 1
+        real_result = real_bind(*args, **kwargs)
+        return replace(real_result, day_tone="supportive")
+
+    monkeypatch.setattr(pipeline_module, "compute_canonical_tone", compute_once)
+    monkeypatch.setattr(pipeline_module, "bind_canonical_tone_selection", bind_with_changed_rebind)
 
     result = pipeline_module.run_canonical_today_pipeline([], TARGET_DATE, "UTC", canon=CANON)
 
-    assert calls == 2
+    assert compute_calls == 1
+    assert rebind_calls == 1
     assert isinstance(result, CanonicalPipelineUnavailable)
     assert result.failure_stage == "tone_rebind"
     assert result.failure_reason == "today_convergence_pipeline:tone_selection_dependency"
     assert result.tone is not None
     assert result.tone.day_tone == "supportive"
+
+
+def test_pipeline_computes_tone_once_and_binds_selection_diagnostics(monkeypatch) -> None:
+    real_compute = pipeline_module.compute_canonical_tone
+    real_bind = pipeline_module.bind_canonical_tone_selection
+    compute_calls = 0
+    rebind_calls = 0
+
+    def tracked_compute(*args, **kwargs):
+        nonlocal compute_calls
+        compute_calls += 1
+        return real_compute(*args, **kwargs)
+
+    def tracked_bind(*args, **kwargs):
+        nonlocal rebind_calls
+        rebind_calls += 1
+        return real_bind(*args, **kwargs)
+
+    monkeypatch.setattr(pipeline_module, "compute_canonical_tone", tracked_compute)
+    monkeypatch.setattr(pipeline_module, "bind_canonical_tone_selection", tracked_bind)
+
+    rows = [
+        fact(source_key="Transit_JUPITER", target_key="Natal_SATURN", polarity="supportive", strength=0.9),
+        fact(
+            source_key="Transit_SATURN",
+            target_key="Natal_SATURN",
+            aspect_type="TRINE",
+            temporal_role="supporting",
+            polarity="tense",
+            exact_at=date(2026, 7, 1),
+            strength=0.6,
+        ),
+        fact(
+            source_key="Transit_MOON",
+            target_key="Natal_SUN",
+            technical_spheres=("relationships_partnership",),
+            polarity="tense",
+            strength=0.7,
+        ),
+    ]
+    result = pipeline_module.run_canonical_today_pipeline(rows, TARGET_DATE, "UTC", canon=CANON)
+
+    assert compute_calls == 1
+    assert rebind_calls == 1
+    assert isinstance(result, CanonicalPipelineBuilt)
+    assert result.state == "convergence_today"
+    assert result.tone.day_tone == "supportive"
+    assert result.tone.audit.selected_unit_ids == result.selection.selected_unit_ids
+    assert result.tone.audit.legacy_any_selected_tense is True
+    assert result.tone.audit.unit_polarity_counts == (("supportive", 1), ("tense", 1))
 
 
 # END_BLOCK: FAILURE_BOUNDARIES

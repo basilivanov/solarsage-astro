@@ -173,8 +173,6 @@ _FIGURE_POLARITY = {
     "kite": "mixed",
     "yod": "mixed",
 }
-_FIGURE_SLOW_TRIGGERS = frozenset({"JUPITER", "SATURN", "URANUS", "NEPTUNE", "PLUTO"})
-_FIGURE_FICTIONAL_TRIGGERS = frozenset({"LILITH", "SELENA", "NORTH_NODE", "SOUTH_NODE"})
 _FIGURE_EXCLUDED_FICTIONAL_BODIES = frozenset({"Lilith", "Selena", "SouthNode"})
 
 
@@ -187,16 +185,6 @@ def _filter_today_figure_bodies(entries: Sequence[Any]) -> tuple[Any, ...]:
             continue
         filtered.append(entry)
     return tuple(filtered)
-
-
-def _is_figure_anchor_peak(source_upper: str, fig_type: str, trigger_orb: float) -> bool:
-    if source_upper in _FIGURE_FICTIONAL_TRIGGERS:
-        return False
-    if source_upper in _FIGURE_SLOW_TRIGGERS:
-        return trigger_orb <= 0.08
-    if source_upper == "MOON":
-        return trigger_orb <= (0.50 if fig_type == "yod" else 0.90)
-    return trigger_orb <= (0.25 if fig_type == "yod" else 0.45)
 
 
 def _figure_target_salience(body_upper: str, house: int | None) -> float:
@@ -321,7 +309,14 @@ async def _figure_completion_facts(
         target_raw = (
             fig.apex
             if fig.apex and fig.apex != trigger_label
-            else (min(partner_candidates)[1] if partner_candidates else None)
+            else (
+                min(
+                    partner_candidates,
+                    key=lambda item: (item[0], _CANONICAL_BODY_UPPER.get(item[1], item[1].upper())),
+                )[1]
+                if partner_candidates
+                else None
+            )
         )
         if not target_raw:
             continue
@@ -334,7 +329,6 @@ async def _figure_completion_facts(
         target_house = t_meta.get("house")
         target_type = "angle" if target_upper in _ANGLE_BODY_UPPER else "natal_planet"
         strength = round(max(0.65, min(1.0, 1.0 - 0.2 * (trigger_orb / _FIGURE_COMPLETION_MAX_TRIGGER_ORB))), 4)
-        is_peak = _is_figure_anchor_peak(source_upper, fig.type, trigger_orb)
         facts.append(
             RawPhysicalFact(
                 technique="figure_completion",
@@ -347,17 +341,17 @@ async def _figure_completion_facts(
                 orb=round(trigger_orb, 4),
                 event_class="figure_completion",
                 house=target_house,
-                exact_at=target_date if is_peak else None,
-                phase="exact" if is_peak else "supporting",
+                exact_at=None,
+                phase="supporting",
                 active_from=target_date,
                 active_until=target_date,
                 data_quality="valid",
                 birth_time_mode=resolution.mode,
-                birth_time_robustness="robust",
+                birth_time_robustness="time_sensitive",
                 technical_spheres=(),
                 polarity=_FIGURE_POLARITY.get(fig.type, "mixed"),
                 strength=strength,
-                temporal_role="anchor_today" if is_peak else "supporting",
+                temporal_role="supporting",
                 producer="activation",
                 provenance_ids=(fig.id,),
                 source_retrograde=s_meta.get("retrograde"),

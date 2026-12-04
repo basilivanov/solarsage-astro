@@ -1,18 +1,45 @@
-"""Tests for sidecar transit activation extraction, rich debug metadata, and polarity.
+# ############################################################################
+# AI_HEADER: TESTS_ACTIVATION_TRANSITS — regression tests for transit activations.
+# ROLE: Verifies sidecar transit_to_natal / transit_to_angle extraction, orb rules,
+#       exactness timing, debug metadata, peak day_min_orb strength, and determinism.
+# ############################################################################
 
-Tests that the sidecar builder produces real transit activations with
-correct evidence formats, index structures, debug metadata, conjunction
-polarity rules, and deterministic behavior."""
+# START_MODULE_CONTRACT: M-TESTS-ACTIVATION-TRANSITS
+# purpose: Test sidecar transit activation extraction, rich debug metadata, timing,
+#   day_min_orb peak detection/strength consistency, and polarity classification.
+# owns:
+#   - apps/solarsage/tests/test_activation_transits.py
+# inputs: Basil and Moscow synthetic/real fixture charts.
+# outputs: assertions on ActivationLayer transit activations.
+# dependencies: pytest, fastapi, swisseph, solarsage.services.activation_builder.
+# side_effects: in-process FastAPI test requests using moshier_mode fixture.
+# emitted_logs: n/a (test suite).
+# invariants:
+#   - Tests do not mutate persisted state.
+# failure_policy: test assertion failures.
+# END_MODULE_CONTRACT: M-TESTS-ACTIVATION-TRANSITS
+
+# START_MODULE_MAP: M-TESTS-ACTIVATION-TRANSITS
+# public_entrypoints:
+#   - test_endpoint_returns_real_w3_1_transit_activations
+#   - test_full_local_day_peak_detection_audit_bug4a
+#   - test_strength_uses_day_min_orb_when_peak_occurs_off_noon
+# semantic_blocks:
+#   - TRANSIT_ACTIVATION_TESTS: endpoint, timing, polarity, orb, and day_min_orb strength tests.
+# owned_tests:
+#   - apps/solarsage/tests/test_activation_transits.py
+# END_MODULE_MAP: M-TESTS-ACTIVATION-TRANSITS
+
+from datetime import datetime, timezone
 from fastapi.testclient import TestClient
 import pytest
-
-pytestmark = pytest.mark.usefixtures("moshier_mode")
-from datetime import datetime, timezone
 import swisseph as swe
 
 from solarsage.app import app
 from solarsage.services.transit_timing import TransitTimingSolver, signed_delta
 from solarsage.utils.ephemeris import PLANETS, calculate_julian_day
+
+pytestmark = pytest.mark.usefixtures("moshier_mode")
 
 client = TestClient(app)
 
@@ -759,4 +786,79 @@ def test_full_local_day_peak_detection_audit_bug4a():
         sq_dst = next(a for a in layer_dst.activations if a.id == "t2n__MOON__SQUARE__PLUTO")
         assert sq_dst.debug["day_min_orb"] == 0.0
         assert abs(_utc_z_to_jd(sq_dst.exact_at) - jd_dst) * 86400.0 <= 5.0
+
+
+def test_strength_uses_day_min_orb_when_peak_occurs_off_noon() -> None:
+    """Regression: fast aspects exact off-noon must compute daily strength from day_min_orb
+    while preserving noon orb in `orb` (when diff_at_noon <= max_orb)."""
+    from dataclasses import replace
+    from solarsage.services import activation_builder as ab
+    from solarsage.utils.ephemeris import get_sign
+
+    # 1. Exact Moon sextile natal Mars at 00:48 Europe/Moscow (noon orb ~5.89° <= 6.0°, weight 0.55).
+    #    Noon-only strength was ~0.0101; peak-of-day strength must match weight 0.55.
+    jd_0048 = calculate_julian_day("2026-07-05", "00:48", "Europe/Moscow")
+    moon_0048 = swe.calc_ut(jd_0048, PLANETS["Moon"], swe.FLG_SWIEPH | swe.FLG_SPEED)[0][0] % 360.0
+    natal_mars_lon = (moon_0048 - 60.0) % 360.0
+
+    base_natal = ab.prepare_natal_context(
+        birth_date="1980-10-30",
+        birth_time="19:50",
+        birth_lat=67.9394,
+        birth_lon=32.8144,
+        birth_tz="Europe/Moscow",
+        house_system="WHOLE_SIGN",
+    )
+    mod_pos = tuple(
+        {**p, "longitude": natal_mars_lon, "sign": get_sign(natal_mars_lon)} if p["name"] == "Mars" else dict(p)
+        for p in base_natal.natal_positions
+    )
+    natal_ctx = replace(
+        base_natal,
+        natal_positions=mod_pos,
+        natal_by_name={p["name"]: dict(p) for p in mod_pos},
+    )
+
+    for scope in ("all", "convergence_eligible"):
+        layer = ab.build_activation_layer(
+            birth_date="1980-10-30",
+            birth_time="19:50",
+            birth_lat=67.9394,
+            birth_lon=32.8144,
+            birth_tz="Europe/Moscow",
+            target_date="2026-07-05",
+            target_time="12:00",
+            target_tz="Europe/Moscow",
+            house_system="WHOLE_SIGN",
+            techniques=["transit_to_natal"],
+            natal_context=natal_ctx,
+            timing_scope=scope,
+        )
+        sx = next(a for a in layer.activations if a.id == "t2n__MOON__SEXTILE__MARS")
+        assert 5.0 < sx.orb <= 6.0
+        assert sx.debug["day_min_orb"] == 0.0
+        assert "noon_orb" not in sx.debug
+        assert sx.strength == 0.55
+
+    # 2. All transit activations with day_min_orb < orb must score strength from day_min_orb.
+    basil = _basil_layer()
+    by_id = {a["id"]: a for a in basil["activations"]}
+    assert by_id["t2n__MOON__TRINE__NEPTUNE"]["orb"] > 2.5
+    assert by_id["t2n__MOON__TRINE__NEPTUNE"]["debug"]["day_min_orb"] == 0.0
+    assert by_id["t2n__MOON__TRINE__NEPTUNE"]["strength"] == 0.85
+    assert by_id["t2n__MOON__OPPOSITION__PLUTO"]["strength"] == 0.95
+    assert by_id["t2a__MOON__SQUARE__ASC"]["strength"] == 0.85
+
+    sun_merc = by_id["t2n__SUN__TRINE__MERCURY"]
+    assert sun_merc["debug"]["day_min_orb"] < sun_merc["orb"]
+    expected_sun_merc = round(
+        min(
+            1.0,
+            sun_merc["debug"]["aspect_weight"]
+            * max(0.0, 1.0 - round(sun_merc["debug"]["day_min_orb"], 4) / sun_merc["debug"]["max_orb"]),
+        ),
+        4,
+    )
+    assert sun_merc["strength"] == expected_sun_merc
+    assert sun_merc["strength"] > 0.80
 

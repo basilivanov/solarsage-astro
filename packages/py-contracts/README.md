@@ -16,7 +16,7 @@ apps/api/.venv/bin/python -m pip install -e ./packages/py-contracts
 apps/solarsage/venv/bin/python -m pip install -e ./packages/py-contracts
 ```
 
-The package distribution version (`0.1.0`) is not a wire version. Current wire versions are `activation-layer.v2`, `al-2.0`, and `ss-calc-2.2.0`.
+The package distribution version (`0.1.0`) is not a wire version. Current wire versions are `activation-layer.v2`, `al-2.0`, and `ss-calc-2.3.0`.
 
 Contract workflow commands from the repository root:
 

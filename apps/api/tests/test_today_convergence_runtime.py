@@ -37,7 +37,7 @@
 from __future__ import annotations
 
 from dataclasses import FrozenInstanceError
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from math import nan
 from pathlib import Path
 from types import SimpleNamespace
@@ -53,7 +53,9 @@ from app.services import today_convergence_runtime as runtime_module
 from app.services.today_birth_time import BirthTimeResolution
 from app.services.today_birth_time_facts import BirthTimeFactsAudit, BirthTimeFactsResult, TodayBirthTimeFactsError
 from app.services.today_convergence_canon import load_today_convergence_canon
+from app.services.today_convergence_ledger import build_canonical_ledger
 from app.services.today_convergence_pipeline import CanonicalPipelineUnavailable
+from app.services.today_convergence_units import ExclusionReason, RawPhysicalFact
 from app.services.today_convergence_runtime import (
     CANONICAL_TARGET_TIME,
     TodayConvergenceCalculationBuilt,
@@ -471,7 +473,7 @@ class FakeFigureGridClient(FakeGridClient):
 
 
 @pytest.mark.asyncio
-async def test_figure_completion_emits_anchor_peak_and_supporting_facts() -> None:
+async def test_figure_completion_emits_supporting_non_peak_facts_without_invented_anchor() -> None:
     natal = {
         "planets": [
             {"name": "Sun", "longitude": 0.0, "sign": "Aries", "house": 1, "retrograde": False},
@@ -494,10 +496,11 @@ async def test_figure_completion_emits_anchor_peak_and_supporting_facts() -> Non
     unit = figure_units[0]
     assert unit.source_key == "MARS"
     assert unit.target_key == "SUN"
-    assert unit.temporal_role == "anchor_today"
-    assert unit.phase == "exact"
-    assert type(unit.exact_at) is date
-    assert unit.exact_at == TARGET_DATE
+    assert unit.temporal_role == "supporting"
+    assert unit.phase == "supporting"
+    assert unit.exact_at is None
+    assert unit.birth_time_robustness == "time_sensitive"
+    assert unit.evidence_eligible is True
     assert type(unit.active_from) is date
     assert unit.active_from == TARGET_DATE
     assert type(unit.active_until) is date
@@ -550,10 +553,10 @@ async def test_figure_completion_yod_uses_date_only_windows_without_noon_timesta
     unit = figure_units[0]
     assert unit.figure_name == "Перст судьбы"
     assert unit.source_key == "MOON"
-    assert unit.temporal_role == "anchor_today"
-    assert unit.phase == "exact"
-    assert type(unit.exact_at) is date
-    assert unit.exact_at == TARGET_DATE
+    assert unit.temporal_role == "supporting"
+    assert unit.phase == "supporting"
+    assert unit.exact_at is None
+    assert unit.birth_time_robustness == "time_sensitive"
     assert type(unit.active_from) is date
     assert unit.active_from == TARGET_DATE
     assert type(unit.active_until) is date
@@ -687,7 +690,8 @@ async def test_figure_completion_passes_real_sidecar_v3_ruled_houses_payloads(mo
     assert figure_units
     mars_trine = next(u for u in figure_units if u.source_key == "MARS" and u.target_key == "SUN")
     assert mars_trine.figure_name == "Большой трин"
-    assert mars_trine.temporal_role == "anchor_today"
+    assert mars_trine.temporal_role == "supporting"
+    assert mars_trine.exact_at is None
 
 
 @pytest.mark.asyncio
@@ -878,3 +882,105 @@ async def test_figure_completion_uses_prefixed_transit_label_exclusively_on_same
     assert facts_target_sun[0].source_key == "SUN"
     assert facts_target_sun[0].target_key == "SUN"
     assert facts_target_sun[0].orb == 1.0
+
+
+@pytest.mark.asyncio
+async def test_figure_completion_slow_planet_multi_day_never_invents_daily_anchor() -> None:
+    natal = {
+        "planets": [
+            {"name": "Sun", "longitude": 0.0, "sign": "Aries", "house": 1, "retrograde": False},
+            {"name": "Jupiter", "longitude": 120.0, "sign": "Leo", "house": 5, "retrograde": False},
+        ],
+        "special_points": [],
+    }
+    slow_transits = {
+        "planets": [{"name": "Pluto", "longitude": 240.05, "sign": "Sagittarius", "retrograde": False}],
+        "special_points": [],
+    }
+    for offset in range(3):
+        day = TARGET_DATE + timedelta(days=offset)
+        result = await calculate_today_convergence(
+            profile(),
+            day,
+            client=FakeFigureGridClient(natal_data=natal, transit_data=slow_transits),
+        )
+        assert isinstance(result, TodayConvergenceCalculationBuilt)
+        figure_units = [u for u in result.pipeline.ledger.units if u.event_class == "figure_completion"]
+        assert len(figure_units) == 1
+        unit = figure_units[0]
+        assert unit.temporal_role == "supporting"
+        assert unit.phase == "supporting"
+        assert unit.exact_at is None
+        assert unit.active_from == day
+        assert unit.active_until == day
+        assert result.state == "quiet_day"
+        assert result.pipeline.selection.main_event is None
+        assert result.pipeline.selection.impulses == ()
+        assert result.pipeline.tone.day_tone == "steady"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "birth_time", "bucket"),
+    [
+        ("bucket", None, "morning"),
+        ("unknown", None, None),
+    ],
+)
+async def test_figure_completion_respects_birth_time_mode_gating_in_bucket_and_unknown(
+    mode: str,
+    birth_time: time | None,
+    bucket: str | None,
+) -> None:
+    natal = {
+        "planets": [
+            {"name": "Sun", "longitude": 0.0, "sign": "Aries", "house": 1, "retrograde": False},
+            {"name": "Jupiter", "longitude": 120.0, "sign": "Leo", "house": 5, "retrograde": False},
+        ],
+        "special_points": [],
+    }
+    transits = {
+        "planets": [{"name": "Mars", "longitude": 240.0, "sign": "Sagittarius", "retrograde": False}],
+        "special_points": [],
+    }
+    result = await calculate_today_convergence(
+        profile(birth_time_mode=mode, birth_time=birth_time, birth_time_bucket=bucket),
+        TARGET_DATE,
+        client=FakeFigureGridClient(natal_data=natal, transit_data=transits),
+    )
+    assert isinstance(result, TodayConvergenceCalculationBuilt)
+    assert [u for u in result.pipeline.ledger.units if u.event_class == "figure_completion"] == []
+
+    # Defense-in-depth at unit admission: even a forged figure_completion fact labeled
+    # "robust" cannot bypass birth_time_mode in bucket/unknown mode.
+    forged_fact = RawPhysicalFact(
+        technique="figure_completion",
+        technique_family="transit",
+        source_key="MARS",
+        target_key="SUN",
+        target_type="natal_planet",
+        target_salience=1.0,
+        aspect_type=None,
+        orb=0.1,
+        event_class="figure_completion",
+        house=1,
+        exact_at=None,
+        phase="supporting",
+        active_from=TARGET_DATE,
+        active_until=TARGET_DATE,
+        data_quality="valid",
+        birth_time_mode=mode,
+        birth_time_robustness="robust",
+        technical_spheres=("work_status_achievement",),
+        polarity="mixed",
+        strength=0.9,
+        temporal_role="supporting",
+        producer="activation",
+        provenance_ids=("fig-forged",),
+        figure_name="Большой трин",
+    )
+    ledger = build_canonical_ledger([forged_fact], CANON)
+    assert len(ledger.units) == 1
+    assert ledger.units[0].exclusion_reason == ExclusionReason.TIME_SENSITIVE_BIRTH_TIME
+    assert ledger.units[0].evidence_eligible is False
+    assert ledger.units[0].impulse_eligible is False

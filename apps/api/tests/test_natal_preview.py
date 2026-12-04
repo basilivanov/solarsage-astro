@@ -304,25 +304,55 @@ async def test_natal_preview_female_gender_wording(async_client: AsyncClient, ma
 async def test_natal_preview_calculation_stats_bucket_350(async_client: AsyncClient, make_initdata, db_session):
     await _login(async_client, make_initdata, user_id=30107)
 
-    from app.services.telegram_auth import TelegramUser
+    from app.schemas.natal import (
+        NatalChartHouse,
+        NatalChartPlanet,
+        NatalChartSpecialPoint,
+        NatalContextData,
+    )
+    from app.services.natal_service import NatalService
     from app.services.profile_service import get_or_create_user
-    from app.services.natal_service import _build_calculation_stats
+    from app.services.telegram_auth import TelegramUser
 
     tg = TelegramUser(id=30107, username="natal30107", first_name="Test")
     user, _ = await get_or_create_user(db_session, tg)
     await _set_profile(db_session, user.id, gender="male")
 
-    chart_data = {
-        "planets": [{"name": f"P{i}", "longitude": float(i), "latitude": 0.0, "speed": 1.0, "sign": "Aries", "house": 1} for i in range(120)],
-        "houses": [{"number": i, "cusp": float((i - 1) * 30)} for i in range(1, 121)],
-        "special_points": [{"name": f"SP{i}", "longitude": float(i), "sign": "Aries"} for i in range(120)],
-    }
-    scores = {
-        "sphere_scores": {f"sphere_{i}": 1.0 for i in range(10)},
-        "top_signals": [{"id": f"sig_{i}"} for i in range(100)],
-    }
+    context = NatalContextData(
+        planets=[
+            NatalChartPlanet(
+                name=f"P{i}",
+                sign="Aries",
+                degree=float(i % 30),
+                house=1,
+                retrograde=False,
+                longitude=float(i % 360),
+            )
+            for i in range(120)
+        ],
+        houses=[
+            NatalChartHouse(
+                number=i,
+                sign="Aries",
+                degree=0.0,
+                longitude=float(((i - 1) * 30) % 360),
+            )
+            for i in range(1, 121)
+        ],
+        special_points=[
+            NatalChartSpecialPoint(
+                name=f"SP{i}",
+                sign="Aries",
+                degree=float(i % 30),
+                longitude=float(i % 360),
+            )
+            for i in range(120)
+        ],
+        sphere_scores={f"sphere_{i}": 1.0 for i in range(10)},
+        top_signals=[{"id": f"sig_{i}"} for i in range(100)],
+    )
 
-    stats = _build_calculation_stats(chart_data, scores)
+    stats = NatalService._build_calculation_stats_from_context(context)
 
     assert stats.total_factors_count >= 350
     assert stats.display_label == "350+ факторов карты"
@@ -332,28 +362,41 @@ async def test_natal_preview_calculation_stats_bucket_350(async_client: AsyncCli
 async def test_natal_preview_calculation_stats_bucket_exact(async_client: AsyncClient, make_initdata, db_session):
     await _login(async_client, make_initdata, user_id=30108)
 
-    from app.services.telegram_auth import TelegramUser
+    from app.schemas.natal import (
+        NatalChartAspect,
+        NatalChartHouse,
+        NatalChartPlanet,
+        NatalChartSpecialPoint,
+        NatalContextData,
+    )
+    from app.services.natal_service import NatalService
     from app.services.profile_service import get_or_create_user
-    from app.services.natal_service import _build_calculation_stats
+    from app.services.telegram_auth import TelegramUser
 
     tg = TelegramUser(id=30108, username="natal30108", first_name="Test")
     user, _ = await get_or_create_user(db_session, tg)
     await _set_profile(db_session, user.id, gender="male")
 
-    chart_data = {
-        "planets": [
-            {"name": "Sun", "longitude": 0.0},
-            {"name": "Moon", "longitude": 120.0},
+    context = NatalContextData(
+        planets=[
+            NatalChartPlanet(name="Sun", sign="Aries", degree=0.0, house=1, retrograde=False, longitude=0.0),
+            NatalChartPlanet(name="Moon", sign="Leo", degree=0.0, house=5, retrograde=False, longitude=120.0),
         ],
-        "houses": [{"number": 1, "cusp": 0.0}, {"number": 2, "cusp": 180.0}],
-        "special_points": [{"name": "ASC", "longitude": 0.0}],
-    }
-    scores = {
-        "sphere_scores": {"career": 1.0},
-        "top_signals": [{"id": "sig_1"}, {"id": "sig_2"}],
-    }
+        houses=[
+            NatalChartHouse(number=1, sign="Aries", degree=0.0, longitude=0.0),
+            NatalChartHouse(number=2, sign="Libra", degree=0.0, longitude=180.0),
+        ],
+        aspects=[
+            NatalChartAspect(planet_a="Sun", planet_b="Moon", aspect_type="trine", orb=0.0),
+        ],
+        special_points=[
+            NatalChartSpecialPoint(name="ASC", sign="Aries", degree=0.0, longitude=0.0),
+        ],
+        sphere_scores={"career": 1.0},
+        top_signals=[{"id": "sig_1"}, {"id": "sig_2"}],
+    )
 
-    stats = _build_calculation_stats(chart_data, scores)
+    stats = NatalService._build_calculation_stats_from_context(context)
 
     assert stats.total_factors_count == 9
     assert stats.display_label == "9 факторов карты"

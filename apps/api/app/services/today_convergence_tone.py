@@ -23,6 +23,7 @@
 #   - CanonicalToneAudit
 #   - CanonicalToneResult
 #   - TodayConvergenceToneError
+#   - bind_canonical_tone_selection
 #   - compute_canonical_tone
 # semantic_blocks:
 #   - INPUT_VALIDATION: validate immutable ledger/group references and audit selection.
@@ -314,10 +315,14 @@ def _is_fresh(unit: CanonicalUnit, target_date: date, local_zone: ZoneInfo) -> b
         if exact_at.tzinfo is None or exact_at.utcoffset() is None:
             _fail("naive_exact_at")
         return exact_at.astimezone(local_zone).date() == target_date
-    if isinstance(exact_at, date):
+    if type(exact_at) is date:
         return exact_at == target_date
     if exact_at is None:
-        return unit.temporal_role == "anchor_today"
+        is_period_timelord = (
+            unit.event_class in {"timelord_period_change", "annual_profection", "monthly_profection"}
+            or unit.technique_horizon in {"firdar", "profection"}
+        )
+        return unit.temporal_role == "anchor_today" and is_period_timelord
     _fail("invalid_exact_at")
 
 
@@ -532,6 +537,75 @@ def compute_canonical_tone(
     )
 
 
+def bind_canonical_tone_selection(
+    ledger: CanonicalLedger,
+    provisional_tone: CanonicalToneResult,
+    selected_unit_ids: Sequence[str],
+    canon: TodayConvergenceCanon | None = None,
+) -> CanonicalToneResult:
+    # START_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-TONE.bind_canonical_tone_selection
+    # purpose: Attach selected-only audit diagnostics to a provisional tone result without recomputing group or day tone.
+    # inputs: ledger, immutable provisional CanonicalToneResult, selected unit IDs, optional strict canon.
+    # returns: CanonicalToneResult keeping provisional day_tone, group_tones, context, and score diagnostics unchanged.
+    # side_effects: reads frozen canon when omitted; no writes, network, database, or logs.
+    # emitted_logs: none.
+    # error_behavior: malformed ledger/tone records or unknown/duplicate selected IDs raise TodayConvergenceToneError.
+    # END_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-TONE.bind_canonical_tone_selection
+    resolved_canon = load_today_convergence_canon() if canon is None else canon
+    if not isinstance(resolved_canon, TodayConvergenceCanon):
+        _fail("canon")
+    if not isinstance(ledger, CanonicalLedger):
+        _fail("ledger")
+    if not isinstance(provisional_tone, CanonicalToneResult):
+        _fail("provisional_tone")
+    if not isinstance(ledger.units, tuple):
+        _fail("ledger_units")
+    units = ledger.units
+    if any(not isinstance(unit, CanonicalUnit) for unit in units):
+        _fail("ledger_unit_type")
+    public_by_id: dict[str, CanonicalUnit] = {}
+    seen_ids: set[str] = set()
+    for unit in units:
+        if not isinstance(unit.canonical_event_id, str) or not unit.canonical_event_id:
+            _fail("ledger_unit_id")
+        if unit.canonical_event_id in seen_ids:
+            _fail("duplicate_ledger_unit_id")
+        seen_ids.add(unit.canonical_event_id)
+        if unit.evidence_eligible and unit.exclusion_reason is None and unit.temporal_role != "background":
+            public_by_id[unit.canonical_event_id] = unit
+
+    selected = _require_sequence(selected_unit_ids, "selected_unit_ids")
+    raw_selected_ids = list(selected)
+    if any(not isinstance(unit_id, str) or not unit_id for unit_id in raw_selected_ids):
+        _fail("selected_unit_id")
+    if len(raw_selected_ids) != len(set(raw_selected_ids)):
+        _fail("duplicate_selected_unit_id")
+    if any(unit_id not in public_by_id for unit_id in raw_selected_ids):
+        _fail("unknown_selected_unit")
+
+    selected_ids = tuple(sorted(cast(list[str], raw_selected_ids)))
+    selected_rows = tuple(public_by_id[unit_id] for unit_id in selected_ids)
+    selected_polarities = tuple(_unit_polarity(unit, resolved_canon) for unit in selected_rows)
+    selected_counts = _counts(selected_polarities)
+    provisional_audit = provisional_tone.audit
+    audit = CanonicalToneAudit(
+        unit_polarity_counts=selected_counts,
+        context_polarity_counts=provisional_audit.context_polarity_counts,
+        group_polarity_counts=provisional_audit.group_polarity_counts,
+        tone_scores=provisional_audit.tone_scores,
+        tone_trigger_keys=provisional_audit.tone_trigger_keys,
+        selected_unit_ids=selected_ids,
+        context_unit_ids=provisional_audit.context_unit_ids,
+        legacy_any_selected_tense="tense" in selected_polarities,
+    )
+    return CanonicalToneResult(
+        tone_policy_version=provisional_tone.tone_policy_version,
+        day_tone=provisional_tone.day_tone,
+        group_tones=provisional_tone.group_tones,
+        audit=audit,
+    )
+
+
 # END_BLOCK: AUDIT
 
 
@@ -541,5 +615,6 @@ __all__ = [
     "CanonicalToneAudit",
     "CanonicalToneResult",
     "TodayConvergenceToneError",
+    "bind_canonical_tone_selection",
     "compute_canonical_tone",
 ]

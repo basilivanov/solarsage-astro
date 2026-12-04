@@ -1804,6 +1804,8 @@ export interface components {
              */
             sphere: "work" | "finance" | "documents" | "relationships" | "sport" | "communication" | "health" | "home_family" | "travel" | "creativity" | "study" | "friends_goals";
             time: components["schemas"]["TodayConvergenceEventTime"];
+            /** Timescale */
+            timescale?: ("fast_hours" | "medium_days" | "slow_months") | null;
             /** Title */
             title: string | null;
         };
@@ -1881,6 +1883,8 @@ export interface components {
             sphere: "work" | "finance" | "documents" | "relationships" | "sport" | "communication" | "health" | "home_family" | "travel" | "creativity" | "study" | "friends_goals";
             summary?: components["schemas"]["TodayConvergenceSummary"] | null;
             time: components["schemas"]["TodayConvergenceEventTime"];
+            /** Timescale */
+            timescale?: ("fast_hours" | "medium_days" | "slow_months") | null;
         };
         /** TodayConvergenceLookahead */
         TodayConvergenceLookahead: {
@@ -1924,6 +1928,8 @@ export interface components {
             sphere: "work" | "finance" | "documents" | "relationships" | "sport" | "communication" | "health" | "home_family" | "travel" | "creativity" | "study" | "friends_goals";
             summary?: components["schemas"]["TodayConvergenceSummary"] | null;
             time: components["schemas"]["TodayConvergenceEventTime"];
+            /** Timescale */
+            timescale?: ("fast_hours" | "medium_days" | "slow_months") | null;
         };
         /** TodayConvergenceNarrativeClaim */
         TodayConvergenceNarrativeClaim: {

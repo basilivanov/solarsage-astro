@@ -1,22 +1,22 @@
 # ############################################################################
 # AI_HEADER: MODULE_PROFILE_SERVICE
-# ROLE: Read/write user_profiles + user upsert + invalidation marker.
+# ROLE: Read/write user_profiles + user upsert.
 # DEPENDENCIES: sqlalchemy.ext.asyncio, app.db.models, app.schemas.profile
-# GRACE_ANCHORS: [USER_UPSERT, PROFILE_READ, PROFILE_WRITE, INVALIDATION_MARKER]
+# GRACE_ANCHORS: [USER_UPSERT, PROFILE_READ, PROFILE_WRITE]
 # ############################################################################
 
 # START_MODULE_CONTRACT: M-PROFILE.service
 # purpose: Service-layer helpers for the auth+profile routes:
 #   - get_or_create_user() upserts a User by tg_user_id (stable across logins)
 #   - read_profile() returns (and lazily creates) the user_profiles row
-#   - update_profile() applies a partial ProfileWrite + marks dirty
+#   - update_profile() applies a partial ProfileWrite
 #   - missing_onboarding_fields() checks base onboarding completeness
 # owns:
 #   - apps/api/app/services/profile_service.py
 # inputs:
 #   - AsyncSession, TelegramUser, ProfileWrite
 # outputs:
-#   - User, UserProfile, missing_onboarding_fields, mark_profile_dirty(user_id)
+#   - User, UserProfile, missing_onboarding_fields
 #   - InvalidBirthTimeState for stable profile-wire validation failures
 # invariants:
 #   - get_or_create_user is idempotent: same tg_user_id never produces two rows
@@ -41,14 +41,12 @@
 #   - update_profile
 #   - InvalidBirthTimeState
 #   - missing_onboarding_fields
-#   - mark_profile_dirty
 # semantic_blocks:
 #   - USER_UPSERT: get_or_create_user by tg_user_id
 #   - PROFILE_READ: read_profile (lazy create)
 #   - PROFILE_WRITE: update_profile (partial)
 #   - BIRTH_TIME_STATE: merged exact/bucket/unknown validation
 #   - BASE_ONBOARDING_CHECK: missing_onboarding_fields helper
-#   - INVALIDATION_MARKER: mark_profile_dirty stub (UC-PROFILE-EDIT)
 # owned_tests:
 #   - apps/api/tests/test_profile_endpoints.py
 #   - apps/api/tests/test_profile_readiness.py
@@ -299,15 +297,15 @@ async def update_profile(
 ) -> UserProfile:
     # START_FUNCTION_CONTRACT: F-M-PROFILE.service.update_profile
     # purpose: Validate merged birth-time state, then apply partial profile
-    #   update and mark cache as dirty.
+    #   update.
     # inputs: db (AsyncSession), user_id (UUID), payload (ProfileWrite)
     # returns: updated UserProfile
     # side_effects: validates and updates profile row, sets is_onboarded if
-    #   conditions met, emits safe profile events, marks cache dirty
+    #   conditions met, emits safe profile events
     # emitted_logs: profile.updated, profile.update_failed
     # error_behavior: DB errors propagate
     # END_FUNCTION_CONTRACT: F-M-PROFILE.service.update_profile
-    """Apply a partial profile update + mark the user as cache-dirty."""
+    """Apply a partial profile update."""
     profile = await read_profile(db, user_id)
 
     data = payload.model_dump(exclude_unset=True, by_alias=False)
@@ -369,28 +367,5 @@ async def update_profile(
             "profile.updated",
             payload={"changed_fields": _profile_changed_fields(data)},
         )
-    mark_profile_dirty(user_id)
     return profile
 # END_BLOCK: PROFILE_WRITE
-
-
-# START_BLOCK: INVALIDATION_MARKER
-def mark_profile_dirty(user_id: uuid.UUID) -> None:
-    # START_FUNCTION_CONTRACT: F-M-PROFILE.service.mark_profile_dirty
-    # purpose: Mark user's cached payloads as dirty (stub).
-    # inputs: user_id (UUID)
-    # returns: None
-    # side_effects: none (stub for W-CACHE)
-    # emitted_logs: none (TODO: W-1.6)
-    # error_behavior: never raises
-    # END_FUNCTION_CONTRACT: F-M-PROFILE.service.mark_profile_dirty
-    """UC-PROFILE-EDIT invalidation hook (W-1.2 stub).
-
-    When the cache layer lands (W-CACHE), this function will evict per-user
-    cached payloads. For now it is intentionally a no-op so that callers
-    can wire the call site once and never have to be revisited.
-    """
-    # TODO(W-CACHE): evict cached day/calendar payloads for user_id.
-    # TODO(W-1.6): log.event("profile.invalidate_caches.requested", {user_id_hash})
-    return None
-# END_BLOCK: INVALIDATION_MARKER

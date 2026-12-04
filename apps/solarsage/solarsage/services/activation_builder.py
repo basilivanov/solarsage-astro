@@ -1,7 +1,7 @@
 # ############################################################################
 # AI_HEADER: MODULE_SIDECAR_ACTIVATION_BUILDER — sidecar activation layer builder.
 # ROLE: High-precision transit (aspects + stations), profection, firdar, return,
-#       and eclipse activation extraction (al-2.0 / ss-calc-2.2.0).
+#       and eclipse activation extraction (al-2.0 / ss-calc-2.3.0).
 #       Supports transit_to_natal, transit_to_angle, planetary_station,
 #       annual_profection, firdar_major, firdar_minor, solar_return, and
 #       eclipse_window.
@@ -1291,7 +1291,8 @@ def _append_transit_aspect_activations(
                         day_min_orb = 0.0
 
                 orb = round(diff_at_noon if diff_at_noon <= max_orb else day_min_orb, 4)
-                orb_factor = max(0.0, 1.0 - orb / max_orb)
+                strength_orb = round(min(diff_at_noon, day_min_orb), 4)
+                orb_factor = max(0.0, 1.0 - strength_orb / max_orb)
                 strength = round(min(1.0, aspect_weight * orb_factor), 4)
 
                 if timing_result:

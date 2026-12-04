@@ -469,7 +469,12 @@ def _layer_observations(
 _ROLE_ORDER = ("anchor_today", "supporting", "background", "unrelated")
 
 def _is_time_sensitive_target(observations: Sequence[_Observation]) -> bool:
-    return any(observation.target_type in {"house", "angle", "lot"} for observation in observations)
+    return any(
+        observation.target_type in {"house", "angle", "lot"}
+        or observation.technique == "figure_completion"
+        or observation.event_class == "figure_completion"
+        for observation in observations
+    )
 
 
 def _sect_is_stable(observations: Sequence[_Observation]) -> bool:
@@ -638,22 +643,31 @@ def _representative_fact(
         else:
             active_from_date = observed_active_from
         if observation.technique in {"eclipse_window", "planetary_station"}:
-            if observed_date == target_date or observation.phase == "exact":
+            if observed_date == target_date:
                 role = "anchor_today"
             else:
                 role = "supporting"
         elif observation.technique == "annual_profection":
             role = "background"
-        elif observed_date == target_date or (
-            observed_date is None and active_from_date == target_date
+        elif (
+            observation.technique_family == "firdar"
+            or observation.event_class == "timelord_period_change"
+            or observation.technique == "monthly_profection"
         ):
+            if observed_date == target_date or (observed_date is None and active_from_date == target_date):
+                role = "anchor_today"
+            elif observation.phase in {"background", "period"}:
+                role = "background"
+            elif observation.phase in {"applying", "separating", "exact"}:
+                role = "supporting"
+            else:
+                role = "unrelated"
+        elif observed_date == target_date:
             role = "anchor_today"
         elif observation.phase in {"background", "period"}:
             role = "background"
-        elif observation.phase in {"applying", "separating"}:
+        elif observation.phase in {"applying", "separating", "exact"}:
             role = "supporting"
-        elif observation.phase == "exact":
-            role = "anchor_today"
         else:
             role = "unrelated"
         roles.append(role)

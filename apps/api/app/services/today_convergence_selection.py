@@ -347,9 +347,7 @@ def _is_applying(unit: CanonicalUnit) -> bool:
 
 
 def _is_fresh(unit: CanonicalUnit, target_date: date, local_zone: ZoneInfo) -> bool:
-    if unit.exact_at is not None:
-        return unit_is_exact_today(unit, target_date, local_zone)
-    return unit.temporal_role == "anchor_today"
+    return unit_is_exact_today(unit, target_date, local_zone)
 
 
 def _is_moon_unit(unit: CanonicalUnit) -> bool:
@@ -378,8 +376,6 @@ def _is_quiet_impulse_eligible(unit: CanonicalUnit, target_date: date, local_zon
     if unit.source_key in _MEDIUM_PLANET_SOURCES:
         return exact_today or (_is_applying(unit) and unit.orb is not None and unit.orb <= 1.0)
     if _is_moon_unit(unit):
-        if unit.exact_at is None:
-            return unit.temporal_role == "anchor_today" and (unit.orb is None or unit.orb <= 1.5)
         return unit_is_exact_today(unit, target_date, local_zone) and (unit.orb is None or unit.orb <= 1.5)
     return exact_today
 

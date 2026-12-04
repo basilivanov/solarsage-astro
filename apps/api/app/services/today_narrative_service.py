@@ -70,7 +70,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import date, datetime, timezone as dt_timezone
+from datetime import date, datetime
 from enum import StrEnum
 from functools import lru_cache
 from math import isfinite
@@ -492,14 +492,6 @@ def _part_of_day(hour: int) -> str:
     return "evening"
 
 
-def _midpoint(first: datetime, second: datetime) -> datetime:
-    """Return the absolute-window midpoint in the first instant's timezone."""
-
-    first_utc = first.astimezone(dt_timezone.utc)
-    second_utc = second.astimezone(dt_timezone.utc)
-    return (first_utc + (second_utc - first_utc) / 2).astimezone(first.tzinfo)
-
-
 # START_BLOCK: EVENT_TIME
 def _event_time(unit: Mapping[str, Any], birth_mode: str, timezone: ZoneInfo) -> dict[str, Any]:
     """Project one factor window into the deterministic public EventTime shape."""
@@ -515,71 +507,65 @@ def _event_time(unit: Mapping[str, Any], birth_mode: str, timezone: ZoneInfo) ->
     )
 
     if birth_mode == "exact":
-        peak = _local_time(exact_at, timezone, "event_time_exact_missing") if isinstance(exact_at, datetime) else None
-        if peak is None and isinstance(active_from, datetime) and isinstance(active_until, datetime):
-            peak = _midpoint(
-                _local_time(active_from, timezone, "event_time_exact_window"),
-                _local_time(active_until, timezone, "event_time_exact_window"),
+        if isinstance(exact_at, datetime):
+            peak = _local_time(exact_at, timezone, "event_time_exact_missing")
+            local_start = (
+                _local_time(active_from, timezone, "event_time_exact_window")
+                if isinstance(active_from, datetime)
+                else None
             )
-        if peak is None:
-            if type(exact_at) is date or type(active_from) is date or type(active_until) is date:
-                return {
-                    "mode": "date",
-                    "peak": None,
-                    "start": None,
-                    "end": None,
-                    "peakAt": None,
-                    "startAt": None,
-                    "endAt": None,
-                    "partOfDay": None,
-                }
-            raise _NarrativeInputError("event_time_exact_missing")
-        local_start = _local_time(active_from, timezone, "event_time_exact_window") if isinstance(active_from, datetime) else None
-        local_end = _local_time(active_until, timezone, "event_time_exact_window") if isinstance(active_until, datetime) else None
-        return {
-            "mode": "exact",
-            "peak": peak.strftime("%H:%M"),
-            "start": None if local_start is None else local_start.strftime("%H:%M"),
-            "end": None if local_end is None else local_end.strftime("%H:%M"),
-            "peakAt": peak.isoformat(),
-            "startAt": None if local_start is None else local_start.isoformat(),
-            "endAt": None if local_end is None else local_end.isoformat(),
-            "partOfDay": None,
-        }
-
-    if birth_mode == "bucket":
-        peak = _local_time(exact_at, timezone, "event_time_bucket_missing") if isinstance(exact_at, datetime) else None
-        if peak is None and isinstance(active_from, datetime) and isinstance(active_until, datetime):
-            peak = _midpoint(
-                _local_time(active_from, timezone, "event_time_bucket_window"),
-                _local_time(active_until, timezone, "event_time_bucket_window"),
+            local_end = (
+                _local_time(active_until, timezone, "event_time_exact_window")
+                if isinstance(active_until, datetime)
+                else None
             )
-        if peak is None:
-            if type(exact_at) is date or type(active_from) is date or type(active_until) is date:
-                return {
-                    "mode": "date",
-                    "peak": None,
-                    "start": None,
-                    "end": None,
-                    "peakAt": None,
-                    "startAt": None,
-                    "endAt": None,
-                    "partOfDay": None,
-                }
-            raise _NarrativeInputError("event_time_bucket_missing")
-        return {
-            "mode": "partofday",
-            "peak": None,
-            "start": None,
-            "end": None,
-            "peakAt": None,
-            "startAt": None,
-            "endAt": None,
-            "partOfDay": _part_of_day(peak.hour),
-        }
+            return {
+                "mode": "exact",
+                "peak": peak.strftime("%H:%M"),
+                "start": None if local_start is None else local_start.strftime("%H:%M"),
+                "end": None if local_end is None else local_end.strftime("%H:%M"),
+                "peakAt": peak.isoformat(),
+                "startAt": None if local_start is None else local_start.isoformat(),
+                "endAt": None if local_end is None else local_end.isoformat(),
+                "partOfDay": None,
+            }
+        if isinstance(active_from, datetime) or isinstance(active_until, datetime):
+            local_start = (
+                _local_time(active_from, timezone, "event_time_exact_window")
+                if isinstance(active_from, datetime)
+                else None
+            )
+            local_end = (
+                _local_time(active_until, timezone, "event_time_exact_window")
+                if isinstance(active_until, datetime)
+                else None
+            )
+            return {
+                "mode": "exact",
+                "peak": None,
+                "start": None if local_start is None else local_start.strftime("%H:%M"),
+                "end": None if local_end is None else local_end.strftime("%H:%M"),
+                "peakAt": None,
+                "startAt": None if local_start is None else local_start.isoformat(),
+                "endAt": None if local_end is None else local_end.isoformat(),
+                "partOfDay": None,
+            }
+        if type(exact_at) is date or type(active_from) is date or type(active_until) is date:
+            return {
+                "mode": "date",
+                "peak": None,
+                "start": None,
+                "end": None,
+                "peakAt": None,
+                "startAt": None,
+                "endAt": None,
+                "partOfDay": None,
+            }
+        raise _NarrativeInputError("event_time_exact_missing")
 
     if isinstance(exact_at, datetime):
-        local_exact = _local_time(exact_at, timezone, "event_time_unknown")
+        reason = "event_time_bucket" if birth_mode == "bucket" else "event_time_unknown"
+        local_exact = _local_time(exact_at, timezone, reason)
         return {
             "mode": "partofday",
             "peak": None,
@@ -590,7 +576,7 @@ def _event_time(unit: Mapping[str, Any], birth_mode: str, timezone: ZoneInfo) ->
             "endAt": None,
             "partOfDay": _part_of_day(local_exact.hour),
         }
-    if isinstance(exact_at, date):
+    if isinstance(exact_at, date) or isinstance(active_from, date) or isinstance(active_until, date):
         return {
             "mode": "date",
             "peak": None,
@@ -601,33 +587,7 @@ def _event_time(unit: Mapping[str, Any], birth_mode: str, timezone: ZoneInfo) ->
             "endAt": None,
             "partOfDay": None,
         }
-    if isinstance(active_from, datetime) and isinstance(active_until, datetime):
-        midpoint = _midpoint(
-            _local_time(active_from, timezone, "event_time_unknown_window"),
-            _local_time(active_until, timezone, "event_time_unknown_window"),
-        )
-        return {
-            "mode": "partofday",
-            "peak": None,
-            "start": None,
-            "end": None,
-            "peakAt": None,
-            "startAt": None,
-            "endAt": None,
-            "partOfDay": _part_of_day(midpoint.hour),
-        }
-    if isinstance(active_from, date) or isinstance(active_until, date):
-        return {
-            "mode": "date",
-            "peak": None,
-            "start": None,
-            "end": None,
-            "peakAt": None,
-            "startAt": None,
-            "endAt": None,
-            "partOfDay": None,
-        }
-    raise _NarrativeInputError("event_time_unknown_missing")
+    raise _NarrativeInputError("event_time_bucket_missing" if birth_mode == "bucket" else "event_time_unknown_missing")
 
 
 # END_BLOCK: EVENT_TIME

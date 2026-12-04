@@ -54,5 +54,6 @@ def test_canon_validation_runs_at_startup() -> None:
     If a canon file were missing, the app import would fail."""
     from app.services.canon_service import CANON_VERSIONS
     assert "spheres" in CANON_VERSIONS
+    assert "dignities" in CANON_VERSIONS
+    assert "aspect_rules" in CANON_VERSIONS
     assert "activation_rules" in CANON_VERSIONS
-    assert "scoring_v2" in CANON_VERSIONS

@@ -927,3 +927,132 @@ def test_non_exact_control_grid_unanimous_exact_date_preserves_exact_at_and_anch
     assert fact.active_from == date(2026, 10, 5)
     assert fact.active_until == date(2026, 10, 7)
     assert fact.active_from <= fact.exact_at <= fact.active_until
+
+
+def test_transit_window_onset_without_exact_at_stays_supporting_while_timelord_period_is_anchor() -> None:
+    for mode, bucket in (("exact", None), ("bucket", "morning")):
+        resolved = resolution(mode, bucket)
+        transit_onset = [
+            activation(
+                id=f"onset-{idx}",
+                technique="transit_to_natal",
+                technique_family="transit",
+                source_planet="JUPITER",
+                target_key="SATURN",
+                target_planet="SATURN",
+                aspect="trine",
+                kind="trine",
+                orb=2.2,
+                applying=True,
+                active_from="2026-07-31T08:00:00+00:00",
+                exact_at=None,
+                active_until="2026-08-03T08:00:00+00:00",
+                phase="applying",
+                debug={"max_orb": 5.0, "target_speed_deg_per_hour": 0.0},
+            )
+            for idx in range(len(resolved.control_times))
+        ]
+        unsolved_exact = [
+            activation(
+                id=f"unsolved-{idx}",
+                technique="transit_to_natal",
+                technique_family="transit",
+                source_planet="MARS",
+                target_key="VENUS",
+                target_planet="VENUS",
+                aspect="square",
+                kind="square",
+                orb=0.2,
+                applying=False,
+                active_from="2026-07-31T08:00:00+00:00",
+                exact_at=None,
+                active_until="2026-08-01T08:00:00+00:00",
+                phase="exact",
+                debug={"max_orb": 5.0, "target_speed_deg_per_hour": 0.0},
+            )
+            for idx in range(len(resolved.control_times))
+        ]
+        timelord_onset = [
+            activation(
+                id=f"firdar-{idx}",
+                technique="firdar_major",
+                technique_family="firdar",
+                kind="major_period_lord",
+                aspect=None,
+                orb=None,
+                active_from="2026-07-31",
+                exact_at=None,
+                active_until="2027-07-31",
+                phase="period",
+                debug={"is_day_birth": True},
+            )
+            for idx in range(len(resolved.control_times))
+        ]
+        station_without_exact_at = [
+            activation(
+                id=f"station-no-exact-{idx}",
+                technique="planetary_station",
+                technique_family="transit",
+                source_planet="MERCURY",
+                target_key="MERCURY",
+                kind="station_retrograde",
+                aspect=None,
+                orb=None,
+                active_from="2026-07-31T08:00:00+00:00",
+                exact_at=None,
+                active_until="2026-08-01T08:00:00+00:00",
+                phase="exact",
+                debug={"station_direction": "retrograde", "station_sign": "Leo"},
+            )
+            for idx in range(len(resolved.control_times))
+        ]
+        result = build_birth_time_facts(
+            resolved,
+            samples_for(
+                resolved,
+                [
+                    [transit_onset[idx], unsolved_exact[idx], timelord_onset[idx], station_without_exact_at[idx]]
+                    for idx in range(len(resolved.control_times))
+                ],
+            ),
+        )
+        by_prov = {item.provenance_ids[0]: item for item in result.facts}
+        assert by_prov["onset-0"].temporal_role == "supporting"
+        assert by_prov["onset-0"].exact_at is None
+        assert by_prov["unsolved-0"].temporal_role == "supporting"
+        assert by_prov["unsolved-0"].exact_at is None
+        assert by_prov["firdar-0"].temporal_role == "anchor_today"
+        assert by_prov["station-no-exact-0"].temporal_role == "supporting"
+        assert by_prov["station-no-exact-0"].exact_at is None
+
+
+@pytest.mark.parametrize(("mode", "bucket"), [("bucket", "morning"), ("unknown", None)])
+def test_figure_completion_activation_is_excluded_in_non_exact_birth_time_modes(
+    mode: str,
+    bucket: str | None,
+) -> None:
+    resolved = resolution(mode, bucket)
+    rows = [
+        [
+            activation(
+                id=f"fig-{idx}",
+                technique="figure_completion",
+                technique_family="transit",
+                target_type="planet",
+                target_key="SUN",
+                kind="figure_completion",
+                source_planet="MARS",
+                aspect=None,
+                orb=0.2,
+                exact_at=None,
+                active_from="2026-07-31",
+                active_until="2026-07-31",
+                phase="exact",
+                debug={"figure_name": "Большой трин", "max_orb": 1.0, "target_speed_deg_per_hour": 0.0},
+            )
+        ]
+        for idx in range(len(resolved.control_times))
+    ]
+    result = build_birth_time_facts(resolved, samples_for(resolved, rows))
+    assert result.facts == ()
+    assert reason_counts(result) == {"birth_time_sensitive_target": 1}

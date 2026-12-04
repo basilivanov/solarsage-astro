@@ -40,6 +40,7 @@ from app.services.today_convergence_units import (
     ExclusionReason,
     RawPhysicalFact,
     build_canonical_unit,
+    classify_unit_timescale,
 )
 
 
@@ -692,3 +693,109 @@ def test_day_min_orb_passes_evening_exact_peak_and_falls_back_safely() -> None:
         fact(source_key="Transit_MOON", target_key="Natal_PLUTO", aspect_type="SQUARE", orb=3.7, day_min_orb=nan),
         ExclusionReason.ORB_RATIO_EXCEEDED,
     )
+
+
+def test_classify_unit_timescale_handles_units_facts_and_serialized_dicts() -> None:
+    moon_unit = build_canonical_unit(fact(source_key="Transit_MOON", orb=1.0), CANON).unit
+    venus_unit = build_canonical_unit(fact(source_key="Transit_VENUS", orb=1.0), CANON).unit
+    saturn_unit = build_canonical_unit(fact(source_key="Transit_SATURN", orb=1.0), CANON).unit
+    assert moon_unit is not None and venus_unit is not None and saturn_unit is not None
+
+    assert classify_unit_timescale(moon_unit) == "fast_hours"
+    assert classify_unit_timescale(venus_unit) == "medium_days"
+    assert classify_unit_timescale(saturn_unit) == "slow_months"
+
+    # RawPhysicalFact and lunar return override (lunar_return stays medium_days even with source MOON)
+    lunar_ret = fact(
+        technique="lunar_return",
+        technique_family="lunar_return",
+        source_key="MOON",
+        target_key="SUN",
+        aspect_type=None,
+        orb=None,
+        event_class="lunar_return",
+    )
+    solar_ret = fact(
+        technique="solar_return",
+        technique_family="return",
+        source_key="SUN",
+        target_key="SUN",
+        aspect_type=None,
+        orb=None,
+        event_class="solar_return",
+    )
+    firdar = fact(
+        technique="firdar_minor",
+        technique_family="firdar",
+        source_key="MOON",
+        target_key="MOON",
+        aspect_type=None,
+        orb=None,
+        event_class="timelord_period_change",
+    )
+    assert classify_unit_timescale(lunar_ret) == "medium_days"
+    assert classify_unit_timescale(solar_ret) == "slow_months"
+    assert classify_unit_timescale(firdar) == "slow_months"
+
+    # Serialized camelCase & snake_case factor dicts + unknown synthetic dict
+    assert classify_unit_timescale({"sourceKey": "Transit_MOON", "eventClass": "aspect"}) == "fast_hours"
+    assert classify_unit_timescale({"sourceKey": "Transit_MERCURY", "eventClass": "aspect"}) == "medium_days"
+    assert classify_unit_timescale({"eventClass": "monthly_profection", "sourceKey": "SUN"}) == "slow_months"
+    assert classify_unit_timescale({"event_class": "eclipse_window", "source_key": "ECLIPSE"}) == "slow_months"
+    assert classify_unit_timescale({"semanticKey": "solar_return:sun", "sourceKey": "SUN"}) == "slow_months"
+    assert classify_unit_timescale({"source_key": "CHIRON", "event_class": "aspect"}) == "slow_months"
+    assert classify_unit_timescale({"source_key": "activation-1", "event_class": "aspect"}) is None
+
+
+@pytest.mark.parametrize("birth_time_mode", ["bucket", "unknown"])
+def test_figure_completion_house_and_angle_are_time_sensitive_even_if_marked_robust(
+    birth_time_mode: str,
+) -> None:
+    for sensitive_fact in (
+        fact(
+            technique="figure_completion",
+            technique_family="transit",
+            source_key="Transit_MARS",
+            target_key="Natal_SUN",
+            aspect_type=None,
+            orb=0.2,
+            event_class="figure_completion",
+            birth_time_mode=birth_time_mode,
+            birth_time_robustness="robust",
+            figure_name="Большой трин",
+        ),
+        fact(
+            technique="transit_to_angle",
+            source_key="Transit_JUPITER",
+            target_key="ASC",
+            target_type="angle",
+            orb=0.5,
+            birth_time_mode=birth_time_mode,
+            birth_time_robustness="robust",
+        ),
+        fact(
+            technique="transit_to_house",
+            source_key="Transit_JUPITER",
+            target_key="10",
+            target_type="house",
+            house=10,
+            orb=0.5,
+            birth_time_mode=birth_time_mode,
+            birth_time_robustness="robust",
+        ),
+    ):
+        res = build_canonical_unit(sensitive_fact, CANON)
+        assert res.unit is not None
+        assert res.exclusion_reason == ExclusionReason.TIME_SENSITIVE_BIRTH_TIME
+        assert res.unit.evidence_eligible is False
+        assert res.unit.impulse_eligible is False
+        assert res.unit.rare_anchor_eligible is False
+        assert res.unit.hero_confirmation_eligible is False
+
+    planet_ok = build_canonical_unit(
+        fact(birth_time_mode=birth_time_mode, birth_time_robustness="robust"),
+        CANON,
+    )
+    assert planet_ok.unit is not None
+    assert planet_ok.exclusion_reason is None
+    assert planet_ok.unit.evidence_eligible is True

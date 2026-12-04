@@ -19,6 +19,7 @@
 
 # START_MODULE_MAP: M-SCHEMAS-TODAY-CONVERGENCE
 # public_entrypoints:
+#   - EventTimescale
 #   - TodayConvergencePayload
 #   - TodayConvergenceBirthCapabilities
 #   - TodayConvergenceBirthTime
@@ -46,7 +47,7 @@
 from __future__ import annotations
 
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timezone as dt_timezone
 from typing import Any, ClassVar, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -82,6 +83,7 @@ EventTimeMode = Literal["exact", "partofday", "date"]
 PartOfDay = Literal["night", "morning", "day", "evening"]
 PeriodKind = Literal["active_period", "no_strong_accent"]
 SnapshotImpressionSurface = Literal["day", "lookahead"]
+EventTimescale = Literal["fast_hours", "medium_days", "slow_months"]
 
 
 # START_BLOCK: SNAPSHOT_IMPRESSION_REQUEST
@@ -228,9 +230,14 @@ class TodayConvergenceEventTime(CamelModel):
         for value in absolute_instants:
             if value is not None and (value.tzinfo is None or value.utcoffset() is None):
                 _fail("event_time_absolute_timezone")
-        if self.start_at is not None and self.peak_at is not None and self.start_at > self.peak_at:
+        start_utc = self.start_at.astimezone(dt_timezone.utc) if self.start_at is not None else None
+        peak_utc = self.peak_at.astimezone(dt_timezone.utc) if self.peak_at is not None else None
+        end_utc = self.end_at.astimezone(dt_timezone.utc) if self.end_at is not None else None
+        if start_utc is not None and peak_utc is not None and start_utc > peak_utc:
             _fail("event_time_absolute_order")
-        if self.peak_at is not None and self.end_at is not None and self.peak_at > self.end_at:
+        if peak_utc is not None and end_utc is not None and peak_utc > end_utc:
+            _fail("event_time_absolute_order")
+        if start_utc is not None and end_utc is not None and start_utc > end_utc:
             _fail("event_time_absolute_order")
 
         if self.mode == "exact":
@@ -263,6 +270,7 @@ class TodayConvergenceEvent(CamelModel):
     polarity: Polarity
     evidence_level: EvidenceLevel
     time: TodayConvergenceEventTime
+    timescale: EventTimescale | None = None
     source_ids: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
@@ -305,6 +313,7 @@ class TodayConvergenceMainEvent(CamelModel):
     polarity: Polarity
     evidence_level: EvidenceLevel
     time: TodayConvergenceEventTime
+    timescale: EventTimescale | None = None
     summary: TodayConvergenceSummary | None = None
     meaning: TodayConvergenceNarrativeClaim | None = None
     action: TodayConvergenceNarrativeClaim | None = None
@@ -323,6 +332,7 @@ class TodayConvergenceImpulse(CamelModel):
     polarity: Polarity
     evidence_level: EvidenceLevel
     time: TodayConvergenceEventTime
+    timescale: EventTimescale | None = None
     summary: TodayConvergenceSummary | None = None
     meaning: TodayConvergenceNarrativeClaim | None = None
     action: TodayConvergenceNarrativeClaim | None = None
@@ -549,6 +559,7 @@ class TodayConvergencePayload(CamelModel):
 
 __all__ = [
     "CanonicalSphere",
+    "EventTimescale",
     "TodayConvergenceBirthCapabilities",
     "TodayConvergenceBirthTime",
     "TodayConvergencePreviewTeaser",

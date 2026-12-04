@@ -44,7 +44,7 @@ import json
 from dataclasses import dataclass
 from datetime import date, datetime
 from math import isfinite
-from typing import Literal, Sequence
+from typing import Any, Literal, Mapping, Sequence
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.services.today_convergence_canon import (
@@ -71,16 +71,78 @@ _SLOW_TRANSIT_CORE_SOURCES = frozenset({"JUPITER", "SATURN", "URANUS", "NEPTUNE"
 _FAST_OR_MEDIUM_TRIGGER_SOURCES = frozenset({"MOON", "MERCURY", "VENUS", "SUN", "MARS"})
 _V3_SPECIAL_HERO_CLASSES = frozenset({"eclipse_window", "figure_completion", "planetary_station"})
 _PUBLIC_POLARITIES = frozenset({"supportive", "tense", "mixed"})
+_PERIOD_TIMELORD_CLASSES = frozenset({"timelord_period_change", "annual_profection", "monthly_profection"})
+_PERIOD_TIMELORD_HORIZONS = frozenset({"firdar", "profection"})
+_POINT_ALIASES = {
+    "NORTHNODE": "NORTH_NODE",
+    "NORTH NODE": "NORTH_NODE",
+    "SOUTHNODE": "SOUTH_NODE",
+    "SOUTH NODE": "SOUTH_NODE",
+    "DESC": "DSC",
+}
 
 
-def _clean_point_key(value: str | None) -> str | None:
+def _clean_point_key(value: Any) -> str | None:
     if not isinstance(value, str):
         return None
     cleaned = value.strip().upper()
     for prefix in ("TRANSIT_", "NATAL_"):
         if cleaned.startswith(prefix):
             cleaned = cleaned[len(prefix):]
+    cleaned = _POINT_ALIASES.get(cleaned, cleaned)
     return cleaned or None
+
+
+def _unit_field(
+    unit: CanonicalUnit | Mapping[str, Any],
+    snake: str,
+    camel: str | None = None,
+    default: Any = None,
+) -> Any:
+    if isinstance(unit, Mapping):
+        if snake in unit:
+            return unit[snake]
+        if camel is not None and camel in unit:
+            return unit[camel]
+        return default
+    return getattr(unit, snake, default)
+
+
+def _unit_text(unit: CanonicalUnit | Mapping[str, Any], snake: str, camel: str | None = None) -> str | None:
+    value = _unit_field(unit, snake, camel)
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip().lower()
+    return cleaned or None
+
+
+def _parse_window_value(value: Any) -> date | datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value
+    if type(value) is date:
+        return value
+    if isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return None
+        if "T" in raw or " " in raw:
+            try:
+                return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            except ValueError:
+                return None
+        try:
+            return date.fromisoformat(raw)
+        except ValueError:
+            return None
+    return None
+
+
+def _is_period_timelord(unit: CanonicalUnit | Mapping[str, Any]) -> bool:
+    event_class = _unit_text(unit, "event_class", "eventClass")
+    horizon = _unit_text(unit, "technique_horizon", "techniqueHorizon")
+    return event_class in _PERIOD_TIMELORD_CLASSES or horizon in _PERIOD_TIMELORD_HORIZONS
 
 
 def extract_timelords(units: Sequence[CanonicalUnit]) -> tuple[str | None, frozenset[str]]:
@@ -121,14 +183,17 @@ def extract_timelords(units: Sequence[CanonicalUnit]) -> tuple[str | None, froze
 
 
 def unit_is_exact_today(
-    unit: CanonicalUnit,
+    unit: CanonicalUnit | Mapping[str, Any],
     target_date: date | None = None,
     local_zone: ZoneInfo | None = None,
 ) -> bool:
     """Return True if a unit is exact on target_date (or exact anchor when target_date is omitted)."""
-    exact_at = unit.exact_at
+    exact_at = _parse_window_value(_unit_field(unit, "exact_at", "exactAt"))
+    temporal_role = _unit_text(unit, "temporal_role", "temporalRole")
     if target_date is None:
-        return unit.temporal_role == "anchor_today"
+        if exact_at is None:
+            return temporal_role == "anchor_today" and _is_period_timelord(unit)
+        return temporal_role == "anchor_today"
     if isinstance(exact_at, datetime):
         if exact_at.tzinfo is None or exact_at.utcoffset() is None:
             raise TodayConvergenceGroupingError("today_convergence_groups:naive_exact_at")
@@ -137,25 +202,28 @@ def unit_is_exact_today(
     if type(exact_at) is date:
         return exact_at == target_date
     if exact_at is None:
-        return unit.temporal_role == "anchor_today"
+        return temporal_role == "anchor_today" and _is_period_timelord(unit)
     return False
 
 
-def _unit_is_applying(unit: CanonicalUnit) -> bool:
-    if unit.applying is True:
+def _unit_is_applying(unit: CanonicalUnit | Mapping[str, Any]) -> bool:
+    applying = _unit_field(unit, "applying")
+    if applying is True:
         return True
-    if unit.applying is False:
+    if applying is False:
         return False
-    return isinstance(unit.phase, str) and "apply" in unit.phase.lower()
+    phase = _unit_field(unit, "phase")
+    return isinstance(phase, str) and "apply" in phase.lower()
 
 
-def _source_weight(unit: CanonicalUnit) -> float:
-    source = _clean_point_key(unit.source_key)
+def _source_weight(unit: CanonicalUnit | Mapping[str, Any]) -> float:
+    source = _clean_point_key(_unit_field(unit, "source_key", "sourceKey"))
+    event_class = _unit_text(unit, "event_class", "eventClass")
     if source in _OUTER_SOURCES:
         return _OUTER_SOURCE_WEIGHT
     if (
         source in _SLOW_OR_SPECIAL_SOURCES
-        or unit.event_class in {"eclipse_window", "figure_completion"}
+        or event_class in {"eclipse_window", "figure_completion"}
     ):
         return _SLOW_SOURCE_WEIGHT
     if source in _MEDIUM_SOURCES:
@@ -168,7 +236,7 @@ def _source_weight(unit: CanonicalUnit) -> float:
 
 
 def unit_effective_score(
-    unit: CanonicalUnit,
+    unit: CanonicalUnit | Mapping[str, Any],
     canon: TodayConvergenceCanon,
     *,
     target_date: date | None = None,
@@ -177,26 +245,43 @@ def unit_effective_score(
     firdar_lords: frozenset[str] = frozenset(),
     active_slow_targets: frozenset[str] = frozenset(),
 ) -> float:
-    """Compute the 3-layer effective score for deterministic v3 ranking."""
-    source = _clean_point_key(unit.source_key)
-    target = _clean_point_key(unit.target_key)
+    """Compute the canonical 3-layer effective score for deterministic v3 ranking."""
+    source = _clean_point_key(_unit_field(unit, "source_key", "sourceKey"))
+    target = _clean_point_key(_unit_field(unit, "target_key", "targetKey"))
+    event_class = _unit_text(unit, "event_class", "eventClass")
     source_w = _source_weight(unit)
+    raw_salience = _unit_field(unit, "target_salience", "targetSalience")
     salience = (
-        float(unit.target_salience)
-        if not isinstance(unit.target_salience, bool)
-        and isinstance(unit.target_salience, (int, float))
-        and isfinite(float(unit.target_salience))
-        and 0.0 <= float(unit.target_salience) <= 1.0
+        float(raw_salience)
+        if not isinstance(raw_salience, bool)
+        and isinstance(raw_salience, (int, float))
+        and isfinite(float(raw_salience))
+        and 0.0 <= float(raw_salience) <= 1.0
         else 0.70
     )
-    if unit.aspect_type:
-        aspect_w = float(canon.aspect_weights.get(unit.aspect_type.strip().upper(), 1.0))
+    raw_aspect = _unit_field(unit, "aspect_type", "aspectType")
+    if isinstance(raw_aspect, str) and raw_aspect.strip():
+        aspect_w = float(canon.aspect_weights.get(raw_aspect.strip().upper(), 1.0))
     else:
         aspect_w = 1.0
-    if unit.orb_ratio is not None and isfinite(float(unit.orb_ratio)):
-        orb_sharpness = max(0.05, 1.0 - float(unit.orb_ratio)) ** 1.5
+    raw_orb_ratio = _unit_field(unit, "orb_ratio", "orbRatio")
+    if (
+        raw_orb_ratio is not None
+        and not isinstance(raw_orb_ratio, bool)
+        and isinstance(raw_orb_ratio, (int, float))
+        and isfinite(float(raw_orb_ratio))
+    ):
+        orb_sharpness = max(0.05, 1.0 - float(raw_orb_ratio)) ** 1.5
     else:
-        orb_sharpness = max(0.0, min(1.0, float(unit.strength)))
+        raw_strength = _unit_field(unit, "strength")
+        strength = (
+            float(raw_strength)
+            if not isinstance(raw_strength, bool)
+            and isinstance(raw_strength, (int, float))
+            and isfinite(float(raw_strength))
+            else 0.70
+        )
+        orb_sharpness = max(0.0, min(1.0, strength))
 
     if unit_is_exact_today(unit, target_date, local_zone):
         phase_factor = 1.25
@@ -212,11 +297,11 @@ def unit_effective_score(
     else:
         timelord_boost = 1.0
 
-    figure_boost = 1.35 if unit.event_class == "figure_completion" else 1.0
+    figure_boost = 1.35 if event_class == "figure_completion" else 1.0
     moon_bonus = (
         0.25
         if source == "MOON"
-        and unit.event_class not in {"figure_completion", "eclipse_window"}
+        and event_class not in {"figure_completion", "eclipse_window"}
         and active_slow_targets
         and target is not None
         and target in active_slow_targets
@@ -462,6 +547,15 @@ def _same_target(left: CanonicalUnit, right: CanonicalUnit) -> bool:
     return bool(left.target_key and right.target_key and left.target_key == right.target_key)
 
 
+def _is_transit_aspect(unit: CanonicalUnit) -> bool:
+    return (
+        unit.technique_horizon == "transit"
+        and isinstance(unit.aspect_type, str)
+        and bool(unit.aspect_type.strip())
+        and unit.event_class is None
+    )
+
+
 def _hero_pair(
     members: Sequence[CanonicalUnit],
     canon: TodayConvergenceCanon,
@@ -490,7 +584,7 @@ def _hero_pair(
                 unit
                 for unit in members
                 if unit.temporal_role == "anchor_today"
-                and (target_date is None or unit.exact_at is None or unit_is_exact_today(unit, target_date, local_zone))
+                and (target_date is None or unit_is_exact_today(unit, target_date, local_zone))
                 and unit.rare_anchor_eligible
                 and _clean_point_key(unit.source_key) not in _FICTIONAL_SOURCES
                 and unit.target_type in canon.hero_target_types
@@ -528,12 +622,13 @@ def _hero_pair(
             if confirmations:
                 return rare, confirmations[0], "high"
 
-    # Branch (a2): tight peak-core slow transit triggered today by fresh fast/medium planet
+    # Branch (a2): tight peak-core slow transit aspect triggered today by fresh fast/medium planet
     slow_peaks = sorted(
         (
             unit
             for unit in members
             if unit.temporal_role != "background"
+            and _is_transit_aspect(unit)
             and _clean_point_key(unit.source_key) in _SLOW_TRANSIT_CORE_SOURCES
             and unit.target_type in canon.hero_target_types
             and unit.orb is not None

@@ -41,6 +41,7 @@ from app.services.today_convergence_ledger import build_canonical_ledger
 from app.services.today_convergence_tone import (
     CanonicalGroupTone,
     TodayConvergenceToneError,
+    bind_canonical_tone_selection,
     compute_canonical_tone,
 )
 from app.services.today_convergence_units import RawPhysicalFact, build_canonical_unit
@@ -363,3 +364,66 @@ def test_invalid_group_reference_is_typed_error() -> None:
 
 def test_tone_record_type_is_public_and_unused_wire_steady_remains_internal() -> None:
     assert CanonicalGroupTone.__name__ == "CanonicalGroupTone"
+
+
+def test_exact_at_none_non_timelord_is_context_not_fresh_day_trigger() -> None:
+    forged_transit = fact(
+        source_key="Transit_JUPITER",
+        target_key="Natal_SATURN",
+        polarity="tense",
+        temporal_role="anchor_today",
+        exact_at=None,
+        active_from=date(2026, 7, 31),
+        active_until=date(2026, 8, 5),
+        strength=0.95,
+    )
+    res_transit = result_for(forged_transit)
+    assert res_transit.day_tone == "steady"
+    assert res_transit.audit.tone_scores.context_tense_units == 1
+    assert res_transit.audit.context_unit_ids == (unit_for(forged_transit).canonical_event_id,)
+    assert res_transit.audit.tone_trigger_keys == ()
+
+    timelord_start = fact(
+        technique="firdar_minor",
+        technique_family="firdar",
+        source_key="SATURN",
+        target_key="Natal_SATURN",
+        aspect_type=None,
+        orb=None,
+        event_class="timelord_period_change",
+        phase="period",
+        temporal_role="anchor_today",
+        exact_at=None,
+        active_from=date(2026, 7, 31),
+        active_until=date(2028, 7, 31),
+        polarity="tense",
+        strength=0.95,
+    )
+    res_timelord = result_for(timelord_start)
+    assert res_timelord.day_tone == "tense"
+    assert res_timelord.audit.context_unit_ids == ()
+
+
+def test_bind_canonical_tone_selection_preserves_tone_and_validates_selection() -> None:
+    tense = fact(source_key="Transit_JUPITER", polarity="tense")
+    supportive = fact(source_key="Transit_SATURN", polarity="supportive", aspect_type="TRINE")
+    ledger = build_canonical_ledger([tense, supportive], CANON)
+    grouping = build_canonical_groups(ledger, CANON)
+    provisional = compute_canonical_tone(ledger, grouping, TARGET_DATE, "UTC", (), CANON)
+    supportive_id = unit_for(supportive).canonical_event_id
+
+    bound = bind_canonical_tone_selection(ledger, provisional, (supportive_id,), CANON)
+    assert bound.day_tone == provisional.day_tone == "mixed"
+    assert bound.group_tones == provisional.group_tones
+    assert bound.audit.tone_scores == provisional.audit.tone_scores
+    assert bound.audit.context_polarity_counts == provisional.audit.context_polarity_counts
+    assert bound.audit.selected_unit_ids == (supportive_id,)
+    assert bound.audit.unit_polarity_counts == (("supportive", 1),)
+    assert bound.audit.legacy_any_selected_tense is False
+
+    with pytest.raises(TodayConvergenceToneError, match="unknown_selected_unit"):
+        bind_canonical_tone_selection(ledger, provisional, ("missing-id",), CANON)
+    with pytest.raises(TodayConvergenceToneError, match="duplicate_selected_unit_id"):
+        bind_canonical_tone_selection(ledger, provisional, (supportive_id, supportive_id), CANON)
+    with pytest.raises(TodayConvergenceToneError, match="provisional_tone"):
+        bind_canonical_tone_selection(ledger, "bad", (), CANON)  # type: ignore[arg-type]

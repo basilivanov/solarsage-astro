@@ -65,7 +65,12 @@ from app.services.today_convergence_canon import (
     load_today_convergence_canon,
     resolve_product_sphere,
 )
+from app.services.today_convergence_groups import (
+    TodayConvergenceGroupingError,
+    unit_effective_score,
+)
 from app.services.today_convergence_titles import build_today_convergence_event_title
+from app.services.today_convergence_units import classify_unit_timescale
 
 
 _FORMULA_VERSION = "today-convergence-3"
@@ -231,14 +236,6 @@ def _part_of_day(hour: int) -> str:
     return "evening"
 
 
-def _midpoint(first: datetime, second: datetime) -> datetime:
-    """Return the absolute-window midpoint in the first instant's timezone."""
-
-    first_utc = first.astimezone(dt_timezone.utc)
-    second_utc = second.astimezone(dt_timezone.utc)
-    return (first_utc + (second_utc - first_utc) / 2).astimezone(first.tzinfo)
-
-
 def _source_datetime(
     unit: Mapping[str, Any],
     field: str,
@@ -249,7 +246,11 @@ def _source_datetime(
         return None
     parsed = _iso_value(raw, f"factor_{field}")
     if isinstance(parsed, datetime):
-        return parsed.astimezone(timezone)
+        local_dt = parsed.astimezone(timezone)
+        offset = local_dt.utcoffset()
+        if offset is None:
+            _fail(f"factor_{field}_timezone")
+        return local_dt.replace(tzinfo=dt_timezone(offset))
     return parsed
 
 
@@ -522,6 +523,7 @@ def _build_deterministic_blocks(
             "polarity": polarity,
             "evidence_level": evidence,
             "time": _event_time(factor_units[event_id], snapshot.birth_time_mode, timezone),
+            "timescale": classify_unit_timescale(factor_units[event_id]),
             "summary": None,
             "meaning": None,
             "action": None,
@@ -546,6 +548,7 @@ def _build_deterministic_blocks(
             "polarity": polarity,
             "evidence_level": evidence,
             "time": _event_time(factor_units[event_id], snapshot.birth_time_mode, timezone),
+            "timescale": classify_unit_timescale(factor_units[event_id]),
             "summary": None,
             "meaning": None,
             "action": None,
@@ -579,6 +582,7 @@ def _build_deterministic_blocks(
             "polarity": presentation.polarity,
             "evidence_level": presentation.evidence_level,
             "time": _event_time(unit, snapshot.birth_time_mode, timezone),
+            "timescale": classify_unit_timescale(unit),
             "source_ids": [source],
         })
     return groups, main_wire, impulses_wire, events
@@ -595,49 +599,27 @@ def _event_time(unit: Mapping[str, Any], birth_mode: object, timezone: ZoneInfo)
     active_until = _source_datetime(unit, "active_until", timezone)
 
     if mode == "exact":
-        exact_peak: datetime | None
         if isinstance(exact_at, datetime):
-            exact_peak = exact_at
-        elif isinstance(active_from, datetime) and isinstance(active_until, datetime):
-            exact_peak = _midpoint(active_from, active_until)
-        elif type(exact_at) is date or type(active_from) is date or type(active_until) is date:
             return {
-                "mode": "date",
-                "peak": None,
-                "start": None,
-                "end": None,
-                "peak_at": None,
-                "start_at": None,
-                "end_at": None,
+                "mode": "exact",
+                "peak": _clock(exact_at),
+                "start": _clock(active_from) if isinstance(active_from, datetime) else None,
+                "end": _clock(active_until) if isinstance(active_until, datetime) else None,
+                "peak_at": exact_at,
+                "start_at": active_from if isinstance(active_from, datetime) else None,
+                "end_at": active_until if isinstance(active_until, datetime) else None,
                 "part_of_day": None,
             }
-        else:
-            _fail("event_time_exact_missing")
-        return {
-            "mode": "exact",
-            "peak": _clock(exact_peak),
-            "start": _clock(active_from) if isinstance(active_from, datetime) else None,
-            "end": _clock(active_until) if isinstance(active_until, datetime) else None,
-            "peak_at": exact_peak,
-            "start_at": active_from if isinstance(active_from, datetime) else None,
-            "end_at": active_until if isinstance(active_until, datetime) else None,
-            "part_of_day": None,
-        }
-
-    if mode == "bucket":
-        bucket_peak: datetime | None = exact_at if isinstance(exact_at, datetime) else None
-        if bucket_peak is None and isinstance(active_from, datetime) and isinstance(active_until, datetime):
-            bucket_peak = _midpoint(active_from, active_until)
-        if bucket_peak is not None:
+        if isinstance(active_from, datetime) or isinstance(active_until, datetime):
             return {
-                "mode": "partofday",
+                "mode": "exact",
                 "peak": None,
-                "start": None,
-                "end": None,
+                "start": _clock(active_from) if isinstance(active_from, datetime) else None,
+                "end": _clock(active_until) if isinstance(active_until, datetime) else None,
                 "peak_at": None,
-                "start_at": None,
-                "end_at": None,
-                "part_of_day": _part_of_day(bucket_peak.hour),
+                "start_at": active_from if isinstance(active_from, datetime) else None,
+                "end_at": active_until if isinstance(active_until, datetime) else None,
+                "part_of_day": None,
             }
         if type(exact_at) is date or type(active_from) is date or type(active_until) is date:
             return {
@@ -650,10 +632,9 @@ def _event_time(unit: Mapping[str, Any], birth_mode: object, timezone: ZoneInfo)
                 "end_at": None,
                 "part_of_day": None,
             }
-        _fail("event_time_bucket_missing")
+        _fail("event_time_exact_missing")
 
-    date_only = exact_at
-    if isinstance(date_only, datetime):
+    if isinstance(exact_at, datetime):
         return {
             "mode": "partofday",
             "peak": None,
@@ -662,9 +643,9 @@ def _event_time(unit: Mapping[str, Any], birth_mode: object, timezone: ZoneInfo)
             "peak_at": None,
             "start_at": None,
             "end_at": None,
-            "part_of_day": _part_of_day(date_only.hour),
+            "part_of_day": _part_of_day(exact_at.hour),
         }
-    if isinstance(date_only, date):
+    if isinstance(exact_at, date) or isinstance(active_from, date) or isinstance(active_until, date):
         return {
             "mode": "date",
             "peak": None,
@@ -675,34 +656,7 @@ def _event_time(unit: Mapping[str, Any], birth_mode: object, timezone: ZoneInfo)
             "end_at": None,
             "part_of_day": None,
         }
-    midpoint = (
-        _midpoint(active_from, active_until)
-        if isinstance(active_from, datetime) and isinstance(active_until, datetime)
-        else None
-    )
-    if midpoint is not None:
-        return {
-            "mode": "partofday",
-            "peak": None,
-            "start": None,
-            "end": None,
-            "peak_at": None,
-            "start_at": None,
-            "end_at": None,
-            "part_of_day": _part_of_day(midpoint.hour),
-        }
-    if isinstance(active_from, date) or isinstance(active_until, date):
-        return {
-            "mode": "date",
-            "peak": None,
-            "start": None,
-            "end": None,
-            "peak_at": None,
-            "start_at": None,
-            "end_at": None,
-            "part_of_day": None,
-        }
-    _fail("event_time_unknown_missing")
+    _fail("event_time_bucket_missing" if mode == "bucket" else "event_time_unknown_missing")
 
 
 # END_BLOCK: EVENT_TIME
@@ -929,40 +883,6 @@ def _period_sphere(
     return None
 
 
-def _factor_unit_score(unit: Mapping[str, Any], lord_of_year: str | None, firdar_lords: set[str]) -> float:
-    source = _clean_point(unit.get("source_key"))
-    target = _clean_point(unit.get("target_key"))
-    event_class = str(unit.get("event_class") or "").lower()
-    if source in {"PLUTO", "NEPTUNE", "URANUS"}:
-        source_w = 1.15
-    elif source in {"SATURN", "JUPITER", "ECLIPSE"} or event_class in {"eclipse_window", "figure_completion"}:
-        source_w = 1.10
-    elif source in {"MARS", "SUN", "VENUS", "MERCURY"}:
-        source_w = 0.95
-    elif source in {"NORTH_NODE", "SOUTH_NODE", "LILITH", "SELENA"}:
-        source_w = 0.90
-    elif source == "MOON":
-        source_w = 0.65
-    else:
-        source_w = 0.85
-    salience_raw = unit.get("target_salience")
-    salience = float(salience_raw) if isinstance(salience_raw, (int, float)) and not isinstance(salience_raw, bool) else 0.70
-    orb_ratio_raw = unit.get("orb_ratio")
-    strength_raw = unit.get("strength")
-    strength = float(strength_raw) if isinstance(strength_raw, (int, float)) and not isinstance(strength_raw, bool) else 0.70
-    orb_sharpness = (
-        max(0.05, 1.0 - float(orb_ratio_raw)) ** 1.5
-        if isinstance(orb_ratio_raw, (int, float)) and not isinstance(orb_ratio_raw, bool)
-        else strength
-    )
-    timelord_boost = (
-        1.35
-        if lord_of_year and (source == lord_of_year or target == lord_of_year)
-        else (1.20 if firdar_lords and (source in firdar_lords or target in firdar_lords) else 1.0)
-    )
-    return source_w * salience * orb_sharpness * timelord_boost
-
-
 def _active_period_context(
     snapshot: TodaySnapshot,
     factor_units: Mapping[str, Mapping[str, Any]],
@@ -1027,7 +947,17 @@ def _active_period_context(
         sphere = _period_sphere(unit, canon)
         if not title or sphere not in _SPHERES:
             continue
-        score = _factor_unit_score(unit, lord_of_year, firdar_lords)
+        try:
+            score = unit_effective_score(
+                unit,
+                canon,
+                target_date=snapshot.target_date,
+                local_zone=timezone,
+                lord_of_year=lord_of_year,
+                firdar_lords=frozenset(firdar_lords),
+            )
+        except TodayConvergenceGroupingError as exc:
+            _fail("period_context_score", exc)
         p1_candidates.append((score, event_id, unit, title, sphere))
 
     if p1_candidates:

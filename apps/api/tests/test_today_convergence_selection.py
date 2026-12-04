@@ -828,4 +828,38 @@ def test_non_exact_disagreeing_control_dates_not_selected_as_fresh_peak_today() 
     assert unanimous_selection.main_event.unit.temporal_role == "anchor_today"
 
 
+def test_exact_at_none_moon_and_supporting_figure_never_become_fresh_impulse_or_main() -> None:
+    forged_moon = fact(
+        source_key="Transit_MOON",
+        target_key="Natal_VENUS",
+        orb=0.2,
+        exact_at=None,
+        active_from=TARGET_DATE,
+        active_until=TARGET_DATE,
+        temporal_role="anchor_today",
+        strength=0.95,
+    )
+    supporting_figure = fact(
+        technique="figure_completion",
+        technique_family="transit",
+        source_key="Transit_PLUTO",
+        target_key="Natal_SUN",
+        aspect_type=None,
+        orb=0.05,
+        event_class="figure_completion",
+        exact_at=None,
+        active_from=TARGET_DATE,
+        active_until=TARGET_DATE,
+        phase="supporting",
+        temporal_role="supporting",
+        birth_time_robustness="time_sensitive",
+        figure_name="Большой трин",
+        strength=0.98,
+    )
+    res = select(forged_moon, supporting_figure)
+    assert res.state == "quiet_day"
+    assert res.main_event is None
+    assert res.impulses == ()
+
+
 # END_BLOCK: VALIDATION

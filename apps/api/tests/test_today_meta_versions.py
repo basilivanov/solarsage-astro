@@ -12,10 +12,10 @@ def test_today_meta_includes_all_canon_versions():
     from app.services.canon_service import get_canon_versions
 
     versions = get_canon_versions()
-    for key in ("spheres", "dignities", "aspect_rules", "activation_rules", "scoring_v2", "day_valence"):
+    for key in ("spheres", "dignities", "aspect_rules", "activation_rules"):
         assert key in versions
     assert versions["spheres"] == "v1"
-    assert len(versions) >= 6
+    assert len(versions) >= 4
 
 
 def test_version_constants_are_explicit():

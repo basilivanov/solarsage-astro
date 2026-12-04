@@ -20,14 +20,17 @@
 
 # START_MODULE_MAP: M-TODAY-CONVERGENCE-UNITS
 # public_entrypoints:
+#   - EventTimescale
 #   - RawPhysicalFact
 #   - CanonicalUnit
 #   - CanonicalUnitBuildResult
 #   - ExclusionReason
 #   - build_canonical_unit
+#   - classify_unit_timescale
 # semantic_blocks:
 #   - RAW_NORMALIZATION: normalize physical fields, windows, provenance, and data quality.
 #   - CANONICAL_IDENTITY: hash normalized physical fields and event-window axes.
+#   - TIMESCALE: classify units or wire factor dicts into fast_hours / medium_days / slow_months.
 #   - ELIGIBILITY: apply explicit canon significance and nested eligibility policies.
 # owned_tests:
 #   - apps/api/tests/test_today_convergence_units.py
@@ -41,7 +44,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from enum import Enum
 from math import isfinite
-from typing import Any, Sequence
+from typing import Any, Literal, Mapping, Sequence
 
 from app.services.today_convergence_canon import (
     TodayConvergenceCanon,
@@ -89,6 +92,45 @@ class ExclusionReason(str, Enum):
 
 
 WindowValue = date | datetime
+EventTimescale = Literal["fast_hours", "medium_days", "slow_months"]
+
+_FAST_HOUR_BODIES = frozenset({"MOON"})
+_MEDIUM_DAY_BODIES = frozenset({"SUN", "MERCURY", "VENUS", "MARS"})
+_SLOW_MONTH_BODIES = frozenset({
+    "JUPITER",
+    "SATURN",
+    "URANUS",
+    "NEPTUNE",
+    "PLUTO",
+    "NORTH_NODE",
+    "SOUTH_NODE",
+    "LILITH",
+    "SELENA",
+    "CHIRON",
+    "ECLIPSE",
+})
+_SLOW_MONTH_EVENT_CLASSES = frozenset({
+    "annual_profection",
+    "monthly_profection",
+    "timelord_period_change",
+    "solar_return",
+    "eclipse_window",
+})
+_SLOW_MONTH_HORIZONS = frozenset({
+    "firdar",
+    "profection",
+    "solar_return",
+    "return",
+    "progression",
+    "progressive",
+})
+_SLOW_MONTH_TECHNIQUES = frozenset({
+    "firdar_major",
+    "firdar_minor",
+    "annual_profection",
+    "monthly_profection",
+    "solar_return",
+})
 
 
 @dataclass(frozen=True)
@@ -527,7 +569,11 @@ def _accepted_result(
     )
     fast = is_fast_source(canon, source)
     hero = hero_confirmation_policy(canon, source, technique_family=family, event_class=event_class)
-    time_sensitive = birth_time_robustness == "time_sensitive" and birth_time_mode in {"bucket", "unknown"}
+    time_sensitive = (
+        birth_time_robustness == "time_sensitive"
+        or event_class == "figure_completion"
+        or target_type in {"house", "angle"}
+    ) and birth_time_mode in {"bucket", "unknown"}
     background = temporal_role == "background"
     exclusion_reason: ExclusionReason | None
     if time_sensitive:
@@ -624,12 +670,73 @@ def build_canonical_unit(
 # END_BLOCK: CANONICAL_IDENTITY
 
 
+# START_BLOCK: TIMESCALE
+def _unit_attr(
+    unit: CanonicalUnit | RawPhysicalFact | Mapping[str, Any],
+    snake: str,
+    camel: str | None = None,
+) -> Any:
+    if isinstance(unit, Mapping):
+        if snake in unit:
+            return unit[snake]
+        if camel is not None and camel in unit:
+            return unit[camel]
+        return None
+    return getattr(unit, snake, None)
+
+
+def classify_unit_timescale(
+    unit: CanonicalUnit | RawPhysicalFact | Mapping[str, Any],
+) -> EventTimescale | None:
+    # START_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-UNITS.classify_unit_timescale
+    # purpose: Classify a canonical unit, raw fact, or serialized factor mapping into a deterministic timescale bucket.
+    # inputs: unit — CanonicalUnit, RawPhysicalFact, or factor dictionary (snake_case or camelCase keys).
+    # returns: 'fast_hours', 'medium_days', 'slow_months', or None when no canonical body or class matches.
+    # side_effects: none; pure and deterministic.
+    # emitted_logs: none.
+    # error_behavior: unknown or synthetic inputs return None without raising.
+    # END_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-UNITS.classify_unit_timescale
+    event_class = _event_class(_text(_unit_attr(unit, "event_class", "eventClass")))
+    technique = _technique(_text(_unit_attr(unit, "technique")))
+    raw_horizon = _unit_attr(unit, "technique_horizon", "techniqueHorizon")
+    if raw_horizon is None:
+        raw_horizon = _unit_attr(unit, "technique_family", "techniqueFamily")
+    horizon = _family(_text(raw_horizon))
+    semantic_lower = (_text(_unit_attr(unit, "semantic_key", "semanticKey")) or "").lower()
+
+    if event_class == "lunar_return" or horizon == "lunar_return" or technique == "lunar_return":
+        return "medium_days"
+    if (
+        event_class in _SLOW_MONTH_EVENT_CLASSES
+        or horizon in _SLOW_MONTH_HORIZONS
+        or technique in _SLOW_MONTH_TECHNIQUES
+        or any(token in semantic_lower for token in ("firdar", "profection", "solar_return", "eclipse"))
+    ):
+        return "slow_months"
+
+    source = _source(_text(_unit_attr(unit, "source_key", "sourceKey")))
+    driver = _source(_text(_unit_attr(unit, "driver_key", "driverKey")))
+    for candidate in (source, driver):
+        if candidate in _FAST_HOUR_BODIES:
+            return "fast_hours"
+        if candidate in _MEDIUM_DAY_BODIES:
+            return "medium_days"
+        if candidate in _SLOW_MONTH_BODIES:
+            return "slow_months"
+    return None
+
+
+# END_BLOCK: TIMESCALE
+
+
 # START_BLOCK: ELIGIBILITY
 __all__ = [
     "CanonicalUnit",
     "CanonicalUnitBuildResult",
+    "EventTimescale",
     "ExclusionReason",
     "RawPhysicalFact",
     "build_canonical_unit",
+    "classify_unit_timescale",
 ]
 # END_BLOCK: ELIGIBILITY

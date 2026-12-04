@@ -3315,6 +3315,22 @@
           "time": {
             "$ref": "#/components/schemas/TodayConvergenceEventTime"
           },
+          "timescale": {
+            "anyOf": [
+              {
+                "enum": [
+                  "fast_hours",
+                  "medium_days",
+                  "slow_months"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timescale"
+          },
           "title": {
             "anyOf": [
               {
@@ -3631,6 +3647,22 @@
           },
           "time": {
             "$ref": "#/components/schemas/TodayConvergenceEventTime"
+          },
+          "timescale": {
+            "anyOf": [
+              {
+                "enum": [
+                  "fast_hours",
+                  "medium_days",
+                  "slow_months"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timescale"
           }
         },
         "required": [
@@ -3771,6 +3803,22 @@
           },
           "time": {
             "$ref": "#/components/schemas/TodayConvergenceEventTime"
+          },
+          "timescale": {
+            "anyOf": [
+              {
+                "enum": [
+                  "fast_hours",
+                  "medium_days",
+                  "slow_months"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timescale"
           }
         },
         "required": [

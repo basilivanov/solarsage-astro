@@ -59,6 +59,7 @@ from app.services.today_convergence_selection import (
 from app.services.today_convergence_tone import (
     CanonicalToneResult,
     TodayConvergenceToneError,
+    bind_canonical_tone_selection,
     compute_canonical_tone,
 )
 from app.services.today_convergence_units import RawPhysicalFact
@@ -222,11 +223,9 @@ def run_canonical_today_pipeline(
         )
 
     try:
-        final_tone = compute_canonical_tone(
+        final_tone = bind_canonical_tone_selection(
             ledger,
-            grouping,
-            target_date,
-            timezone_name,
+            provisional_tone,
             selection.selected_unit_ids,
             resolved_canon,
         )
