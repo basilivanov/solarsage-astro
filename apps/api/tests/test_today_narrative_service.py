@@ -1506,6 +1506,12 @@ async def test_v7_strict_array_routes_to_gemini_and_uses_strict_schema(
     assert "natalCore" in system
     assert "Соляр" in system
     assert "Фон недели" in system
+    assert "НИКОГДА не пиши пользователю «птичий язык»" in system
+    assert "длинный жизненный этап" in system
+    assert "подпериод жизни" in system
+    assert "главная тема года" in system
+    assert "дисциплина и границы" in system
+    assert "рост и расширение возможностей" in system
     assert "не более 220 символов" in system
     assert "не более 300 символов" in system
     assert "не более 200 символов" in system
@@ -2380,4 +2386,54 @@ async def test_v7_rejects_and_nulls_generic_moon_sign_cliche_without_personal_an
         recovered.content_json["main_event"]["summary"]["text"]  # type: ignore[index]
         == "Луна в Козероге делает квадрат к твоему Сатурну: рутина и задачи требуют собранности."
     )
+
+
+@pytest.mark.asyncio
+async def test_v8_prompt_uses_strict_schema_and_rich_instructions() -> None:
+    snapshot = _moon_timescale_snapshot(
+        mode="exact",
+        capabilities={"houses": True, "angles": True, "lots": True, "exact_timing": True},
+    )
+    prompt = build_today_narrative_prompt(snapshot, prompt_version="today-narrative-v8")
+    assert "today-narrative-v8" in prompt
+    assert "strict json_schema" in prompt
+    assert "Большой фирдар" in prompt
+
+    impulses_null = [
+        {
+            "eventId": imp["event_id"],  # type: ignore[index]
+            "summary": None,
+            "meaning": None,
+            "action": None,
+        }
+        for imp in snapshot.deterministic_result_json["selected"]["impulses"]  # type: ignore[index]
+    ]
+    response = {
+        "convergences": [],
+        "main_event": {
+            "summary": _claim(
+                "Луна в Козероге задевает твой 6-й дом: текущие задачи требуют собранности.",
+                ["evt_v1_moon_fast"],
+            ),
+            "meaning": _claim(
+                "Быстрый лунный импульс проверяет твои рабочие опоры.",
+                ["evt_v1_moon_fast"],
+            ),
+            "action": _claim(
+                "Разбери одну текущую задачу без аврала.",
+                ["evt_v1_moon_fast"],
+            ),
+        },
+        "impulses": impulses_null,
+    }
+    fake = StrictCaptureLLM(json.dumps(response, ensure_ascii=False))
+    result = await generate_today_narrative(
+        snapshot,
+        prompt_version="today-narrative-v8",
+        natal_summary=_v7_natal_summary(),
+        llm=fake,
+    )
+    assert isinstance(result, TodayNarrativeSuccess)
+    assert len(fake.calls) == 1
+    assert fake.calls[0]["json_schema"] == strict_response_schema()
 # END_BLOCK: V7_RICH_CONTEXT

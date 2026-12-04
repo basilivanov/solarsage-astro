@@ -169,8 +169,28 @@ def test_slow_layer_titles():
         "technique": "firdar",
     }
     human, tech = build_event_title(f_firdar)
-    assert human == "Фирдар: Солнце — тема периода"
+    assert human == "Жизненный этап (Солнце)"
     assert tech == "Фирдар Солнце"
+
+    f_firdar_major = {
+        "factor_id": "act:firdar_major:sun",
+        "semantic_key": "firdar_major:sun",
+        "source_key": "SUN",
+        "technique_family": "firdar",
+        "technique": "firdar",
+    }
+    human_major, _ = build_event_title(f_firdar_major)
+    assert human_major == "Большой жизненный этап (Солнце)"
+
+    f_firdar_minor = {
+        "factor_id": "act:firdar_minor:saturn",
+        "semantic_key": "firdar_minor:saturn",
+        "source_key": "SATURN",
+        "technique_family": "firdar",
+        "technique": "firdar",
+    }
+    human_minor, _ = build_event_title(f_firdar_minor)
+    assert human_minor == "Подпериод жизни (Сатурн)"
 
     f_prof = {
         "factor_id": "act:profection:mars",
@@ -179,8 +199,17 @@ def test_slow_layer_titles():
         "technique": "profection",
     }
     human, tech = build_event_title(f_prof)
-    assert human == "Профекция: Марс в фокусе"
+    assert human == "Главная тема года: Марс в фокусе"
     assert tech == "Профекция Марс"
+
+    f_monthly_prof = {
+        "factor_id": "act:monthly_profection:venus",
+        "source_key": "VENUS",
+        "technique_family": "profection",
+        "technique": "monthly_profection",
+    }
+    human_m, _ = build_event_title(f_monthly_prof)
+    assert human_m == "Главная тема месяца: Венера в фокусе"
 
 
 def test_return_angular_planet_titles_use_target_and_house():
@@ -195,7 +224,7 @@ def test_return_angular_planet_titles_use_target_and_house():
         "house": 4,
     }
     human, tech = build_event_title(f_lunar)
-    assert human == "Лунар: Плутон — тема месяца"
+    assert human == "Акцент месяца (Лунар): Плутон"
     assert tech == "Лунар: Плутон на углу (4 дом)"
     assert "LUNAR" not in human and "LUNAR" not in tech
 
@@ -209,7 +238,7 @@ def test_return_angular_planet_titles_use_target_and_house():
         "house": 10,
     }
     human, tech = build_event_title(f_solar)
-    assert human == "Соляр: Плутон — тема года"
+    assert human == "Годовой акцент (Соляр): Плутон"
     assert tech == "Соляр: Плутон на углу (10 дом)"
 
 

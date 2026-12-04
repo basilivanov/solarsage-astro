@@ -23,9 +23,9 @@
 # emitted_logs: day.narrative_generation_started,
 #   day.narrative_generation_completed, day.narrative_generation_failed,
 #   day.narrative_claim_nulled.
-# invariants: only selected public units enter the prompt; v6 and v7 provider
-#   calls use the strict array schema and normalize accepted arrays into the
-#   existing keyed content shape before the unchanged validators/storage boundary;
+# invariants: only selected public units enter the prompt; v6, v7, and v8
+#   provider calls use the strict array schema and normalize accepted arrays into
+#   the existing keyed content shape before the unchanged validators/storage boundary;
 #   optional natalCore / ruled houses never leak house or angle data when birth
 #   capabilities forbid them; date-aware EventTime instants use the same local
 #   timezone semantics as the public projection; convergence evidence may overlap
@@ -1805,6 +1805,7 @@ def _build_v7_instructions(
 Фон периода (periodBackground):
 - Может включать Большой фирдар, Малый фирдар, Годовую профекцию (с номером house только при capabilities.houses=true), Соляр и «Фон недели» (активный медленный транзит на точном пике).
 - Это долгий контекст жизни, а НЕ событие сегодняшнего дня: в meaning аккуратно связывай сегодняшний быстрый триггер (Луна, Меркурий, Солнце) с темой года или фоном недели, если эта связь честная; даты activeFrom/activeUntil не называй.
+- НИКОГДА не пиши пользователю «птичий язык» («фирдар», «большой фирдар», «малый фирдар», «профекция», «подпериод внутри большого периода»): называй эти слои понятным человеческим языком — «длинный жизненный этап», «подпериод жизни», «главная тема года», «годовой акцент (Соляр — тема личного года от дня рождения до дня рождения)».
 
 Личные детали события (в evidence / mainEvent / impulses):
 - Учитывай title, driverThemes, а также orbDeg, phase / phaseLabel («точный пик», «нарастает», «спадает»), sourceRetrograde (ретроградность — возврат к прежнему, переосмысление, доделывание), targetSign, targetHouse и targetRuledHouses (какими домами управляет задетая натальная планета — используй ТОЛЬКО при capabilities.houses=true!), figureName (включение натальной фигуры), stationDirection / stationDirectionLabel (разворот планеты) и eclipseKind / eclipseKindLabel (затмение).
@@ -1825,7 +1826,7 @@ def _build_v7_instructions(
 - Оставайся строго в переданной sphere и теме блока (учитывай facet и lexicon как живую опору). Внутри ОДНОЙ сферы разрешены естественные бытовые слова этой сферы (например, разговор или слово партнёра в romance, бюджет или покупка в personal_money, карьера и задачи в daily_work).
 - Запрещено перескакивать в ЧУЖУЮ сферу: не пиши про кредиты, налоги и деньги внутри health или romance; не пиши про свидания и романтику внутри documents или finance; не приписывай теме работы любовные или медицинские сюжеты.
 - Не используй антонимы polarity блока даже с отрицанием: для supportive запрещены «напряжение», «конфликт», «обострение»; для tense запрещены «гармония» и беззаботное «легко/лёгкий».
-- Запрещённые штампы: «в сфере …», «может усилиться», «наблюдается», «играет важную роль», «указывает на важность», «возможна активность», «межличностные связи», «жизненные выборы», «позитивные перемены», «гармония сферы» и любая общая вода, подходящая кому угодно в любой день.
+- Запрещённые штампы: «в сфере …», «может усилиться», «наблюдается», «играет важную роль», «указывает на важность», «возможна активность», «межличностные связи», «жизненные выборы», «позитивные перемены», «гармония сферы», «более лёгкий обмен», «возможны резкие реакции или смена приоритетов», «поводы для разговора внутри общего периода», «дисциплина и границы», «рост и расширение возможностей» и любая общая вода, подходящая кому угодно в любой день.
 
 Грамматика обязательна:
 - Род планет: Солнце — средний («сошлось», «помогло»); Луна и Венера — женский; Меркурий, Марс, Юпитер, Сатурн, Уран, Нептун, Плутон — мужской.
@@ -1868,7 +1869,11 @@ def _build_v7_instructions(
 
 
 def _build_prompt(context: _SnapshotContext, prompt_version: str) -> str:
-    strict_mode = prompt_version in {"today-narrative-v6", "today-narrative-v7"}
+    strict_mode = prompt_version in {
+        "today-narrative-v6",
+        "today-narrative-v7",
+        "today-narrative-v8",
+    }
     include_houses = context.birth_mode == "exact" and context.capabilities["houses"]
     person_block: dict[str, Any] = {}
     if context.person is not None:
@@ -1985,7 +1990,7 @@ def _build_prompt(context: _SnapshotContext, prompt_version: str) -> str:
         "поля. В каждом присутствующем блоке summary.text, meaning.text и action.text\n"
         "обязательны.\n"
     )
-    if prompt_version == "today-narrative-v7":
+    if prompt_version in {"today-narrative-v7", "today-narrative-v8"}:
         all_events = [
             *(event for group in context.convergences for event in group.events),
             *(context.main_event.events if context.main_event is not None else ()),
@@ -2812,7 +2817,12 @@ async def generate_today_narrative(
                         timeout_seconds=bounded_timeout,
                         json_schema=(
                             strict_response_schema()
-                            if prompt_version in {"today-narrative-v6", "today-narrative-v7"}
+                            if prompt_version
+                            in {
+                                "today-narrative-v6",
+                                "today-narrative-v7",
+                                "today-narrative-v8",
+                            }
                             else None
                         ),
                         model=model,

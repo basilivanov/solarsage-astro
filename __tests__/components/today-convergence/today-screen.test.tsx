@@ -63,7 +63,10 @@ import {
   formatTargetDateRu,
   type HumanFirstEventTime,
 } from "@/components/today-convergence/today-formatters";
-import { getPeriodTechniqueCopy } from "@/components/today-convergence/period-technique-copy";
+import {
+  PERIOD_TECHNIQUE_KEYS,
+  getPeriodTechniqueCopy,
+} from "@/components/today-convergence/period-technique-copy";
 
 const { mockFetchSpherePage, mockHardReload, mockInstallResumeGuard } = vi.hoisted(() => ({
   mockFetchSpherePage: vi.fn(),
@@ -417,7 +420,7 @@ describe("Today Convergence public time and access projections", () => {
     expect(screen.getByTestId("impulse-evt_v1_00000000000000000000000000000082").getAttribute("data-facet")).toBe("daily_work");
   });
 
-  it("opens a dialog lazily, shows Today facts first, and closes on Escape", async () => {
+  it("opens a dialog lazily, shows Today facts and natal Layer 1 first, and reveals Layer 2/3 progressively before closing on Escape", async () => {
     mockFetchSpherePage.mockResolvedValueOnce(readySpherePayload);
     renderToday(quietSteady);
 
@@ -429,6 +432,7 @@ describe("Today Convergence public time and access projections", () => {
     const fact = screen.getByTestId(`impulse-drilldown-fact-${quietSteady.impulses[0].eventId}`);
     expect(dialog.getAttribute("role")).toBe("dialog");
     expect(dialog.getAttribute("aria-modal")).toBe("true");
+    expect(dialog.querySelector("header")?.getAttribute("style")).toContain("--app-tg-top-inset");
     expect(dialog.querySelector("header")?.getAttribute("style")).toContain("--tg-content-safe-area-inset-top");
     expect(dialog.querySelector("header")?.getAttribute("style")).toContain("env(safe-area-inset-top)");
     expect(screen.getByTestId(`impulse-event-title-${quietSteady.impulses[0].eventId}`).textContent).toBe(event?.title);
@@ -436,26 +440,43 @@ describe("Today Convergence public time and access projections", () => {
     expect(fact).toBeTruthy();
     expect(fact.getAttribute("data-has-event-title")).toBe("true");
     expect(dialog.textContent).toContain(quietSteady.impulses[0].summary?.text ?? "");
+    expect(mockFetchSpherePage).toHaveBeenCalledWith("work", expect.any(AbortSignal));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("impulse-drilldown-context")).toBeTruthy();
+    });
+
+    const natal = screen.getByTestId("impulse-drilldown-natal");
+    expect(natal.textContent).toContain("Контекст сферы в твоей карте");
+    expect(screen.getByTestId("impulse-drilldown-natal-0").textContent).toContain("Натальная опора");
+
     const contextTrigger = screen.getByTestId("impulse-drilldown-context-trigger");
     const contextPanel = screen.getByTestId("impulse-drilldown-context-panel");
+    expect(contextTrigger.textContent).toContain("Длинный фон в этой сфере · 1 период");
     expect(contextTrigger.getAttribute("aria-expanded")).toBe("false");
     expect(contextPanel.hasAttribute("hidden")).toBe(true);
-    expect(mockFetchSpherePage).toHaveBeenCalledWith("work", expect.any(AbortSignal));
 
     fireEvent.click(contextTrigger);
     expect(contextTrigger.getAttribute("aria-expanded")).toBe("true");
     expect(contextPanel.hasAttribute("hidden")).toBe(false);
-    await waitFor(() => {
-      expect(screen.getByTestId("impulse-drilldown-context")).toBeTruthy();
-    });
-    expect(screen.getByTestId("impulse-drilldown-natal-0").textContent).toContain("Натальная опора");
+    expect(screen.getByTestId("impulse-drilldown-period-synthesis").textContent).toContain("системное движение");
+
+    const basisTrigger = screen.getByTestId("impulse-drilldown-astro-basis-trigger");
+    const basisPanel = screen.getByTestId("impulse-drilldown-astro-basis-panel");
+    expect(basisTrigger.textContent).toContain("Астрологическая основа");
+    expect(basisTrigger.getAttribute("aria-expanded")).toBe("false");
+    expect(basisPanel.hasAttribute("hidden")).toBe(true);
+
+    fireEvent.click(basisTrigger);
+    expect(basisTrigger.getAttribute("aria-expanded")).toBe("true");
+    expect(basisPanel.hasAttribute("hidden")).toBe(false);
+
     const period = screen.getByTestId("impulse-drilldown-period-period-work-1");
     const periodCopy = getPeriodTechniqueCopy(readySpherePayload.period[0].technique);
     expect(period).toBeTruthy();
     expect(period.getAttribute("data-technique")).toBe("annual_profection");
     expect(period.textContent).toContain(readySpherePayload.period[0].title);
     expect(period.textContent).toContain("31 декабря 2026");
-    expect(screen.getByTestId("impulse-drilldown-period-synthesis").textContent).toContain("системное движение");
     expect(screen.getByTestId("impulse-drilldown-period-note-period-work-1").textContent).toContain("устойчивый ритм");
     expect(screen.getByTestId("impulse-drilldown-period-technique-copy-period-work-1").textContent).toContain(
       periodCopy.label,
@@ -463,14 +484,271 @@ describe("Today Convergence public time and access projections", () => {
     expect(screen.getByTestId("impulse-drilldown-period-what-it-is-period-work-1").textContent).toBe(
       periodCopy.whatItIs,
     );
-    expect(screen.getByTestId("impulse-drilldown-period-how-it-affects-now-period-work-1").textContent).toBe(
-      periodCopy.howItAffectsNow,
-    );
-    expect(screen.getByTestId("impulse-drilldown-period-what-you-may-notice-period-work-1").textContent).toBe(
-      periodCopy.whatYouMayNotice,
-    );
+    expect(dialog.textContent).not.toContain("внутри большого фирдара");
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByTestId("impulse-drilldown-sheet")).toBeNull();
+  });
+
+  it("locks document body scroll while the drilldown sheet is open and restores previous styles cleanly", () => {
+    document.body.style.overflow = "auto";
+    document.body.style.overscrollBehavior = "none";
+    mockFetchSpherePage.mockReturnValue(new Promise(() => undefined));
+
+    const { unmount } = renderToday(quietSteady);
+    expect(document.body.style.overflow).toBe("auto");
+
+    fireEvent.click(screen.getByTestId(`impulse-${quietSteady.impulses[0].eventId}`).querySelector("button")!);
+    expect(document.body.style.overflow).toBe("hidden");
+    expect(document.body.style.overscrollBehavior).toBe("contain");
+
+    fireEvent.click(screen.getByTestId("impulse-drilldown-close"));
+    expect(screen.queryByTestId("impulse-drilldown-sheet")).toBeNull();
+    expect(document.body.style.overflow).toBe("auto");
+    expect(document.body.style.overscrollBehavior).toBe("none");
+
+    fireEvent.click(screen.getByTestId("sphere-tile-work"));
+    expect(document.body.style.overflow).toBe("hidden");
+    unmount();
+    expect(document.body.style.overflow).toBe("auto");
+    expect(document.body.style.overscrollBehavior).toBe("none");
+
+    document.body.style.overflow = "";
+    document.body.style.overscrollBehavior = "";
+  });
+
+  it("stops touch propagation from the sheet, restores overflowX/overflowY, and guards iOS touchmove", () => {
+    document.body.style.overflowX = "clip";
+    document.body.style.overflowY = "scroll";
+    mockFetchSpherePage.mockReturnValue(new Promise(() => undefined));
+
+    const parentTouchStart = vi.fn();
+    const parentTouchEnd = vi.fn();
+    render(
+      <div onTouchStart={parentTouchStart} onTouchEnd={parentTouchEnd}>
+        <TodayScreen payload={quietSteady} />
+      </div>,
+    );
+
+    fireEvent.click(screen.getByTestId("sphere-tile-work"));
+    const dialog = screen.getByTestId("impulse-drilldown-sheet");
+
+    fireEvent.touchStart(dialog, { touches: [{ clientX: 240, clientY: 120 }] });
+    fireEvent.touchEnd(dialog, { changedTouches: [{ clientX: 120, clientY: 125 }] });
+    expect(parentTouchStart).not.toHaveBeenCalled();
+    expect(parentTouchEnd).not.toHaveBeenCalled();
+
+    const header = dialog.querySelector("header")!;
+    const headerTouchMove = new Event("touchmove", { bubbles: true, cancelable: true });
+    header.dispatchEvent(headerTouchMove);
+    expect(headerTouchMove.defaultPrevented).toBe(true);
+
+    const factsSection = screen.getByTestId("impulse-drilldown-today-facts");
+    const scrollBody = factsSection.parentElement!;
+    Object.defineProperty(scrollBody, "scrollHeight", { configurable: true, value: 300 });
+    Object.defineProperty(scrollBody, "clientHeight", { configurable: true, value: 300 });
+    const shortBodyTouchMove = new Event("touchmove", { bubbles: true, cancelable: true });
+    factsSection.dispatchEvent(shortBodyTouchMove);
+    expect(shortBodyTouchMove.defaultPrevented).toBe(true);
+
+    Object.defineProperty(scrollBody, "scrollHeight", { configurable: true, value: 600 });
+    Object.defineProperty(scrollBody, "scrollTop", { configurable: true, writable: true, value: 0 });
+    const scrollableBodyTouchMove = new Event("touchmove", { bubbles: true, cancelable: true });
+    factsSection.dispatchEvent(scrollableBodyTouchMove);
+    expect(scrollableBodyTouchMove.defaultPrevented).toBe(false);
+
+    // At top (scrollTop <= 0): pulling down (deltaY > 0) is prevented; pulling up (deltaY < 0) scrolls normally.
+    fireEvent.touchStart(factsSection, { touches: [{ clientX: 150, clientY: 100 }] });
+    const pullDownAtTop = new Event("touchmove", { bubbles: true, cancelable: true });
+    Object.defineProperty(pullDownAtTop, "touches", { configurable: true, value: [{ clientX: 150, clientY: 140 }] });
+    factsSection.dispatchEvent(pullDownAtTop);
+    expect(pullDownAtTop.defaultPrevented).toBe(true);
+
+    fireEvent.touchStart(factsSection, { touches: [{ clientX: 150, clientY: 140 }] });
+    const pullUpAtTop = new Event("touchmove", { bubbles: true, cancelable: true });
+    Object.defineProperty(pullUpAtTop, "touches", { configurable: true, value: [{ clientX: 150, clientY: 100 }] });
+    factsSection.dispatchEvent(pullUpAtTop);
+    expect(pullUpAtTop.defaultPrevented).toBe(false);
+
+    // At bottom (scrollTop + clientHeight >= scrollHeight): pulling up (deltaY < 0) is prevented; pulling down scrolls up.
+    scrollBody.scrollTop = 300;
+    fireEvent.touchStart(factsSection, { touches: [{ clientX: 150, clientY: 140 }] });
+    const pullUpAtBottom = new Event("touchmove", { bubbles: true, cancelable: true });
+    Object.defineProperty(pullUpAtBottom, "touches", { configurable: true, value: [{ clientX: 150, clientY: 100 }] });
+    factsSection.dispatchEvent(pullUpAtBottom);
+    expect(pullUpAtBottom.defaultPrevented).toBe(true);
+
+    fireEvent.touchStart(factsSection, { touches: [{ clientX: 150, clientY: 100 }] });
+    const pullDownAtBottom = new Event("touchmove", { bubbles: true, cancelable: true });
+    Object.defineProperty(pullDownAtBottom, "touches", { configurable: true, value: [{ clientX: 150, clientY: 140 }] });
+    factsSection.dispatchEvent(pullDownAtBottom);
+    expect(pullDownAtBottom.defaultPrevented).toBe(false);
+
+    fireEvent.click(screen.getByTestId("impulse-drilldown-close"));
+    expect(document.body.style.overflowX).toBe("clip");
+    expect(document.body.style.overflowY).toBe("scroll");
+    document.body.style.overflowX = "";
+    document.body.style.overflowY = "";
+  });
+
+  it("pluralizes multi-period backgrounds, humanizes legacy period titles, and builds non-jargon fallback synthesis", async () => {
+    const fivePeriodsPayload = {
+      ...readySpherePayload,
+      periodSynthesis: "Одновременно действуют 5 периода в теме финансов.",
+      period: [
+        { id: "p-1", technique: "firdar_major", title: "Большой фирдар Венеры", activeFrom: "2024-01-01", activeUntil: "2032-01-01" },
+        { id: "p-2", technique: "firdar_minor", title: "Малый фирдар Сатурна", activeFrom: "2026-01-01", activeUntil: "2027-06-01" },
+        { id: "p-3", technique: "annual_profection", title: "Год профекции: 2-й дом", activeFrom: "2026-01-01", activeUntil: "2027-01-01" },
+        { id: "p-4", technique: "solar_return", title: "Соляр: Солнца", activeFrom: "2026-01-01", activeUntil: "2027-01-01" },
+        { id: "p-5", technique: "firdar_minor", title: "Уточняющий этап в теме доходов", activeFrom: "2026-03-01", activeUntil: "2027-03-01" },
+      ],
+    } as unknown as TodaySpherePagePayload;
+
+    mockFetchSpherePage.mockResolvedValueOnce(fivePeriodsPayload);
+    renderToday(quietSteady);
+    fireEvent.click(screen.getByTestId("sphere-tile-work"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("impulse-drilldown-context-trigger")).toBeTruthy();
+    });
+
+    const layer2Trigger = screen.getByTestId("impulse-drilldown-context-trigger");
+    expect(layer2Trigger.textContent).toContain("Длинный фон в этой сфере · 5 периодов");
+    fireEvent.click(layer2Trigger);
+
+    expect(screen.getByTestId("impulse-drilldown-period-synthesis").textContent).toBe(
+      "Одновременно действуют 5 периодов в теме финансов.",
+    );
+
+    fireEvent.click(screen.getByTestId("impulse-drilldown-astro-basis-trigger"));
+    expect(screen.getByTestId("impulse-drilldown-period-p-1").textContent).toContain(
+      "Большой жизненный этап (Венера)",
+    );
+    expect(screen.getByTestId("impulse-drilldown-period-p-2").textContent).toContain(
+      "Подпериод жизни (Сатурн)",
+    );
+    expect(screen.getByTestId("impulse-drilldown-period-p-3").textContent).toContain(
+      "Главная тема года (2-й дом)",
+    );
+    expect(screen.getByTestId("impulse-drilldown-period-p-4").textContent).toContain(
+      "Годовой акцент (Соляр · Солнце)",
+    );
+    expect(screen.getByTestId("impulse-drilldown-period-p-5").textContent).toContain(
+      "Уточняющий этап в теме доходов",
+    );
+    expect(screen.getByTestId("impulse-drilldown-sheet").textContent).not.toContain(
+      "внутри большого фирдара",
+    );
+
+    cleanup();
+    mockFetchSpherePage.mockResolvedValueOnce({
+      ...fivePeriodsPayload,
+      periodSynthesis: null,
+    } as unknown as TodaySpherePagePayload);
+    renderToday(quietSteady);
+    fireEvent.click(screen.getByTestId("sphere-tile-work"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("impulse-drilldown-context-trigger")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByTestId("impulse-drilldown-context-trigger"));
+    const fallbackSynthesis = screen.getByTestId("impulse-drilldown-period-synthesis").textContent ?? "";
+    expect(fallbackSynthesis).toContain("5 периодов");
+    expect(fallbackSynthesis).not.toMatch(/фирдар|профекц|соляр/iu);
+
+    cleanup();
+    mockFetchSpherePage.mockResolvedValueOnce({
+      ...readySpherePayload,
+      periodSynthesis: null,
+      period: [
+        {
+          id: "p-solar-1",
+          technique: "solar_return",
+          title: "Годовой акцент (Соляр): Солнце",
+          activeFrom: "2026-01-01",
+          activeUntil: "2027-01-01",
+        },
+      ],
+    } as unknown as TodaySpherePagePayload);
+    renderToday(quietSteady);
+    fireEvent.click(screen.getByTestId("sphere-tile-work"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("impulse-drilldown-context-trigger")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByTestId("impulse-drilldown-context-trigger"));
+    const singleSolarFallback =
+      screen.getByTestId("impulse-drilldown-period-synthesis").textContent ?? "";
+    expect(singleSolarFallback).not.toMatch(/\([^()]*\([^()]*\)/u);
+
+    // House + planet of the same annual_profection cycle deduplicate to 1 cycle in Layer 2, keeping both rows in Layer 3.
+    cleanup();
+    mockFetchSpherePage.mockResolvedValueOnce({
+      ...readySpherePayload,
+      periodSynthesis: null,
+      period: [
+        {
+          id: "prof-house",
+          technique: "annual_profection",
+          title: "Главная тема года (10-й дом)",
+          activeFrom: "2026-01-01",
+          activeUntil: "2027-01-01",
+        },
+        {
+          id: "prof-planet",
+          technique: "annual_profection",
+          title: "Главная тема года (Солнце)",
+          activeFrom: "2026-01-01",
+          activeUntil: "2027-01-01",
+        },
+      ],
+    } as unknown as TodaySpherePagePayload);
+    renderToday(quietSteady);
+    fireEvent.click(screen.getByTestId("sphere-tile-work"));
+    await waitFor(() => {
+      expect(screen.getByTestId("impulse-drilldown-context-trigger")).toBeTruthy();
+    });
+    const profectionTrigger = screen.getByTestId("impulse-drilldown-context-trigger");
+    expect(profectionTrigger.textContent).toContain("1 период");
+    expect(profectionTrigger.textContent).not.toContain("2 периода");
+    fireEvent.click(profectionTrigger);
+    expect(screen.getByTestId("impulse-drilldown-period-synthesis").textContent).toContain("1 фоновый цикл");
+    fireEvent.click(screen.getByTestId("impulse-drilldown-astro-basis-trigger"));
+    expect(screen.getByTestId("impulse-drilldown-period-prof-house")).toBeTruthy();
+    expect(screen.getByTestId("impulse-drilldown-period-prof-planet")).toBeTruthy();
+
+    // Fallback synthesis reflects only the actually present techniques (e.g., firdar_major + firdar_minor without annual accents).
+    cleanup();
+    mockFetchSpherePage.mockResolvedValueOnce({
+      ...readySpherePayload,
+      periodSynthesis: null,
+      period: [
+        {
+          id: "fmaj-1",
+          technique: "firdar_major",
+          title: "Большой жизненный этап (Юпитер)",
+          activeFrom: "2024-01-01",
+          activeUntil: "2032-01-01",
+        },
+        {
+          id: "fmin-1",
+          technique: "firdar_minor",
+          title: "Подпериод жизни (Венера)",
+          activeFrom: "2026-01-01",
+          activeUntil: "2027-06-01",
+        },
+      ],
+    } as unknown as TodaySpherePagePayload);
+    renderToday(quietSteady);
+    fireEvent.click(screen.getByTestId("sphere-tile-work"));
+    await waitFor(() => {
+      expect(screen.getByTestId("impulse-drilldown-context-trigger")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByTestId("impulse-drilldown-context-trigger"));
+    const majorMinorFallback =
+      screen.getByTestId("impulse-drilldown-period-synthesis").textContent ?? "";
+    expect(majorMinorFallback).toContain("2 периода");
+    expect(majorMinorFallback).toContain("длинный жизненный этап и более короткий подпериод");
+    expect(majorMinorFallback).not.toContain("годовые акценты");
   });
 
   it("opens the drilldown sheet from a marked sphere tile", () => {
@@ -539,21 +817,32 @@ describe("Today Convergence public time and access projections", () => {
     expect(screen.getByTestId(`impulse-drilldown-meaning-${impulse.eventId}`).textContent).toContain(meaning);
   });
 
-  it("renders deterministic possible manifestation when optional meaning is unavailable", () => {
-    mockFetchSpherePage.mockReturnValueOnce(new Promise(() => undefined));
+  it("renders human-first deterministic possible manifestation without boilerplate when optional meaning is unavailable", () => {
+    mockFetchSpherePage.mockReturnValue(new Promise(() => undefined));
     const impulse = quietSteady.impulses[0];
-    renderToday({
-      ...quietSteady,
-      contentState: "unavailable",
-      impulses: [{ ...impulse, meaning: null }],
-    });
+    for (const polarity of ["supportive", "tense", "mixed"] as const) {
+      cleanup();
+      renderToday({
+        ...quietSteady,
+        contentState: "unavailable",
+        impulses: [{ ...impulse, polarity, meaning: null }],
+      });
 
-    fireEvent.click(screen.getByTestId(`impulse-${impulse.eventId}`).querySelector("button")!);
+      fireEvent.click(screen.getByTestId(`impulse-${impulse.eventId}`).querySelector("button")!);
 
-    expect(screen.getByTestId(`impulse-drilldown-fallback-meaning-${impulse.eventId}`).textContent).toContain(
-      "Возможное проявление",
-    );
-    expect(screen.queryByTestId(`impulse-drilldown-meaning-${impulse.eventId}`)).toBeNull();
+      const fallbackText =
+        screen.getByTestId(`impulse-drilldown-fallback-meaning-${impulse.eventId}`).textContent ?? "";
+      expect(fallbackText).toContain("Возможное проявление");
+      expect(fallbackText).not.toMatch(/более лёгкий обмен|резкие реакции|одновременно есть ресурс/iu);
+      expect(screen.queryByTestId(`impulse-drilldown-meaning-${impulse.eventId}`)).toBeNull();
+    }
+
+    for (const technique of PERIOD_TECHNIQUE_KEYS) {
+      const copy = getPeriodTechniqueCopy(technique);
+      const joined = `${copy.label} ${copy.whatItIs} ${copy.howItAffectsNow} ${copy.whatYouMayNotice}`;
+      expect(joined).not.toMatch(/фирдар|профекц|вашего|поводы для разговора|дисциплина и границы|расширение возможностей|1[–-]2\s*года/iu);
+    }
+    expect(getPeriodTechniqueCopy("firdar_minor").whatItIs).toContain("от нескольких месяцев до полутора лет");
   });
 
   it("keeps Today facts visible when sphere context returns 403", async () => {
@@ -777,14 +1066,21 @@ describe("Today Convergence public time and access projections", () => {
     expect(screen.getByTestId("sphere-tile-summary-work").textContent).toContain("2 сигнала");
   });
 
-  it("pluralizes tile summaries for five signals", () => {
+  it("pluralizes tile summaries for five signals and five-signal impulse groups", () => {
     const baseEvent = quietSteady.events.find((event) => event.sphere === "work") ?? quietSteady.events[0];
+    const baseImpulse = quietSteady.impulses.find((impulse) => impulse.sphere === "work") ?? quietSteady.impulses[0];
     const fiveEvents = Array.from({ length: 5 }, (_, index) => ({
       ...baseEvent,
       id: `evt_extra_${index}`,
     }));
-    renderToday({ ...quietSteady, events: fiveEvents });
+    const fiveImpulses = fiveEvents.map((event) => ({
+      ...baseImpulse,
+      eventId: event.id,
+      sphere: "work" as const,
+    }));
+    renderToday({ ...quietSteady, events: fiveEvents, impulses: fiveImpulses });
     expect(screen.getByTestId("sphere-tile-summary-work").textContent).toContain("5 сигналов");
+    expect(screen.getByTestId("impulse-group-work").textContent).toContain("5 сигналов сегодня");
   });
 
   it("renders a main event without a summary block when the claim is absent", () => {
@@ -900,9 +1196,9 @@ describe("Today Convergence public time and access projections", () => {
   it("renders main-event timescale badges and hides them when null or absent", () => {
     const baseMain = quietMainMax.mainEvent!;
     const cases = [
-      ["fast_hours", "Быстрый · часы"],
-      ["medium_days", "Средний · дни"],
-      ["slow_months", "Долгий · недели–месяцы"],
+      ["fast_hours", "На несколько часов"],
+      ["medium_days", "На несколько дней"],
+      ["slow_months", "На недели и месяцы"],
     ] as const;
 
     for (const [timescale, label] of cases) {
@@ -934,7 +1230,7 @@ describe("Today Convergence public time and access projections", () => {
     );
     renderToday({ ...quietMainMax, mainEvent: mainWithoutTimescale, events: eventsWithMainTimescale });
     expect(screen.getByTestId("main-event").getAttribute("data-timescale")).toBe("slow_months");
-    expect(screen.getByTestId("main-event-timescale").textContent).toBe("Долгий · недели–месяцы");
+    expect(screen.getByTestId("main-event-timescale").textContent).toBe("На недели и месяцы");
     cleanup();
 
     renderToday({
@@ -971,11 +1267,11 @@ describe("Today Convergence public time and access projections", () => {
 
     const card0 = screen.getByTestId(`impulse-${imp0.eventId}`);
     expect(card0.getAttribute("data-timescale")).toBe("fast_hours");
-    expect(screen.getByTestId(`impulse-timescale-${imp0.eventId}`).textContent).toBe("Быстрый · часы");
+    expect(screen.getByTestId(`impulse-timescale-${imp0.eventId}`).textContent).toBe("На несколько часов");
 
     const card1 = screen.getByTestId(`impulse-${imp1.eventId}`);
     expect(card1.getAttribute("data-timescale")).toBe("medium_days");
-    expect(screen.getByTestId(`impulse-timescale-${imp1.eventId}`).textContent).toBe("Средний · дни");
+    expect(screen.getByTestId(`impulse-timescale-${imp1.eventId}`).textContent).toBe("На несколько дней");
 
     // Explicit null on impulse stays hidden even if ledger carries a timescale.
     const card2 = screen.getByTestId(`impulse-${imp2.eventId}`);
@@ -987,7 +1283,7 @@ describe("Today Convergence public time and access projections", () => {
     expect(screen.getByTestId(`impulse-drilldown-fact-${imp0.eventId}`).getAttribute("data-timescale")).toBe(
       "fast_hours",
     );
-    expect(screen.getByTestId(`impulse-drilldown-timescale-${imp0.eventId}`).textContent).toBe("Быстрый · часы");
+    expect(screen.getByTestId(`impulse-drilldown-timescale-${imp0.eventId}`).textContent).toBe("На несколько часов");
     cleanup();
 
     // Also verify convergence unified cards & drilldownGroup fallback from payload.events.
@@ -1002,7 +1298,7 @@ describe("Today Convergence public time and access projections", () => {
     const signalWithTimescale = screen.getByTestId(`unified-signal-${convGroupId}`);
     expect(signalWithTimescale.getAttribute("data-timescale")).toBe("slow_months");
     expect(screen.getByTestId(`unified-signal-timescale-${convGroupId}`).textContent).toBe(
-      "Долгий · недели–месяцы",
+      "На недели и месяцы",
     );
 
     const hiddenGroupId = heroThreeSpheres.convergences[1].id;
@@ -1011,7 +1307,7 @@ describe("Today Convergence public time and access projections", () => {
 
     fireEvent.click(signalWithTimescale.querySelector("button")!);
     expect(screen.getByTestId(`impulse-drilldown-timescale-${convEventId}`).textContent).toBe(
-      "Долгий · недели–месяцы",
+      "На недели и месяцы",
     );
   });
 });

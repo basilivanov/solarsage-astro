@@ -30,18 +30,35 @@
 import { describe, expect, it } from "vitest";
 import {
   TELEGRAM_FULLSCREEN_TOP_RESERVE_PX,
+  buildTopSafeAreaPaddingTop,
+  computeTelegramOsTopInset,
+  computeTelegramTopOverlayInset,
   computeTelegramTopSafeAreaInset,
 } from "@/lib/telegram/safe-area";
 
 describe("computeTelegramTopSafeAreaInset", () => {
-  it("uses the larger content inset when fullscreen content clearance is present", () => {
+  it("adds safeAreaInset.top and contentSafeAreaInset.top when fullscreen content clearance is present", () => {
     expect(
       computeTelegramTopSafeAreaInset({
         contentSafeAreaInset: { top: 44 },
         safeAreaInset: { top: 20 },
         isFullscreen: true,
       }),
-    ).toBe(44);
+    ).toBe(64);
+    expect(
+      computeTelegramTopSafeAreaInset({
+        contentSafeAreaInset: { top: 46 },
+        safeAreaInset: { top: 59 },
+        isFullscreen: true,
+      }),
+    ).toBe(105);
+    expect(
+      computeTelegramTopOverlayInset({
+        contentSafeAreaInset: { top: 46 },
+        safeAreaInset: { top: 59 },
+        isFullscreen: true,
+      }),
+    ).toBe(46);
   });
 
   it("falls back to safeAreaInset.top outside fullscreen", () => {
@@ -83,7 +100,7 @@ describe("computeTelegramTopSafeAreaInset", () => {
         safeAreaInset: { top: 20 },
         isFullscreen: true,
       }),
-    ).toBe(20);
+    ).toBe(32);
   });
 
   it("fails closed for missing, negative, and non-finite values", () => {
@@ -103,5 +120,29 @@ describe("computeTelegramTopSafeAreaInset", () => {
         isFullscreen: false,
       }),
     ).toBe(0);
+  });
+
+  it("computes OS top inset and aligned paddingTop formula without double-counting safe-area", () => {
+    expect(computeTelegramOsTopInset({ safeAreaInset: { top: 59 }, isFullscreen: true })).toBe(59);
+    expect(computeTelegramOsTopInset(null)).toBe(0);
+
+    const padding = buildTopSafeAreaPaddingTop({ minPadding: "1.25rem" });
+    expect(padding).toContain("max(env(safe-area-inset-top), var(--tg-safe-area-inset-top, 0px), var(--app-tg-os-top-inset, 0px))");
+    expect(padding).toContain("max(var(--app-tg-overlay-top-inset, 0px), var(--tg-content-safe-area-inset-top, 0px))");
+    expect(padding).not.toContain("calc(var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px)) +");
+
+    const livePadding = buildTopSafeAreaPaddingTop({
+      minPadding: "1rem",
+      extraPadding: "0.5rem",
+      insets: {
+        safeAreaInset: { top: 59 },
+        contentSafeAreaInset: { top: 0 },
+        isFullscreen: true,
+      },
+    });
+    expect(livePadding).toContain("calc(107px + 0.5rem)");
+    expect(livePadding).toContain("calc(env(safe-area-inset-top) + 48px + 0.5rem)");
+    expect(livePadding).toContain("--app-tg-os-top-inset");
+    expect(livePadding).toContain("--app-tg-overlay-top-inset");
   });
 });

@@ -11,13 +11,13 @@
 // owns:
 //   - components/telegram-init.tsx
 // inputs: Component props / hook params
-// outputs: null render plus --app-height and --tg-content-safe-area-inset-top document variables.
+// outputs: null render plus --app-height, --app-tg-top-inset, --app-tg-os-top-inset, and --app-tg-overlay-top-inset document variables.
 // dependencies: local modules, lib/telegram/safe-area
 // side_effects: document root CSS variables, Telegram event subscriptions, and viewport listeners/timers.
 // emitted_logs: n/a (tests)
 // invariants:
 //   - existing expand/fullscreen and --app-height behavior remains active.
-//   - top inset = max(contentSafeAreaInset.top, safeAreaInset.top + fullscreen reserve); consumers add env(safe-area-inset-top) and 1rem.
+//   - top inset = safeAreaInset.top + (contentSafeAreaInset.top > 0 ? contentSafeAreaInset.top : fullscreen reserve); SDK --tg-content-safe-area-inset-top is never overwritten.
 //   - fullscreen with contentSafeAreaInset.top=0 reserves 48 px above safeAreaInset.top.
 //   - safeAreaChanged, contentSafeAreaChanged, viewportChanged, and fullscreenChanged all recompute the inset.
 // failure_policy: browser/API capability failures are swallowed to preserve rendering.
@@ -40,6 +40,8 @@
 import { useEffect } from "react"
 import { useTelegram } from "@/components/telegram-provider"
 import {
+  computeTelegramOsTopInset,
+  computeTelegramTopOverlayInset,
   computeTelegramTopSafeAreaInset,
   type TelegramSafeAreaSource,
 } from "@/lib/telegram/safe-area"
@@ -47,7 +49,9 @@ import {
 /** Local alias resolved from the window global (recognised by ESLint). */
 type TelegramWebAppType = NonNullable<typeof window.Telegram>['WebApp'];
 
-const TOP_SAFE_AREA_VAR = '--tg-content-safe-area-inset-top';
+const TOP_SAFE_AREA_VAR = '--app-tg-top-inset';
+const OS_TOP_SAFE_AREA_VAR = '--app-tg-os-top-inset';
+const OVERLAY_TOP_SAFE_AREA_VAR = '--app-tg-overlay-top-inset';
 
 function setAppHeight() {
   try {
@@ -58,14 +62,20 @@ function setAppHeight() {
 
 function setTopSafeArea(webApp: TelegramSafeAreaSource | null) {
   try {
+    const osTop = computeTelegramOsTopInset(webApp);
+    const overlayTop = computeTelegramTopOverlayInset(webApp);
     const top = computeTelegramTopSafeAreaInset(webApp);
     document.documentElement.style.setProperty(TOP_SAFE_AREA_VAR, `${top}px`);
+    document.documentElement.style.setProperty(OS_TOP_SAFE_AREA_VAR, `${osTop}px`);
+    document.documentElement.style.setProperty(OVERLAY_TOP_SAFE_AREA_VAR, `${overlayTop}px`);
   } catch { /* noop */ }
 }
 
 function clearTopSafeArea() {
   try {
     document.documentElement.style.removeProperty(TOP_SAFE_AREA_VAR);
+    document.documentElement.style.removeProperty(OS_TOP_SAFE_AREA_VAR);
+    document.documentElement.style.removeProperty(OVERLAY_TOP_SAFE_AREA_VAR);
   } catch { /* noop */ }
 }
 

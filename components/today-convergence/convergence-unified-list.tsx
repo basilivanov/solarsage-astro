@@ -35,6 +35,7 @@ import type {
 import { getFacetLabel, readSignalFacet } from "@/lib/display/facet-labels";
 import {
   formatEventTimeParts,
+  formatSignalCountTodayRu,
   formatTargetDateRu,
   getPolarityLabel,
   getPolarityToneClasses,
@@ -124,7 +125,7 @@ export function ConvergenceUnifiedList({
               <div>
                 <h3 className="font-serif text-[17px] leading-[22px] text-foreground">{getTodaySphereLabel(sphere)}</h3>
                 <p className="mt-1 text-[13px] leading-[18px] text-muted-foreground">
-                  {signals.length === 1 ? "Один сигнал сегодня" : `${signals.length} сигнала сегодня`}
+                  {formatSignalCountTodayRu(signals.length)}
                 </p>
               </div>
               <span aria-hidden className="mt-1 h-2 w-2 flex-none rounded-full bg-foreground/70" />

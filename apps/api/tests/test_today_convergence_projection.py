@@ -804,8 +804,9 @@ def test_v3_active_period_context_priority_hierarchy_and_event_ids_empty() -> No
     assert p2_payload.period_context is not None
     assert p2_payload.period_context.kind == "active_period"
     assert p2_payload.period_context.event_ids == []
-    assert "Годовая профекция: 1-й дом" in p2_payload.period_context.title
+    assert "Главная тема года: 1-й дом" in p2_payload.period_context.title
     assert "Марс" in p2_payload.period_context.title
+    assert "профекц" not in p2_payload.period_context.title.casefold()
 
     # Priority 3: firdar when neither tight slow peak nor annual profection.
     p3_snapshot = _snapshot(_quiet_result(with_main_and_impulses=False), [firdar])
@@ -813,7 +814,26 @@ def test_v3_active_period_context_priority_hierarchy_and_event_ids_empty() -> No
     assert p3_payload.period_context is not None
     assert p3_payload.period_context.kind == "active_period"
     assert p3_payload.period_context.event_ids == []
-    assert "Фирдар" in p3_payload.period_context.title
+    assert p3_payload.period_context.title == "Подпериод жизни (Юпитер)"
+    assert "фирдар" not in p3_payload.period_context.title.casefold()
+
+    firdar_major = _factor(
+        "evt-firdar-major",
+        event_class="timelord_period_change",
+        source_key="SATURN",
+        target_key="SATURN",
+        target_type="natal_planet",
+        exact_at="2026-07-31",
+        active_from="2024-01-01",
+        active_until="2031-01-01",
+    ) | {"semantic_key": "firdar_major:saturn", "technique_horizon": "firdar"}
+    p3_combo = project_snapshot_payload(
+        _snapshot(_quiet_result(with_main_and_impulses=False), [firdar_major, firdar]),
+        None,
+        _access("full"),
+    )
+    assert p3_combo.period_context is not None
+    assert p3_combo.period_context.title == "Большой жизненный этап (Сатурн), подпериод (Юпитер)"
 
     # Bucket mode with date-only exact_at yields time.mode == "date".
     bucket_date_snapshot = _snapshot(

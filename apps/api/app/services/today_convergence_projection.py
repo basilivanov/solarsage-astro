@@ -79,22 +79,6 @@ _SUPPORTED_FORMULA_VERSIONS = frozenset({"today-convergence-3", "today-convergen
 # (04 §3.3: deterministic registry text, never an LLM placeholder).
 _NO_STRONG_ACCENT_TITLE = "Ровный фон без сильного акцента"
 _SLOW_PERIOD_SOURCES = frozenset({"JUPITER", "SATURN", "URANUS", "NEPTUNE", "PLUTO", "ECLIPSE"})
-_PLANET_GENITIVE_RU: dict[str, str] = {
-    "SUN": "Солнца",
-    "MOON": "Луны",
-    "MERCURY": "Меркурия",
-    "VENUS": "Венеры",
-    "MARS": "Марса",
-    "JUPITER": "Юпитера",
-    "SATURN": "Сатурна",
-    "URANUS": "Урана",
-    "NEPTUNE": "Нептуна",
-    "PLUTO": "Плутона",
-    "NORTH_NODE": "Северного узла",
-    "SOUTH_NODE": "Южного узла",
-    "LILITH": "Лилит",
-    "SELENA": "Селены",
-}
 _PLANET_FALLBACK_SPHERE: dict[str, str] = {
     "SUN": "creativity",
     "MOON": "home_family",
@@ -987,11 +971,11 @@ def _active_period_context(
                 break
         lord_ru = PLANET_NOMINATIVE_RU.get(lord_of_year) if lord_of_year else None
         if prof_house is not None and lord_ru:
-            title: str | None = f"Годовая профекция: {prof_house}-й дом (управитель — {lord_ru})"
+            title: str | None = f"Главная тема года: {prof_house}-й дом (планета года — {lord_ru})"
         elif prof_house is not None:
-            title = f"Годовая профекция: {prof_house}-й дом"
+            title = f"Главная тема года: {prof_house}-й дом"
         elif lord_ru:
-            title = f"Годовая профекция: управитель года — {lord_ru}"
+            title = f"Главная тема года: планета года — {lord_ru}"
         else:
             title = None
         rep = sorted(profection_units, key=lambda u: str(u.get("canonical_event_id") or ""))[0]
@@ -1034,18 +1018,21 @@ def _active_period_context(
             if major_unit is not None
             else None
         )
-        major_gen = _PLANET_GENITIVE_RU.get(major_lord) if major_lord else None
-        minor_gen = _PLANET_GENITIVE_RU.get(minor_lord) if minor_lord else None
-        if major_gen and minor_gen:
-            title = f"Фирдар: период {major_gen}, подпериод {minor_gen}"
-        elif minor_gen:
-            title = f"Фирдар: подпериод {minor_gen}"
-        elif major_gen:
-            title = f"Фирдар: период {major_gen}"
+        major_nom = PLANET_NOMINATIVE_RU.get(major_lord) if major_lord else None
+        minor_nom = PLANET_NOMINATIVE_RU.get(minor_lord) if minor_lord else None
+        if major_nom and minor_nom:
+            if major_nom == minor_nom:
+                title = f"Большой жизненный этап и подпериод жизни ({major_nom})"
+            else:
+                title = f"Большой жизненный этап ({major_nom}), подпериод ({minor_nom})"
+        elif minor_nom:
+            title = f"Подпериод жизни ({minor_nom})"
+        elif major_nom:
+            title = f"Большой жизненный этап ({major_nom})"
         else:
             fallback_lord = _clean_point(primary_firdar.get("source_key")) or _clean_point(primary_firdar.get("target_key"))
             lord_nom = PLANET_NOMINATIVE_RU.get(fallback_lord) if fallback_lord else None
-            title = f"Фирдар: {lord_nom} — тема периода" if lord_nom else None
+            title = f"Жизненный этап ({lord_nom})" if lord_nom else None
         sphere = _period_sphere(primary_firdar, canon, planet_override=minor_lord or major_lord)
         if title and sphere in _SPHERES:
             clean_title = sanitize_narrative_text(title)

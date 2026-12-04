@@ -28,7 +28,7 @@
 //   - self
 // END_MODULE_MAP: M-TEST-DAY-PAGE-WIRING
 
-import { fireEvent, render, screen, waitFor, cleanup } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TodayConvergencePayload } from "@/packages/contracts/today-convergence";
 import {
@@ -40,6 +40,7 @@ const mocks = vi.hoisted(() => ({
   replace: vi.fn(),
   push: vi.fn(),
   setOnboarded: vi.fn(),
+  telegram: { webApp: null as unknown, loaded: false, inTelegram: false },
   useTodayConvergence: vi.fn(),
   todayScreen: vi.fn(
     ({
@@ -66,6 +67,9 @@ const mocks = vi.hoisted(() => ({
           </button>
         ) : null}
         {screenState === "ready" ? <span>{payload.targetDate}</span> : null}
+        <div role="dialog" data-testid="mock-dialog">
+          <span>Внутри диалога</span>
+        </div>
         <button type="button" onClick={onDateRollover}>
           Rollover
         </button>
@@ -87,6 +91,10 @@ vi.mock("@/hooks/use-onboarded", () => ({
   useOnboarded: () => ({ setOnboarded: mocks.setOnboarded }),
 }));
 
+vi.mock("@/components/telegram-provider", () => ({
+  useTelegram: () => mocks.telegram,
+}));
+
 vi.mock("@/components/today-convergence/today-screen", () => ({
   TodayScreen: mocks.todayScreen,
 }));
@@ -98,6 +106,7 @@ afterEach(() => cleanup());
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.route.date = "2026-08-01";
+  mocks.telegram = { webApp: null, loaded: false, inTelegram: false };
   mocks.useTodayConvergence.mockReturnValue({
     screenState: "loading",
     payload: undefined,
@@ -253,8 +262,49 @@ describe("DayPage route date handling", () => {
     render(<DayPage />);
     const header = screen.getByTestId("day-date-navigation");
 
+    expect(header.getAttribute("style")).toContain("--app-tg-top-inset");
     expect(header.getAttribute("style")).toContain("--tg-content-safe-area-inset-top");
     expect(header.getAttribute("style")).toContain("env(safe-area-inset-top)");
+    expect(header.getAttribute("style")).not.toContain(
+      "calc(var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px)) +",
+    );
+  });
+
+  it("clears both OS safe area and Telegram iOS fullscreen controls via live WebApp insets", () => {
+    const listeners = new Map<string, Set<() => void>>();
+    const webApp = {
+      safeAreaInset: { top: 59 },
+      contentSafeAreaInset: { top: 0 },
+      isFullscreen: true,
+      onEvent: vi.fn((event: string, handler: () => void) => {
+        if (!listeners.has(event)) listeners.set(event, new Set());
+        listeners.get(event)!.add(handler);
+      }),
+      offEvent: vi.fn((event: string, handler: () => void) => {
+        listeners.get(event)?.delete(handler);
+      }),
+    };
+    mocks.telegram = { webApp, loaded: true, inTelegram: true };
+
+    const { unmount } = render(<DayPage />);
+    const header = screen.getByTestId("day-date-navigation");
+    expect(header.getAttribute("style")).toContain("calc(107px + 0.5rem)");
+    expect(header.getAttribute("style")).toContain("calc(env(safe-area-inset-top) + 48px + 0.5rem)");
+
+    act(() => {
+      webApp.contentSafeAreaInset.top = 46;
+      listeners.get("contentSafeAreaChanged")?.forEach((cb) => cb());
+    });
+
+    expect(header.getAttribute("style")).toContain("calc(105px + 0.5rem)");
+    expect(header.getAttribute("style")).toContain("calc(env(safe-area-inset-top) + 46px + 0.5rem)");
+    expect(header.getAttribute("style")).toContain("--tg-content-safe-area-inset-top");
+
+    unmount();
+    expect(webApp.offEvent).toHaveBeenCalledWith("safeAreaChanged", expect.any(Function));
+    expect(webApp.offEvent).toHaveBeenCalledWith("contentSafeAreaChanged", expect.any(Function));
+    expect(webApp.offEvent).toHaveBeenCalledWith("fullscreenChanged", expect.any(Function));
+    expect(webApp.offEvent).toHaveBeenCalledWith("viewportChanged", expect.any(Function));
   });
 
   it("navigates next and previous dates from horizontal swipes", () => {
@@ -281,6 +331,11 @@ describe("DayPage route date handling", () => {
 
     fireEvent.touchStart(nextButton, { touches: [{ clientX: 220, clientY: 120 }] });
     fireEvent.touchEnd(nextButton, { changedTouches: [{ clientX: 140, clientY: 125 }] });
+    expect(mocks.push).not.toHaveBeenCalled();
+
+    const dialog = screen.getByTestId("mock-dialog");
+    fireEvent.touchStart(dialog, { touches: [{ clientX: 240, clientY: 120 }] });
+    fireEvent.touchEnd(dialog, { changedTouches: [{ clientX: 120, clientY: 125 }] });
     expect(mocks.push).not.toHaveBeenCalled();
   });
 });

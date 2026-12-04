@@ -202,9 +202,12 @@ async def test_sphere_page_returns_natal_and_period_layers(
     assert data["housesAvailable"] is True
     assert data["natal"]["state"] == "ready"
     assert data["natal"]["paragraphs"][0]["sourceFactIds"] == ["natal:planet:SUN"]
-    assert data["period"][0]["title"] == "Большой фирдар Солнца"
+    assert data["period"][0]["title"] == "Большой жизненный этап (Солнце)"
     assert data["period"][0]["note"]
+    assert "фирдар" not in data["period"][0]["note"].casefold()
     assert data["periodSynthesis"]
+    assert "фирдар" not in data["periodSynthesis"].casefold()
+    assert "один длинный этап" in data["periodSynthesis"]
     assert data["periodUnavailable"] is False
     assert len(data["periodIdentity"]) == 32
     assert client.calls == 1
@@ -334,7 +337,7 @@ async def test_sphere_page_supports_unknown_birth_time_mode(
     assert data["birthTimeMode"] == "unknown"
     assert data["housesAvailable"] is False
     assert data["natal"]["state"] == "ready"
-    assert data["period"][0]["title"] == "Большой фирдар Солнца"
+    assert data["period"][0]["title"] == "Большой жизненный этап (Солнце)"
     assert all(
         call["techniques"] == ["firdar_major", "firdar_minor"]
         for call in client.calls_kwargs

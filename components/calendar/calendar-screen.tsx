@@ -51,6 +51,7 @@ import { dateKey, monthDiff, monthMatrix } from "@/lib/calendar"
 import type { CalendarDayReadModel } from "@/lib/contracts/calendar"
 import { formatLong, fromDateParam, MONTHS_RU_NOM, WEEKDAYS_SHORT } from "@/lib/date"
 import { lunarPhaseLabel } from "@/lib/lunar-presentation"
+import { buildTopSafeAreaPaddingTop } from "@/lib/telegram/safe-area"
 import { TODAY, sameDay } from "@/lib/today"
 import { cn } from "@/lib/utils"
 
@@ -309,7 +310,7 @@ export function CalendarScreen({ onOpenDay, initialPayload }: Props = {}) {
     >
       <header
         className="flex flex-none items-center justify-between px-5 pb-4"
-        style={{ paddingTop: "max(var(--tg-content-safe-area-inset-top, 0px), env(safe-area-inset-top), 1.25rem)" }}
+        style={{ paddingTop: buildTopSafeAreaPaddingTop({ minPadding: "1.25rem" }) }}
         data-testid="calendar-header"
       >
         <button

@@ -22,6 +22,10 @@
 //   - getPolarityLabel
 //   - getPolarityToneClasses
 //   - getTimescaleLabel
+//   - pluralizeRu
+//   - formatPeriodCountRu
+//   - formatSignalCountTodayRu
+//   - normalizePeriodSynthesisCopy
 //   - getDayToneBackgroundClass
 //   - formatTargetDateRu
 //   - formatIsoDateRu
@@ -75,10 +79,84 @@ type TodayPolarity = TodayConvergenceGroup["polarity"];
 type TodayEventTimescale = NonNullable<TodayConvergenceEvent["timescale"]>;
 
 const TIMESCALE_LABELS: Record<TodayEventTimescale, string> = {
-  fast_hours: "Быстрый · часы",
-  medium_days: "Средний · дни",
-  slow_months: "Долгий · недели–месяцы",
+  fast_hours: "На несколько часов",
+  medium_days: "На несколько дней",
+  slow_months: "На недели и месяцы",
 };
+
+export function pluralizeRu(
+  count: number,
+  forms: readonly [one: string, few: string, many: string],
+): string {
+  // START_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-FORMATTERS.pluralizeRu
+  // purpose: Select the grammatically correct Russian noun form for an integer count.
+  // inputs: count — numeric quantity; forms — singular, few (2-4), and many (0, 5+) Russian forms.
+  // returns: selected Russian word form.
+  // side_effects: none.
+  // emitted_logs: none.
+  // error_behavior: negative or fractional counts normalize to truncated absolute magnitude.
+  // END_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-FORMATTERS.pluralizeRu
+  const abs = Math.abs(Math.trunc(count));
+  const mod10 = abs % 10;
+  const mod100 = abs % 100;
+  if (mod10 === 1 && mod100 !== 11) return forms[0];
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return forms[1];
+  return forms[2];
+}
+
+export function formatPeriodCountRu(count: number): string {
+  // START_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-FORMATTERS.formatPeriodCountRu
+  // purpose: Format an active period count with proper Russian pluralization.
+  // inputs: count — number of periods.
+  // returns: "N период", "N периода", or "N периодов".
+  // side_effects: none.
+  // emitted_logs: none.
+  // error_behavior: handled deterministically by pluralizeRu.
+  // END_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-FORMATTERS.formatPeriodCountRu
+  return `${count} ${pluralizeRu(count, ["период", "периода", "периодов"])}`;
+}
+
+export function formatSignalCountTodayRu(count: number): string {
+  // START_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-FORMATTERS.formatSignalCountTodayRu
+  // purpose: Format a sphere signal count line with proper Russian pluralization.
+  // inputs: count — number of Today signals in the group.
+  // returns: "Один сигнал сегодня" or "N сигнала/сигналов сегодня".
+  // side_effects: none.
+  // emitted_logs: none.
+  // error_behavior: handled deterministically by pluralizeRu.
+  // END_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-FORMATTERS.formatSignalCountTodayRu
+  if (count === 1) return "Один сигнал сегодня";
+  return `${count} ${pluralizeRu(count, ["сигнал", "сигнала", "сигналов"])} сегодня`;
+}
+
+export function normalizePeriodSynthesisCopy(text: string): string {
+  // START_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-FORMATTERS.normalizePeriodSynthesisCopy
+  // purpose: Fix ungrammatical "Одновременно действуют N периода" and "5 периода" strings coming from older backend caches.
+  // inputs: text — synthesis paragraph string.
+  // returns: synthesis string with corrected Russian verb/noun agreement around counted periods.
+  // side_effects: none.
+  // emitted_logs: none.
+  // error_behavior: leaves non-matching strings unchanged.
+  // END_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-FORMATTERS.normalizePeriodSynthesisCopy
+  const withAgreement = text.replace(
+    /(^|[^\p{L}\p{N}_])(одновременно\s+)действу(?:ет|ют)\s+(\d+)\s+период(?:а|ов)?(?![\p{L}\p{N}_])/giu,
+    (_match, lead: string, prefix: string, rawCount: string) => {
+      const count = Number(rawCount);
+      const verb = count % 10 === 1 && count % 100 !== 11 ? "действует" : "действуют";
+      return `${lead}${prefix}${verb} ${formatPeriodCountRu(count)}`;
+    },
+  );
+  return withAgreement.replace(
+    /(^|[^\p{L}\p{N}_])(\d+)\s+периода(?![\p{L}\p{N}_])/giu,
+    (match, lead: string, rawCount: string) => {
+      const count = Number(rawCount);
+      if (pluralizeRu(count, ["период", "периода", "периодов"]) === "периодов") {
+        return `${lead}${rawCount} периодов`;
+      }
+      return match;
+    },
+  );
+}
 
 /**
  * The date-aware backend packet is additive. Keep the UI readable while this

@@ -9,7 +9,7 @@
 //   - app/(grace)/day/[date]/page.tsx
 // inputs: route date parameter, authenticated session, hook payload, and touch gestures.
 // outputs: safe-area-aware date navigation plus TodayScreen transport/ready/error states.
-// dependencies: next/navigation, useTodayConvergence, useOnboarded, lib/date, lib/today, generated Today contract.
+// dependencies: next/navigation, TelegramProvider, useTodayConvergence, useOnboarded, lib/date, lib/today, generated Today contract.
 // side_effects: API lifecycle delegated to the hook; route replace/push and onboarding sync.
 // emitted_logs: delegated to useTodayConvergence and authentication/profile hooks.
 // invariants: today and valid ISO parameters reach the API unchanged; invalid parameters redirect to today's ISO route;
@@ -34,10 +34,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type TouchEvent } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useParams, useRouter } from "next/navigation";
+import { useTelegram } from "@/components/telegram-provider";
 import { TodayScreen } from "@/components/today-convergence/today-screen";
 import { useOnboarded } from "@/hooks/use-onboarded";
 import { useTodayConvergence } from "@/lib/grace/hooks/useTodayConvergence";
 import { formatDayMonth, fromDateParam, toDateParam } from "@/lib/date";
+import {
+  buildTopSafeAreaPaddingTop,
+  type TelegramSafeAreaSource,
+} from "@/lib/telegram/safe-area";
 import { sameDay } from "@/lib/today";
 
 const TRANSPORT_PAYLOAD = {
@@ -101,7 +106,7 @@ function formatDateHeader(date: Date, today: Date): string {
 
 function isInteractiveTarget(target: EventTarget | null): boolean {
   return target instanceof Element && Boolean(
-    target.closest("a,button,input,textarea,select,option,label,[contenteditable='true'],[role='button'],[role='link']"),
+    target.closest("a,button,input,textarea,select,option,label,[contenteditable='true'],[role='button'],[role='link'],[role='dialog']"),
   );
 }
 
@@ -207,6 +212,46 @@ export default function DayPage() {
 // END_BLOCK: ROUTE_DATE
 
 // START_BLOCK: DATE_NAVIGATION
+type TelegramTopInsets = {
+  safeTop: number;
+  contentTop: number;
+  isFullscreen: boolean;
+};
+
+type TelegramInsetSource = TelegramSafeAreaSource & {
+  onEvent?: (eventType: string, eventHandler: () => void) => void;
+  offEvent?: (eventType: string, eventHandler: () => void) => void;
+};
+
+function nonNegativeInset(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
+}
+
+function readTelegramTopInsets(webApp: unknown): TelegramTopInsets | null {
+  if (!webApp) return null;
+  const tg = webApp as TelegramInsetSource;
+  return {
+    safeTop: nonNegativeInset(tg.safeAreaInset?.top),
+    contentTop: nonNegativeInset(tg.contentSafeAreaInset?.top),
+    isFullscreen: tg.isFullscreen === true,
+  };
+}
+
+function buildDayHeaderPaddingTop(insets: TelegramTopInsets | null): string {
+  const source: TelegramSafeAreaSource | null = insets
+    ? {
+        safeAreaInset: { top: insets.safeTop },
+        contentSafeAreaInset: { top: insets.contentTop },
+        isFullscreen: insets.isFullscreen,
+      }
+    : null;
+  return buildTopSafeAreaPaddingTop({
+    minPadding: "1rem",
+    extraPadding: "0.5rem",
+    insets: source,
+  });
+}
+
 function DayDateNavigation({
   selectedDate,
   today,
@@ -220,16 +265,57 @@ function DayDateNavigation({
   // purpose: Preserve the previous/today/next day navigation around the new screen below Telegram/iOS top safe areas.
   // inputs: selectedDate, current local today, and route callback.
   // returns: accessible day navigation.
-  // side_effects: invokes onDateChange on button activation.
+  // side_effects: subscribes to Telegram safe-area/fullscreen events and invokes onDateChange on button activation.
   // emitted_logs: none.
-  // error_behavior: none.
+  // error_behavior: missing/malformed Telegram inset fields degrade safely to CSS var/env fallback.
   // END_FUNCTION_CONTRACT: F-M-APP-DAY-PAGE.DayDateNavigation
+  const { webApp } = useTelegram();
+  const [telegramTopInsets, setTelegramTopInsets] = useState<TelegramTopInsets | null>(() =>
+    readTelegramTopInsets(webApp),
+  );
+
+  useEffect(() => {
+    if (!webApp) {
+      setTelegramTopInsets(null);
+      return;
+    }
+
+    const tg = webApp as unknown as TelegramInsetSource;
+    const syncInsets = () => {
+      setTelegramTopInsets(readTelegramTopInsets(webApp));
+    };
+
+    syncInsets();
+    const events = [
+      "safeAreaChanged",
+      "contentSafeAreaChanged",
+      "fullscreenChanged",
+      "viewportChanged",
+    ] as const;
+    for (const eventName of events) {
+      try {
+        tg.onEvent?.(eventName, syncInsets);
+      } catch {
+        /* noop */
+      }
+    }
+    return () => {
+      for (const eventName of events) {
+        try {
+          tg.offEvent?.(eventName, syncInsets);
+        } catch {
+          /* noop */
+        }
+      }
+    };
+  }, [webApp]);
+
   return (
     <nav
       data-testid="day-date-navigation"
       aria-label="Навигация по дням"
       className="mx-auto flex w-full max-w-5xl items-center justify-between px-5"
-      style={{ paddingTop: "max(var(--tg-content-safe-area-inset-top, 0px), env(safe-area-inset-top), 1rem)" }}
+      style={{ paddingTop: buildDayHeaderPaddingTop(telegramTopInsets) }}
     >
       <button
         type="button"

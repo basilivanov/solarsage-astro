@@ -205,24 +205,35 @@ def build_event_title(factor: Any) -> tuple[str, str | None]:
         tgt_gen = ANGLE_LABELS_RU.get(tgt_clean) or PLANET_GENITIVE_RU.get(tgt_clean, tgt_clean)
 
     # 1. Slow layers (firdar / profection / return)
+    semantic_lower = str(_get_field(factor, "semantic_key") or "").lower()
+    factor_lower = factor_id.lower()
     if tech_family == "firdar" or technique == "firdar":
-        human = f"Фирдар: {src_nom} — тема периода"
+        if "firdar_minor" in semantic_lower or "firdar_minor" in factor_lower:
+            human = f"Подпериод жизни ({src_nom})"
+        elif "firdar_major" in semantic_lower or "firdar_major" in factor_lower:
+            human = f"Большой жизненный этап ({src_nom})"
+        else:
+            human = f"Жизненный этап ({src_nom})"
         return human, f"Фирдар {src_nom}"
     if tech_family == "profection" or technique == "profection":
-        human = f"Профекция: {src_nom} в фокусе"
+        if "monthly" in technique or "monthly" in semantic_lower or "monthly" in factor_lower:
+            human = f"Главная тема месяца: {src_nom} в фокусе"
+        else:
+            human = f"Главная тема года: {src_nom} в фокусе"
         return human, f"Профекция {src_nom}"
     if tech_family in ("solar_return", "lunar_return") or technique in ("solar_return", "lunar_return", "return"):
-        label = "Соляр" if "solar" in tech_family or "solar" in technique else "Лунар"
-        period_word = "года" if label == "Соляр" else "месяца"
+        is_solar = "solar" in tech_family or "solar" in technique
+        label = "Соляр" if is_solar else "Лунар"
+        human_prefix = "Годовой акцент (Соляр)" if is_solar else "Акцент месяца (Лунар)"
         # Angular-planet return factors carry no real source planet (the ledger
         # may even capture "Lunar"/"Solar" from the evidence sentence): the
         # meaningful planet is the TARGET, optionally refined by the house.
         if src_clean not in PLANET_NOMINATIVE_RU and tgt_clean in PLANET_NOMINATIVE_RU:
             house = _get_field(factor, "house")
             house_suffix = f" ({house} дом)" if isinstance(house, int) else ""
-            human = f"{label}: {tgt_nom} — тема {period_word}"
+            human = f"{human_prefix}: {tgt_nom}"
             return human, f"{label}: {tgt_nom} на углу{house_suffix}"
-        human = f"{label}: {src_nom} — тема {period_word}"
+        human = f"{human_prefix}: {src_nom}"
         return human, f"{label} {src_nom}"
 
     # 2. Aspect factors

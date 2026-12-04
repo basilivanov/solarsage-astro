@@ -61,7 +61,10 @@ vi.mock("@/components/telegram-provider", () => ({
 
 import { TelegramInit } from "@/components/telegram-init";
 
-const TOP_VAR = "--tg-content-safe-area-inset-top";
+const TOP_VAR = "--app-tg-top-inset";
+const OS_TOP_VAR = "--app-tg-os-top-inset";
+const OVERLAY_TOP_VAR = "--app-tg-overlay-top-inset";
+const SDK_CONTENT_TOP_VAR = "--tg-content-safe-area-inset-top";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -70,6 +73,8 @@ beforeEach(() => {
   mocks.webApp.contentSafeAreaInset.top = 0;
   mocks.webApp.safeAreaInset.top = 20;
   document.documentElement.style.removeProperty(TOP_VAR);
+  document.documentElement.style.removeProperty(OS_TOP_VAR);
+  document.documentElement.style.removeProperty(OVERLAY_TOP_VAR);
 });
 
 afterEach(() => {
@@ -77,6 +82,8 @@ afterEach(() => {
   vi.runOnlyPendingTimers();
   vi.useRealTimers();
   document.documentElement.style.removeProperty(TOP_VAR);
+  document.documentElement.style.removeProperty(OS_TOP_VAR);
+  document.documentElement.style.removeProperty(OVERLAY_TOP_VAR);
 });
 
 describe("TelegramInit top safe area", () => {
@@ -84,6 +91,8 @@ describe("TelegramInit top safe area", () => {
     render(<TelegramInit />);
 
     expect(document.documentElement.style.getPropertyValue(TOP_VAR)).toBe("68px");
+    expect(document.documentElement.style.getPropertyValue(OS_TOP_VAR)).toBe("20px");
+    expect(document.documentElement.style.getPropertyValue(OVERLAY_TOP_VAR)).toBe("48px");
     expect(mocks.webApp.onEvent).toHaveBeenCalledWith("safeAreaChanged", expect.any(Function));
     expect(mocks.webApp.onEvent).toHaveBeenCalledWith("contentSafeAreaChanged", expect.any(Function));
     expect(mocks.webApp.onEvent).toHaveBeenCalledWith("viewportChanged", expect.any(Function));
@@ -91,7 +100,8 @@ describe("TelegramInit top safe area", () => {
     expect(mocks.webApp.requestFullscreen).toHaveBeenCalled();
   });
 
-  it("recomputes when contentSafeAreaChanged supplies a larger content inset", () => {
+  it("recomputes when contentSafeAreaChanged supplies a content inset without overwriting SDK vars", () => {
+    document.documentElement.style.setProperty(SDK_CONTENT_TOP_VAR, "44px");
     render(<TelegramInit />);
 
     act(() => {
@@ -99,7 +109,11 @@ describe("TelegramInit top safe area", () => {
       mocks.handlers.get("contentSafeAreaChanged")?.();
     });
 
-    expect(document.documentElement.style.getPropertyValue(TOP_VAR)).toBe("44px");
+    expect(document.documentElement.style.getPropertyValue(TOP_VAR)).toBe("64px");
+    expect(document.documentElement.style.getPropertyValue(OS_TOP_VAR)).toBe("20px");
+    expect(document.documentElement.style.getPropertyValue(OVERLAY_TOP_VAR)).toBe("44px");
+    expect(document.documentElement.style.getPropertyValue(SDK_CONTENT_TOP_VAR)).toBe("44px");
+    document.documentElement.style.removeProperty(SDK_CONTENT_TOP_VAR);
   });
 
   it("recomputes when fullscreen ends and content inset is still zero", () => {
@@ -122,5 +136,7 @@ describe("TelegramInit top safe area", () => {
     });
 
     expect(document.documentElement.style.getPropertyValue(TOP_VAR)).toBe("78px");
+    expect(document.documentElement.style.getPropertyValue(OS_TOP_VAR)).toBe("30px");
+    expect(document.documentElement.style.getPropertyValue(OVERLAY_TOP_VAR)).toBe("48px");
   });
 });

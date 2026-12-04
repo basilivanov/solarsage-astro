@@ -33,6 +33,7 @@ import type {
 import { getFacetLabel, readSignalFacet } from "@/lib/display/facet-labels";
 import {
   formatEventTimeParts,
+  formatSignalCountTodayRu,
   getPolarityLabel,
   getPolarityToneClasses,
   getTimescaleLabel,
@@ -101,7 +102,7 @@ export function ImpulsesList({ impulses, events = [], timezone, onOpenDrilldown 
               <div>
                 <h3 className="font-serif text-[17px] leading-[22px] text-foreground">{getTodaySphereLabel(group.sphere)}</h3>
                 <p className="mt-1 text-[13px] leading-[18px] text-muted-foreground">
-                  {group.impulses.length === 1 ? "Один сигнал сегодня" : `${group.impulses.length} сигнала сегодня`}
+                  {formatSignalCountTodayRu(group.impulses.length)}
                 </p>
               </div>
               <span aria-hidden className="mt-1 h-2 w-2 flex-none rounded-full bg-foreground/70" />

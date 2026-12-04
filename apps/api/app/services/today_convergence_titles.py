@@ -204,31 +204,38 @@ def _v3_native_title(unit: Mapping[str, Any]) -> str | None:
         lord = _normalized_key(unit.get("lord_of_year"))
         lord_ru = PLANET_NOMINATIVE_RU.get(lord) or PLANET_NOMINATIVE_RU.get(source) or PLANET_NOMINATIVE_RU.get(target)
         if target_type == "house" and house_val is not None:
-            return f"Годовая профекция: {house_val}-й дом"
+            return f"Главная тема года: {house_val}-й дом"
         if lord_ru:
-            return f"Профекция года: {lord_ru} в фокусе"
+            return f"Главная тема года: {lord_ru} в фокусе"
         if house_val is not None:
-            return f"Годовая профекция: {house_val}-й дом"
+            return f"Главная тема года: {house_val}-й дом"
         return None
 
     if event_class == "timelord_period_change" or technique_horizon == "firdar":
         planet = PLANET_NOMINATIVE_RU.get(source) or PLANET_NOMINATIVE_RU.get(target)
         if planet:
-            return f"Фирдар: {planet} — тема периода"
+            semantic_lower = str(unit.get("semantic_key") or "").casefold()
+            factor_lower = str(unit.get("factor_id") or "").casefold()
+            if "firdar_minor" in semantic_lower or "firdar_minor" in factor_lower:
+                return f"Подпериод жизни ({planet})"
+            if "firdar_major" in semantic_lower or "firdar_major" in factor_lower:
+                return f"Большой жизненный этап ({planet})"
+            return f"Жизненный этап ({planet})"
         return None
 
     if event_class == "monthly_profection" or technique_horizon == "profection":
+        prefix = "Главная тема месяца" if event_class == "monthly_profection" else "Главная тема года"
         if target_type == "house" and house_val is not None:
-            return f"Месячная профекция: {house_val}-й дом"
+            return f"{prefix}: {house_val}-й дом"
         planet = PLANET_NOMINATIVE_RU.get(source) or PLANET_NOMINATIVE_RU.get(target)
         if planet:
-            return f"Профекция: {planet} в фокусе"
+            return f"{prefix}: {planet} в фокусе"
         return None
 
     if event_class in {"solar_return", "lunar_return"} and source not in PLANET_NOMINATIVE_RU and target not in PLANET_NOMINATIVE_RU:
         if target_type == "house" and house_val is not None:
-            label = "Соляр" if event_class == "solar_return" else "Лунар"
-            return f"{label}: фокус на {house_val}-м доме"
+            prefix = "Годовой акцент (Соляр)" if event_class == "solar_return" else "Акцент месяца (Лунар)"
+            return f"{prefix}: {house_val}-й дом"
         return None
 
     return None

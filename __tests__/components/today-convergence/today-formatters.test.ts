@@ -21,7 +21,7 @@
 //   - vitest suite
 // semantic_blocks:
 //   - TARGET_DATE: malformed and out-of-range payload dates.
-//   - LABELS: sphere label fallback for unknown keys.
+//   - LABELS: sphere/timescale labels and Russian pluralization/period-synthesis helpers.
 //   - EVENT_TIME_ABSOLUTE: absolute instant/window rendering and degradation.
 //   - EVENT_TIME_PARTS: peak/window/fallback ladder of formatEventTimeParts.
 // owned_tests: none (this file is the test).
@@ -32,10 +32,14 @@ import { describe, expect, it } from "vitest";
 import {
   formatEventTime,
   formatEventTimeParts,
+  formatPeriodCountRu,
+  formatSignalCountTodayRu,
   formatTargetDateRu,
   getEventTimeDateTime,
   getTimescaleLabel,
   getTodaySphereLabel,
+  normalizePeriodSynthesisCopy,
+  pluralizeRu,
 } from "@/components/today-convergence/today-formatters";
 
 // START_BLOCK: TARGET_DATE
@@ -59,12 +63,77 @@ describe("getTodaySphereLabel", () => {
 
 describe("getTimescaleLabel", () => {
   it("returns approved Russian duration hints and hides absent or unknown values", () => {
-    expect(getTimescaleLabel("fast_hours")).toBe("Быстрый · часы");
-    expect(getTimescaleLabel("medium_days")).toBe("Средний · дни");
-    expect(getTimescaleLabel("slow_months")).toBe("Долгий · недели–месяцы");
+    expect(getTimescaleLabel("fast_hours")).toBe("На несколько часов");
+    expect(getTimescaleLabel("medium_days")).toBe("На несколько дней");
+    expect(getTimescaleLabel("slow_months")).toBe("На недели и месяцы");
     expect(getTimescaleLabel(null)).toBeNull();
     expect(getTimescaleLabel(undefined)).toBeNull();
     expect(getTimescaleLabel("instant_minutes")).toBeNull();
+  });
+});
+
+describe("Russian period and signal pluralization", () => {
+  it("selects singular, few, and many noun forms accurately", () => {
+    const forms = ["период", "периода", "периодов"] as const;
+    expect(pluralizeRu(0, forms)).toBe("периодов");
+    expect(pluralizeRu(1, forms)).toBe("период");
+    expect(pluralizeRu(2, forms)).toBe("периода");
+    expect(pluralizeRu(4, forms)).toBe("периода");
+    expect(pluralizeRu(5, forms)).toBe("периодов");
+    expect(pluralizeRu(11, forms)).toBe("периодов");
+    expect(pluralizeRu(12, forms)).toBe("периодов");
+    expect(pluralizeRu(14, forms)).toBe("периодов");
+    expect(pluralizeRu(21, forms)).toBe("период");
+    expect(pluralizeRu(22, forms)).toBe("периода");
+    expect(pluralizeRu(25, forms)).toBe("периодов");
+
+    expect(formatPeriodCountRu(1)).toBe("1 период");
+    expect(formatPeriodCountRu(3)).toBe("3 периода");
+    expect(formatPeriodCountRu(5)).toBe("5 периодов");
+    expect(formatPeriodCountRu(11)).toBe("11 периодов");
+    expect(formatPeriodCountRu(21)).toBe("21 период");
+
+    expect(formatSignalCountTodayRu(1)).toBe("Один сигнал сегодня");
+    expect(formatSignalCountTodayRu(2)).toBe("2 сигнала сегодня");
+    expect(formatSignalCountTodayRu(5)).toBe("5 сигналов сегодня");
+    expect(formatSignalCountTodayRu(11)).toBe("11 сигналов сегодня");
+    expect(formatSignalCountTodayRu(21)).toBe("21 сигнал сегодня");
+  });
+
+  it("normalizes ungrammatical backend periodSynthesis strings without altering valid Russian copy", () => {
+    expect(
+      normalizePeriodSynthesisCopy("Одновременно действуют 5 периода в теме «финансы»."),
+    ).toBe("Одновременно действуют 5 периодов в теме «финансы».");
+    expect(
+      normalizePeriodSynthesisCopy("Одновременно действуют 1 периода в теме «работа»."),
+    ).toBe("Одновременно действует 1 период в теме «работа».");
+    expect(normalizePeriodSynthesisCopy("Одновременно действуют 21 периода.")).toBe(
+      "Одновременно действует 21 период.",
+    );
+    expect(
+      normalizePeriodSynthesisCopy("Сейчас одновременно действуют 11 периода и усиливают тему."),
+    ).toBe("Сейчас одновременно действуют 11 периодов и усиливают тему.");
+    expect(normalizePeriodSynthesisCopy("Одновременно действуют 2 периода.")).toBe(
+      "Одновременно действуют 2 периода.",
+    );
+    expect(normalizePeriodSynthesisCopy("Активны 5 периода и ещё 12 периода.")).toBe(
+      "Активны 5 периодов и ещё 12 периодов.",
+    );
+    expect(normalizePeriodSynthesisCopy("В течение 1 периода ритм остаётся ровным.")).toBe(
+      "В течение 1 периода ритм остаётся ровным.",
+    );
+    expect(
+      normalizePeriodSynthesisCopy("Одновременно действует 5 периода в теме «финансы»."),
+    ).toBe("Одновременно действуют 5 периодов в теме «финансы».");
+    expect(
+      normalizePeriodSynthesisCopy("Одновременно действует 2 периода в теме «финансы»."),
+    ).toBe("Одновременно действуют 2 периода в теме «финансы».");
+    expect(
+      normalizePeriodSynthesisCopy("Одновременно действует 1 период в теме «работа»."),
+    ).toBe("Одновременно действует 1 период в теме «работа».");
+    expect(normalizePeriodSynthesisCopy("Я действую 5 периода.")).toBe("Я действую 5 периодов.");
+    expect(normalizePeriodSynthesisCopy("5 периода 12 периода")).toBe("5 периодов 12 периодов");
+    expect(normalizePeriodSynthesisCopy("x5 периода 5 периода1")).toBe("x5 периода 5 периода1");
   });
 });
 // END_BLOCK: LABELS

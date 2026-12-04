@@ -128,6 +128,15 @@ SPHERE_NATAL_TIMEOUT_SECONDS = 45.0
 _CLOCK_TEXT_RE = re.compile(r"(?<!\d)\d{1,2}:\d{2}(?!\d)")
 _RELATIVE_DAY_RE = re.compile(r"(?:сегодня|завтра|today|tomorrow)", re.IGNORECASE)
 _CYRILLIC_RE = re.compile(r"[А-Яа-яЁё]")
+_HOUSE_TEXT_RE = re.compile(
+    r"(?<!\w)(?:дом(?:а|у|ом|е|ов|ам|ами|ах)?|house\w*)(?!\w)",
+    re.IGNORECASE,
+)
+_ANGLE_TEXT_RE = re.compile(
+    r"(?<!\w)(?:асцендент\w*|десцендент\w*|ascendant\w*|descendant\w*|asc|dsc|mc|ic|середин\w*\s+неба|уг(?:ол|ла|лу|лом|ле|лы|лам|лами|лах|лов)\s+(?:карт\w*|гороскоп\w*)|углов\w*\s+дом\w*)(?!\w)",
+    re.IGNORECASE,
+)
+_LOT_TEXT_RE = re.compile(r"(?<!\w)(?:лот\w*|жреб\w*|lot\w*)(?!\w)", re.IGNORECASE)
 _SPECIAL_POINT_RE = re.compile(
     r"(?:\bchiron\b|\bselena\b|\blilith\b|хирон|селена|лилит)",
     re.IGNORECASE,
@@ -142,19 +151,11 @@ _NATAL_TEMPLATE_RESIDUE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"знак\s+страсти", re.IGNORECASE),
     re.compile(r"часть\s+домов", re.IGNORECASE),
 )
+_NATAL_FORBIDDEN_JARGON_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"(?<!\w)профекц\w*", re.IGNORECASE),
+    re.compile(r"(?<!\w)фирдар\w*", re.IGNORECASE),
+)
 
-_PLANET_GENITIVE_RU: dict[str, str] = {
-    "SUN": "Солнца",
-    "MOON": "Луны",
-    "MERCURY": "Меркурия",
-    "VENUS": "Венеры",
-    "MARS": "Марса",
-    "JUPITER": "Юпитера",
-    "SATURN": "Сатурна",
-    "URANUS": "Урана",
-    "NEPTUNE": "Нептуна",
-    "PLUTO": "Плутона",
-}
 _PLANET_NOMINATIVE_RU: dict[str, str] = {
     "SUN": "Солнце",
     "MOON": "Луна",
@@ -166,6 +167,26 @@ _PLANET_NOMINATIVE_RU: dict[str, str] = {
     "URANUS": "Уран",
     "NEPTUNE": "Нептун",
     "PLUTO": "Плутон",
+    "NORTH_NODE": "Северный узел",
+    "SOUTH_NODE": "Южный узел",
+    "LILITH": "Лилит",
+    "SELENA": "Селена",
+    "CHIRON": "Хирон",
+}
+
+_SPHERE_TITLES_RU: dict[str, str] = {
+    "work": "Работа",
+    "finance": "Финансы",
+    "documents": "Документы",
+    "relationships": "Отношения",
+    "sport": "Спорт",
+    "communication": "Общение",
+    "health": "Здоровье",
+    "home_family": "Дом и семья",
+    "travel": "Поездки",
+    "creativity": "Творчество",
+    "study": "Учёба",
+    "friends_goals": "Друзья и планы",
 }
 
 _SPHERE_NATAL_JSON_SCHEMA = {
@@ -380,6 +401,8 @@ def _activation_target(entry: Mapping[str, Any]) -> tuple[Literal["planet", "hou
     raw_house = entry.get("house")
     if target_type == "house" or (not target_type and raw_house is not None):
         raw_value = raw_house if raw_house is not None else target_key
+        if isinstance(raw_value, bool):
+            return None
         try:
             return "house", str(int(raw_value))
         except (TypeError, ValueError):
@@ -393,8 +416,11 @@ def _activation_target(entry: Mapping[str, Any]) -> tuple[Literal["planet", "hou
 
     target_text = str(target_key or entry.get("target_planet", "")).strip()
     if target_text.upper() in {"HOUSE", "HOUSES"}:
+        raw_value = raw_house if raw_house is not None else target_key
+        if isinstance(raw_value, bool):
+            return None
         try:
-            return "house", str(int(raw_house if raw_house is not None else target_key))
+            return "house", str(int(raw_value))
         except (TypeError, ValueError):
             return None
     planet = _canonical_planet_name(target_text)
@@ -422,7 +448,11 @@ def _period_matches_sphere(
     if allow_houses:
         raw_house = entry.get("house")
         try:
-            diagnostic_house = int(raw_house) if raw_house is not None else None
+            diagnostic_house = (
+                int(raw_house)
+                if raw_house is not None and not isinstance(raw_house, bool)
+                else None
+            )
         except (TypeError, ValueError):
             diagnostic_house = None
         if diagnostic_house in _house_numbers_for_sphere(sphere_key, canon):
@@ -430,67 +460,224 @@ def _period_matches_sphere(
     return target if _sphere_matches_planet(sphere_key, target_value, canon) else None
 
 
+def _diagnostic_house_for_sphere(
+    entry: Mapping[str, Any],
+    sphere_key: str,
+    canon: TodayConvergenceCanon,
+    *,
+    allow_houses: bool,
+) -> int | None:
+    if not allow_houses:
+        return None
+    raw_house = entry.get("house")
+    try:
+        diagnostic_house = (
+            int(raw_house)
+            if raw_house is not None and not isinstance(raw_house, bool)
+            else None
+        )
+    except (TypeError, ValueError):
+        diagnostic_house = None
+    if diagnostic_house in _house_numbers_for_sphere(sphere_key, canon):
+        return diagnostic_house
+    return None
+
+
 def _period_title(
     technique: SpherePeriodTechnique,
     target_kind: Literal["planet", "house"],
     target_value: str,
 ) -> str:
-    if target_kind == "house":
-        if technique == "annual_profection":
-            return f"Год профекции: {target_value} дом"
-        if technique == "solar_return":
-            return f"Соляр: {target_value} дом"
-        return f"{('Большой' if technique == 'firdar_major' else 'Малый')} фирдар: {target_value} дом"
-
+    target_label = (
+        f"{target_value}-й дом"
+        if target_kind == "house"
+        else _PLANET_NOMINATIVE_RU.get(target_value, target_value)
+    )
     if technique == "firdar_major":
-        return f"Большой фирдар {_PLANET_GENITIVE_RU.get(target_value, target_value)}"
+        return f"Большой жизненный этап ({target_label})"
     if technique == "firdar_minor":
-        return f"Малый фирдар {_PLANET_GENITIVE_RU.get(target_value, target_value)}"
+        return f"Подпериод жизни ({target_label})"
     if technique == "annual_profection":
-        return f"Год профекции: {_PLANET_GENITIVE_RU.get(target_value, target_value)}"
-    return f"Соляр: {_PLANET_NOMINATIVE_RU.get(target_value, target_value)}"
+        return f"Главная тема года ({target_label})"
+    return f"Годовой акцент (Соляр): {target_label}"
 
 
-_PLANET_PERIOD_MEANINGS: dict[str, str] = {
-    "SUN": "самовыражение и ясные цели",
-    "MOON": "эмоции, привычки и ощущение опоры",
-    "MERCURY": "мысли, расчёты и разговоры",
-    "VENUS": "ценности, симпатии и удовольствие",
-    "MARS": "действия, темп и физическая энергия",
-    "JUPITER": "рост, знания и расширение возможностей",
-    "SATURN": "дисциплина, границы и долгие обязательства",
-    "URANUS": "обновления, свобода и неожиданные повороты",
-    "NEPTUNE": "воображение, чувствительность и внутренний образ",
-    "PLUTO": "глубокая перестройка и контроль ресурсов",
+_SPHERE_PLANET_FOCUS: dict[tuple[str, str], str] = {
+    ("work", "SUN"): "работа строится вокруг личного авторства, заметной роли и задач, где важно выходить на первый план",
+    ("work", "MARS"): "в рабочих делах решает живой темп, инициатива и умение дожимать задачи короткими решительными заходами",
+    ("work", "JUPITER"): "карьера и задачи расширяются за счёт более крупных проектов, обучения и роста профессионального авторитета",
+    ("work", "SATURN"): "успех в делах опирается на выдержку, понятную систему, чёткие договорённости и репутацию, а не на разовые рывки",
+    ("work", "PLUTO"): "меняется масштаб ответственности: привычные форматы работы уступают место более глубоким и влиятельным задачам",
+    ("finance", "MERCURY"): "деньги и покупки особенно зависят от точных расчётов, внимательности к условиям сделок и порядка в цифрах",
+    ("finance", "VENUS"): "финансовая опора выстраивается через качество, личный вкус и спокойное накопление без суеты и лишнего риска",
+    ("finance", "MARS"): "в деньгах важно направлять энергию в активный заработок и не поддаваться спонтанным импульсивным тратам",
+    ("finance", "JUPITER"): "появляется пространство для роста дохода и более масштабных финансовых шагов при сохранении здравой меры",
+    ("finance", "SATURN"): "финансовая устойчивость держится на понятном бюджете, прозрачных обязательствах и взвешенных крупных тратах",
+    ("finance", "PLUTO"): "пересматриваются общие ресурсы, крупные обязательства и стратегия обращения с деньгами — полумеры здесь не работают",
+    ("documents", "MOON"): "бумажные и бытовые вопросы вокруг дома и семьи решаются спокойнее, если не откладывать их на последний момент",
+    ("documents", "MERCURY"): "справки, переписка и оформление идут быстрее благодаря точности в формулировках и спокойной проверке деталей",
+    ("documents", "VENUS"): "в договорах и деловых бумагах выигрывают мягкие, но чётко зафиксированные взаимовыгодные условия",
+    ("documents", "JUPITER"): "хорошо продвигаются юридические, образовательные и заграничные документы, если сразу сверить требования и сроки",
+    ("documents", "SATURN"): "договоры, финансовые бумаги и официальные обязательства требуют строгой структуры, подписей и письменного порядка",
+    ("relationships", "MOON"): "в близости особенно важны тепло, эмоциональная безопасность, забота и искренний отклик без догадок",
+    ("relationships", "VENUS"): "отношения расцветают через взаимный интерес, внимание друг к другу и умение прямо говорить о желаниях",
+    ("relationships", "MARS"): "в паре и романтике больше притяжения и откровенности — энергию лучше вкладывать в живой диалог, а не в споры",
+    ("relationships", "SATURN"): "отношения проверяются на зрелость: опору дают честные договорённости, надёжность и уважение к границам друг друга",
+    ("sport", "SUN"): "активность приносит радость и подъём сил, когда в нагрузке есть азарт, игра или понятная личная цель",
+    ("sport", "MOON"): "результат тренировок сильнее зависит от самочувствия, сна и умения вовремя чередовать усилие с восстановлением",
+    ("sport", "MARS"): "тело просит регулярного движения и физической разрядки — смелые, но дозированные нагрузки дают лучший тонус",
+    ("sport", "JUPITER"): "появляется запас энергии для более амбициозных тренировок, выступлений и постепенного роста выносливости",
+    ("sport", "SATURN"): "прогресс складывается через регулярный график, технику и бережное отношение к суставам и восстановлению",
+    ("sport", "PLUTO"): "открывается глубокий запас выносливости, если менять привычный режим постепенно и не доводить тело до перегрева",
+    ("communication", "MOON"): "разговоры и переписка становятся теплее и живее, когда за словами слышно настоящее настроение и участие",
+    ("communication", "MERCURY"): "главный ресурс в общении — ясность мысли, быстрый обмен новостями и умение договориться без лишней путаницы",
+    ("communication", "VENUS"): "легче находить общий язык, сглаживать острые углы и приходить к договорённостям, удобным обеим сторонам",
+    ("communication", "JUPITER"): "круг общения расширяется через аудиторию, выступления, преподавание и обмен опытом шире привычного круга",
+    ("communication", "SATURN"): "в переговорах и контактах ценятся короткие точные формулировки, сдержанное слово и ясность без двусмысленности",
+    ("communication", "URANUS"): "свежие знакомства, обсуждения в командах и необычные идеи приносят неожиданные решения и новый взгляд",
+    ("health", "SUN"): "жизненный тонус заметно выше, когда в расписании есть движение, дневной свет и занятия, дающие внутренний подъём",
+    ("health", "MOON"): "самочувствие чутко откликается на эмоциональный фон, питание и сон — бережный быт быстрее всего возвращает силы",
+    ("health", "MARS"): "энергия тела просит регулярной разрядки и ровного ритма без перегрузок, чтобы напряжение не уходило в усталость",
+    ("health", "SATURN"): "главная опора для здоровья — понятный режим дня, профилактика и честное внимание к реальным пределам усталости",
+    ("health", "NEPTUNE"): "организм особенно нуждается в тишине, хорошем сне и мягкой перезагрузке без лишнего информационного шума",
+    ("home_family", "MOON"): "тема дома и семьи выходит в центр через заботу, бытовой уют и желание чувствовать надёжную душевную опору",
+    ("home_family", "VENUS"): "хочется вкладываться в тепло дома, удобное пространство и мягкое согласие с близкими",
+    ("home_family", "SATURN"): "домашние дела просят прочной опоры: взвешенных решений о жилье, бытового порядка и распределения забот",
+    ("home_family", "URANUS"): "привычный уклад обновляется — возможны перемены вокруг жилья, ремонта, переезда или нового формата жизни семьи",
+    ("travel", "MERCURY"): "поездки, билеты и стыковки складываются удачнее при гибком плане и быстрой проверке деталей маршрута",
+    ("travel", "JUPITER"): "появляется тяга к дальним дорогам, новым странам и впечатлениям, которые заметно расширяют кругозор",
+    ("travel", "URANUS"): "дорога приносит спонтанные смены маршрута и яркие открытия — выручает готовность гибко подстраивать планы",
+    ("creativity", "SUN"): "хочется ярче проявлять собственный вкус и голос — проекты идут живее, когда в них есть личная искра",
+    ("creativity", "VENUS"): "творческий поток раскрывается через эстетику, удовольствие от процесса и проекты, которые хочется показать людям",
+    ("creativity", "MARS"): "вдохновение быстрее превращается в готовый результат, когда идеи сразу переводятся в смелые пробы и практику",
+    ("creativity", "SATURN"): "творческие задумки обретают устойчивую форму благодаря регулярной практике, мастерству и доведению дела до финала",
+    ("creativity", "URANUS"): "тянет на нестандартные ходы, эксперименты и свежую подачу вместо привычных шаблонов",
+    ("creativity", "NEPTUNE"): "усиливается воображение и тонкое чутьё, особенно в образах, музыке и неспешной работе без лишнего шума",
+    ("creativity", "PLUTO"): "творчество становится глубже и смелее — хочется создавать вещи с настоящим личным смыслом",
+    ("study", "MERCURY"): "учёба идёт особенно живо через практику, прикладные курсы, заметки и быстрое применение навыков в деле",
+    ("study", "JUPITER"): "открывается интерес к целостной картине мира, наставникам и глубоким длинным учебным программам",
+    ("study", "NEPTUNE"): "лучше усваиваются гуманитарные, образные и творческие дисциплины при спокойном темпе без жёсткой гонки",
+    ("friends_goals", "MARS"): "в дружеском кругу и совместных проектах решают живая инициатива, общие действия и готовность двигаться вперёд",
+    ("friends_goals", "JUPITER"): "единомышленники, команды и новые знакомства открывают смелые горизонты и помогают масштабировать планы",
+    ("friends_goals", "SATURN"): "круг общения и планы на будущее проходят отбор на надёжность — остаются люди и цели, в которые готовы вкладываться всерьёз",
+    ("friends_goals", "URANUS"): "в жизнь приходят новые сообщества, неожиданные союзники и свежие планы, ломающие прежние рамки",
+    ("friends_goals", "PLUTO"): "меняется сам круг единомышленников и масштаб целей — случайные связи уходят, а ключевые союзы крепнут",
 }
-_SPHERE_PERIOD_TOPICS: dict[str, str] = {
-    "work": "рабочих задач и карьеры",
-    "finance": "денег и ресурсов",
-    "documents": "документов и оформления",
-    "relationships": "отношений и партнёрства",
-    "sport": "движения и тренировок",
-    "communication": "общения и договорённостей",
-    "health": "самочувствия и режима",
-    "home_family": "дома и семейной опоры",
-    "travel": "поездок и расширения горизонта",
-    "creativity": "творчества и самовыражения",
-    "study": "учёбы и развития навыков",
-    "friends_goals": "друзей, сообществ и планов",
+
+_PLANET_FALLBACK_STYLE: dict[str, str] = {
+    "SUN": "на первый план выходит личная позиция, ясность целей и желание опираться на себя",
+    "MOON": "сильнее звучат эмоциональный отклик, привычки и потребность в душевном комфорте",
+    "MERCURY": "многое решается через точные расчёты, переписку и ясные договорённости",
+    "VENUS": "важную роль играют личный вкус, взаимность, комфорт и спокойная ценность выбора",
+    "MARS": "акцент смещается на живой темп, смелую инициативу и прямое действие",
+    "JUPITER": "появляется пространство для масштабирования, обучения и более широких возможностей",
+    "SATURN": "выигрывают выдержка, понятный порядок, чёткие правила и опора на результат",
+    "URANUS": "хочется свежего взгляда, обновления привычного уклада и нестандартных решений",
+    "NEPTUNE": "сильнее ощущается интуиция, тонкое чутьё и потребность не форсировать события",
+    "PLUTO": "меняется сама глубина решений — поверхностные варианты уступают место сути",
 }
+
+_SPHERE_HOUSE_HINTS: dict[tuple[str, int], str] = {
+    ("work", 6): "текущие задачи и рабочий ритм (6-й дом)",
+    ("work", 10): "карьера, статус и заметные результаты (10-й дом)",
+    ("finance", 2): "личные деньги, доход и накопления (2-й дом)",
+    ("finance", 8): "общие бюджеты, кредиты и обязательства (8-й дом)",
+    ("documents", 2): "финансовые документы и счета (2-й дом)",
+    ("documents", 3): "справки, переписка и текущее оформление (3-й дом)",
+    ("documents", 4): "документы на жильё и семейные бумаги (4-й дом)",
+    ("documents", 7): "договоры и партнёрские соглашения (7-й дом)",
+    ("documents", 8): "налоговые, кредитные и страховые документы (8-й дом)",
+    ("documents", 9): "юридические, заграничные и учебные документы (9-й дом)",
+    ("relationships", 5): "романтика, симпатия и свидания (5-й дом)",
+    ("relationships", 7): "партнёрство и отношения один на один (7-й дом)",
+    ("sport", 1): "физический тонус и личный заряд (1-й дом)",
+    ("sport", 5): "азарт, игра и соревнование (5-й дом)",
+    ("sport", 6): "регулярный тренировочный режим (6-й дом)",
+    ("sport", 10): "выступления и заметные личные планки (10-й дом)",
+    ("communication", 3): "повседневные контакты и переписка (3-й дом)",
+    ("communication", 7): "переговоры и договорённости один на один (7-й дом)",
+    ("communication", 9): "обмен опытом и преподавание (9-й дом)",
+    ("communication", 10): "публичные выступления и заметное слово (10-й дом)",
+    ("communication", 11): "группы, команды и аудитория (11-й дом)",
+    ("health", 1): "общее самочувствие и тонус (1-й дом)",
+    ("health", 6): "режим дня, сон и профилактика (6-й дом)",
+    ("health", 12): "тишина, отдых и восстановление сил (12-й дом)",
+    ("home_family", 4): "дом, семья, жильё и внутренняя опора (4-й дом)",
+    ("travel", 3): "короткие поездки и локальные маршруты (3-й дом)",
+    ("travel", 9): "дальние дороги и заграничные поездки (9-й дом)",
+    ("creativity", 5): "авторское самовыражение и вдохновение (5-й дом)",
+    ("creativity", 10): "творческая работа на виду у людей (10-й дом)",
+    ("creativity", 12): "творчество в уединении и поиск идей (12-й дом)",
+    ("study", 3): "прикладные навыки и курсы (3-й дом)",
+    ("study", 9): "глубокое образование и мировоззрение (9-й дом)",
+    ("friends_goals", 11): "друзья, сообщества и долгосрочные планы (11-й дом)",
+}
+
+_SPHERE_HOUSE_FOCUS: dict[tuple[str, int], str] = {
+    ("work", 6): "6-й дом выводит на первый план ежедневные рабочие задачи, организацию процессов и устойчивый ритм — главная отдача приходит от порядка в рутине",
+    ("work", 10): "10-й дом ставит в центр карьеру, статус и заметные результаты — решения о твоей профессиональной роли сейчас особенно весомы",
+    ("finance", 2): "2-й дом выделяет личные деньги, доход, повседневные траты и накопления — финансовые привычки этого периода задают прочную опору",
+    ("finance", 8): "8-й дом фокусируется на общих бюджетах, кредитах, налогах и взаимных расчётах — здесь особенно выручают прозрачные правила и точные сроки",
+    ("documents", 2): "2-й дом обращает внимание на финансовые бумаги, счета и документы, подтверждающие доходы и расчёты",
+    ("documents", 3): "3-й дом включает повседневное оформление, справки, переписку и согласования, где всё решает аккуратность деталей",
+    ("documents", 4): "4-й дом подсвечивает документы на жильё, недвижимость, прописку и семейные вопросы",
+    ("documents", 7): "7-й дом выводит вперёд договоры, контракты и письменные договорённости, где важен баланс интересов",
+    ("documents", 8): "8-й дом затрагивает документы по обязательствам, кредитам, страховкам и общим ресурсам",
+    ("documents", 9): "9-й дом связан с юридическими, заграничными и образовательными бумагами — требования и сроки лучше перепроверять заранее",
+    ("relationships", 5): "5-й дом усиливает тему романтики, флирта, свиданий и живого тепла в симпатии",
+    ("relationships", 7): "7-й дом ставит в центр серьёзное партнёрство один на один — честный диалог, взаимность и общие правила",
+    ("sport", 1): "1-й дом выделяет личный физический тонус, энергию тела и потребность в активном движении",
+    ("sport", 5): "5-й дом приносит удовольствие через игру, соревнование, спортивный азарт и личные рекорды",
+    ("sport", 6): "6-й дом делает главной опорой регулярный тренировочный режим и понятный график нагрузок без скачков",
+    ("sport", 10): "10-й дом фокусируется на выступлениях, соревнованиях и заметных спортивных целях",
+    ("communication", 3): "3-й дом активизирует повседневные разговоры, звонки, переписку и быстрый обмен информацией",
+    ("communication", 7): "7-й дом выводит на первый план важные переговоры и договорённости один на один",
+    ("communication", 9): "9-й дом расширяет общение через обмен опытом, преподавание и содержательные дискуссии",
+    ("communication", 10): "10-й дом делает заметнее публичные выступления и слова, от которых зависит репутация",
+    ("communication", 11): "11-й дом собирает диалоги вокруг команд, сообществ, аудитории и совместных идей",
+    ("health", 1): "1-й дом обращает внимание на общее самочувствие и уровень жизненного тонуса",
+    ("health", 6): "6-й дом акцентирует режим дня, качество сна и своевременную заботу о теле",
+    ("health", 12): "12-й дом просит бережного отдыха, пауз без суеты и мягкого восстановления сил",
+    ("home_family", 4): "4-й дом ставит в центр семью, жильё, бытовой уют и ощущение надёжной домашней опоры",
+    ("travel", 3): "3-й дом подсвечивает частые короткие поездки, перемещения по городу и локальные маршруты",
+    ("travel", 9): "9-й дом открывает тягу к дальним поездкам, заграничным маршрутам и новым горизонтам",
+    ("creativity", 5): "5-й дом пробуждает чистое самовыражение, вдохновение и радость от авторских идей",
+    ("creativity", 10): "10-й дом выносит творческую работу на публику и связывает её с заметной профессиональной ролью",
+    ("creativity", 12): "12-й дом помогает находить тонкие творческие идеи в тишине и уединении",
+    ("study", 3): "3-й дом делает ставку на прикладные навыки, курсы и быстрое освоение практических инструментов",
+    ("study", 9): "9-й дом открывает интерес к глубокому образованию, системным знаниям и широкому взгляду",
+    ("friends_goals", 11): "11-й дом собирает внимание вокруг друзей, сообществ, коллективных дел и долгосрочных планов",
+}
+
 _SPHERE_PERIOD_EFFECTS: dict[str, str] = {
-    "work": "результат растёт через последовательные действия",
-    "finance": "личные ресурсы и обязательства требуют общей системы",
-    "documents": "ясные формулировки и порядок в бумагах экономят силы",
-    "relationships": "важны равный обмен и заранее оговорённые правила",
-    "sport": "нагрузка лучше работает в устойчивом, повторяемом режиме",
-    "communication": "разговоры и договорённости стоит сразу переводить в ясные шаги",
-    "health": "режим и восстановление важнее разовых рывков",
-    "home_family": "решения о быте и опоре закрепляются надолго",
-    "travel": "расширение маршрута требует подготовки и гибкости",
-    "creativity": "идеи получают форму, когда для них выделено регулярное место",
-    "study": "система и практика дают больше, чем разрозненные усилия",
-    "friends_goals": "новые связи помогают пересмотреть направление и цели",
+    "work": "в делах побеждают последовательные шаги, а не разовые рывки",
+    "finance": "доходы, траты и обязательства лучше держать в одной понятной системе",
+    "documents": "ясные формулировки и порядок в бумагах заметно экономят силы",
+    "relationships": "выручают честный диалог, взаимность и заранее оговорённые правила",
+    "sport": "нагрузка даёт лучшую форму в устойчивом, повторяемом режиме",
+    "communication": "важные разговоры стоит сразу переводить в понятные шаги и договорённости",
+    "health": "ровный режим и восстановление работают сильнее редких подвигов",
+    "home_family": "взвешенные решения о доме и близких закрепляются надолго",
+    "travel": "маршруты складываются легче при живой гибкости и базовой подготовке",
+    "creativity": "идеи обретают форму, когда для них выделено регулярное время",
+    "study": "система и регулярная практика дают больше, чем разрозненные попытки",
+    "friends_goals": "сильный круг общения помогает уточнить направление и общие цели",
 }
+
+
+def _ru_period_count(count: int) -> str:
+    mod100 = count % 100
+    if 11 <= mod100 <= 14:
+        noun = "периодов"
+    else:
+        mod10 = count % 10
+        if mod10 == 1:
+            noun = "период"
+        elif mod10 in (2, 3, 4):
+            noun = "периода"
+        else:
+            noun = "периодов"
+    return f"{count} {noun}"
 
 
 def _period_note(
@@ -498,21 +685,50 @@ def _period_note(
     technique: SpherePeriodTechnique,
     target_kind: Literal["planet", "house"],
     target_value: str,
+    *,
+    diagnostic_house: int | None = None,
 ) -> str:
-    """Build a short human explanation without starting another provider call."""
-    topic = _SPHERE_PERIOD_TOPICS.get(sphere_key, sphere_key)
-    effect = _SPHERE_PERIOD_EFFECTS.get(sphere_key, "тема раскрывается через последовательные решения")
-    technique_text = {
-        "firdar_major": "Большой фирдар задаёт длинный фон",
-        "firdar_minor": "Малый фирдар показывает акцент ближайшего периода",
-        "annual_profection": "Год профекции делает эту тему заметной в течение года",
-        "solar_return": "Соляр описывает сюжет личного года",
-    }[technique]
+    """Build a short human explanation without jargon or dictionary clichés."""
+    intro_map: dict[SpherePeriodTechnique, str] = {
+        "firdar_major": "Длинный многолетний этап",
+        "firdar_minor": "Более сфокусированный подпериод жизни",
+        "annual_profection": "Главная тема текущего года жизни",
+        "solar_return": "Тема текущего личного года",
+    }
+    intro = intro_map[technique]
     if target_kind == "house":
-        return f"{technique_text}: {target_value}-й дом связан с темой {topic}. Здесь полезно помнить, что {effect}."
-    planet = _PLANET_NOMINATIVE_RU.get(target_value, target_value)
-    meaning = _PLANET_PERIOD_MEANINGS.get(target_value, "свойства выбранного фактора")
-    return f"{planet} — это {meaning}. {technique_text} применительно к теме {topic}: {effect}."
+        try:
+            house_num = int(target_value)
+        except (TypeError, ValueError):
+            house_num = None
+        house_focus = _SPHERE_HOUSE_FOCUS.get((sphere_key, house_num)) if house_num is not None else None
+        if house_focus:
+            return f"{intro}: {house_focus}."
+        effect = _SPHERE_PERIOD_EFFECTS.get(sphere_key, "результат дают последовательные решения")
+        return f"{intro} — {target_value}-й дом подсвечивает эту сферу: {effect}."
+
+    planet_focus = _SPHERE_PLANET_FOCUS.get((sphere_key, target_value))
+    house_hint = (
+        _SPHERE_HOUSE_HINTS.get((sphere_key, diagnostic_house))
+        if diagnostic_house is not None
+        else None
+    )
+    if planet_focus is not None:
+        if house_hint:
+            return f"{intro} — в фокусе {house_hint}: {planet_focus}."
+        return f"{intro}: {planet_focus}."
+
+    if diagnostic_house is not None:
+        house_focus = _SPHERE_HOUSE_FOCUS.get((sphere_key, diagnostic_house))
+        planet_nom = _PLANET_NOMINATIVE_RU.get(target_value, target_value)
+        if house_focus:
+            return f"{intro} ({planet_nom}): {house_focus}."
+
+    fallback = _PLANET_FALLBACK_STYLE.get(
+        target_value,
+        _SPHERE_PERIOD_EFFECTS.get(sphere_key, "тема раскрывается через последовательные решения"),
+    )
+    return f"{intro}: {fallback}."
 
 
 def _period_synthesis(
@@ -520,15 +736,51 @@ def _period_synthesis(
     items: Sequence[TodaySpherePeriodItem],
     canon: TodayConvergenceCanon,
 ) -> str | None:
-    """Summarize the active period stack; empty layers remain explicitly null."""
+    """Summarize the active period stack with proper Russian pluralization."""
     if not items:
         return None
-    title = canon.product_spheres[sphere_key].title.casefold()
-    if len(items) == 1:
-        return f"Период «{items[0].title}» задаёт основной фон темы «{title}»."
-    titles = ", ".join(item.title for item in items)
-    effect = _SPHERE_PERIOD_EFFECTS.get(sphere_key, "тема усиливается через последовательные решения")
-    return f"Одновременно действуют {len(items)} периода в теме «{title}»: {titles}. Их сумма: {effect}."
+    unique_items: list[TodaySpherePeriodItem] = []
+    seen_cycles: set[tuple[str, date, date]] = set()
+    for item in items:
+        cycle_key = (item.technique, item.active_from, item.active_until)
+        if cycle_key not in seen_cycles:
+            seen_cycles.add(cycle_key)
+            unique_items.append(item)
+
+    sphere_lower = canon.product_spheres[sphere_key].title.casefold()
+    effect = _SPHERE_PERIOD_EFFECTS.get(sphere_key, "важные решения лучше принимать последовательно")
+    if len(unique_items) == 1:
+        item = unique_items[0]
+        if item.technique == "firdar_major":
+            prefix = f"В сфере «{sphere_lower}» сейчас звучит один длинный этап"
+        elif item.technique == "firdar_minor":
+            prefix = f"В сфере «{sphere_lower}» сейчас выделяется один подпериод"
+        else:
+            prefix = f"Для сферы «{sphere_lower}» сейчас выделяется годовой ориентир"
+        text = f"{prefix}: {effect}."
+        return text[:600]
+
+    count_label = _ru_period_count(len(unique_items))
+    verb = "идёт" if len(unique_items) % 10 == 1 and len(unique_items) % 100 != 11 else "идут"
+    techniques = {item.technique for item in unique_items}
+    annual_count = sum(
+        1 for item in unique_items if item.technique in {"annual_profection", "solar_return"}
+    )
+    if "firdar_major" in techniques and annual_count >= 1:
+        bridge = "Длинный этап и годовой акцент совпадают в одной точке, поэтому"
+    elif "firdar_major" in techniques and "firdar_minor" in techniques:
+        bridge = "Многолетний фон и более короткий подпериод усиливают друг друга, поэтому"
+    elif annual_count >= 2:
+        bridge = "Сразу несколько годовых акцентов собираются вокруг одной области, поэтому"
+    elif "firdar_minor" in techniques and annual_count == 1:
+        bridge = "Подпериод жизни и годовой акцент сходятся в одной сфере, поэтому"
+    else:
+        bridge = "Несколько жизненных слоёв сходятся вместе, поэтому"
+
+    return (
+        f"В сфере «{sphere_lower}» одновременно {verb} {count_label}: "
+        f"{bridge.casefold()} {effect}."
+    )[:600]
 
 
 def _period_item_id(technique: str, target: str, active_from: date) -> str:
@@ -696,16 +948,28 @@ def build_sphere_natal_prompt(
     # END_FUNCTION_CONTRACT: F-M-TODAY-SPHERE-NATAL-NARRATIVE.build_prompt
     if not isinstance(prompt_version, str) or not prompt_version.strip() or len(prompt_version) > 64:
         raise ValueError("sphere_natal:prompt_version")
+    sphere_label = _SPHERE_TITLES_RU.get(sphere_key, sphere_key)
     encoded_pack = json.dumps(fact_pack, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return f"""Ты пишешь короткий натальный текст для сферы «{sphere_key}».
+    return f"""Ты пишешь короткий живой натальный текст для сферы «{sphere_label}» ({sphere_key}).
 Версия промпта: {prompt_version}.
 
-Используй только факты из JSON-пакета ниже. Пиши по-русски, на «ты», без
-фатализма и без прогноза по календарной дате. Не добавляй новые планеты,
-дома, аспекты или специальные точки. Не используй слова «сегодня» и
-«завтра», точное время формата HH:MM или неподтверждённые Хирон, Селену,
-Лилит. Не используй Transit_, Natal_, слово Planet или перечисления вида
-«M, Mars»/«M, <Planet>»; называй планеты только обычными русскими словами.
+Используй только факты из JSON-пакета ниже. Пиши по-русски, на «ты», тёплым и
+ясным разговорным языком — так, чтобы человек узнал, как его карта реально
+работает в жизни, без сухого разбора из учебника и без фатализма.
+Обязательно опирайся на сочетание деталей из пакета (планета, дом при
+housesAvailable=true и натальный аспект из facts, если он есть), а не на общие
+описания в отрыве от сферы.
+
+Запрещено:
+- использовать слова «сегодня» и «завтра», прогноз по дате или точное время HH:MM;
+- добавлять новые планеты, дома, аспекты или неподтверждённые Хирон, Селену, Лилит;
+- при housesAvailable=false упоминать дома и номера домов;
+- писать пустые штампы и жаргон: «фирдар», «профекция», «подпериод внутри
+  большого периода», «дисциплина и границы», «рост и расширение возможностей»,
+  «играет важную роль», «может проявиться как более лёгкий обмен», «возможны
+  резкие реакции или смена приоритетов», «в сфере … возможна активность»;
+- использовать Transit_, Natal_, слово Planet или перечисления вида «M, Mars»/«M, <Planet>»;
+  называй планеты только обычными русскими словами.
 Если факт нельзя так назвать, верни другой абзац или не включай его.
 Если упоминаешь факт, привяжи абзац к одному или нескольким его id.
 
@@ -786,10 +1050,52 @@ async def _call_natal_provider(client: object, prompt: str) -> object:
     return await asyncio.wait_for(result, timeout=SPHERE_NATAL_TIMEOUT_SECONDS) if inspect.isawaitable(result) else result
 
 
+def _validate_natal_paragraph_text(
+    raw_text: str,
+    *,
+    allow_houses: bool,
+    available_special_points: frozenset[str] | None = None,
+) -> str:
+    clean_text = sanitize_narrative_text(raw_text)
+    if clean_text is None:
+        raise _NatalNarrativeError("schema_invalid")
+    # Known fragments of the retired natal templates and astrological jargon
+    # must never enter the cache or wire response.  Keep this fail-closed at
+    # both the provider and cache boundaries.
+    if any(pattern.search(clean_text) for pattern in _NATAL_TEMPLATE_RESIDUE_PATTERNS):
+        raise _NatalNarrativeError("schema_invalid")
+    if any(pattern.search(clean_text) for pattern in _NATAL_FORBIDDEN_JARGON_PATTERNS):
+        raise _NatalNarrativeError("schema_invalid")
+    clean_text = re.sub(r"ответственой", "ответственной", clean_text, flags=re.IGNORECASE)
+    if _CLOCK_TEXT_RE.search(clean_text) or _RELATIVE_DAY_RE.search(clean_text):
+        raise _NatalNarrativeError("capability_violation")
+    if not allow_houses and (
+        _HOUSE_TEXT_RE.search(clean_text)
+        or _ANGLE_TEXT_RE.search(clean_text)
+        or _LOT_TEXT_RE.search(clean_text)
+    ):
+        raise _NatalNarrativeError("capability_violation")
+    if available_special_points is not None and _SPECIAL_POINT_RE.search(clean_text):
+        mentioned = {
+            _special_point_family(match.group(0))
+            for match in _SPECIAL_POINT_RE.finditer(clean_text)
+        }
+        allowed = {
+            _special_point_family(name) for name in available_special_points
+        }
+        if any(name not in allowed for name in mentioned):
+            raise _NatalNarrativeError("claim_binding")
+    if not _CYRILLIC_RE.search(clean_text):
+        raise _NatalNarrativeError("capability_violation")
+    return clean_text
+
+
 def _validate_natal_provider_response(
     raw_response: object,
     allowed_fact_ids: frozenset[str],
     available_special_points: frozenset[str],
+    *,
+    allow_houses: bool = True,
 ) -> TodaySphereNatalContent:
     raw_response = _decode_provider_value(raw_response)
     if isinstance(raw_response, str):
@@ -823,29 +1129,11 @@ def _validate_natal_provider_response(
             raise _NatalNarrativeError("claim_binding")
         if len(source_ids) != len(set(source_ids)) or not set(source_ids).issubset(allowed_fact_ids):
             raise _NatalNarrativeError("claim_binding")
-        clean_text = sanitize_narrative_text(text_value)
-        if clean_text is None:
-            raise _NatalNarrativeError("schema_invalid")
-        # Known fragments of the retired natal templates must never enter the
-        # cache or wire response.  Keep this fail-closed at the provider
-        # boundary so the existing unavailable state remains honest.
-        if any(pattern.search(clean_text) for pattern in _NATAL_TEMPLATE_RESIDUE_PATTERNS):
-            raise _NatalNarrativeError("schema_invalid")
-        clean_text = re.sub(r"ответственой", "ответственной", clean_text, flags=re.IGNORECASE)
-        if _CLOCK_TEXT_RE.search(clean_text) or _RELATIVE_DAY_RE.search(clean_text):
-            raise _NatalNarrativeError("capability_violation")
-        if _SPECIAL_POINT_RE.search(clean_text):
-            mentioned = {
-                _special_point_family(match.group(0))
-                for match in _SPECIAL_POINT_RE.finditer(clean_text)
-            }
-            allowed = {
-                _special_point_family(name) for name in available_special_points
-            }
-            if any(name not in allowed for name in mentioned):
-                raise _NatalNarrativeError("claim_binding")
-        if not _CYRILLIC_RE.search(clean_text):
-            raise _NatalNarrativeError("capability_violation")
+        clean_text = _validate_natal_paragraph_text(
+            text_value,
+            allow_houses=allow_houses,
+            available_special_points=available_special_points,
+        )
         paragraphs.append(
             TodaySphereNatalParagraph(text=clean_text, source_fact_ids=list(source_ids))
         )
@@ -1028,6 +1316,16 @@ class TodaySpherePageService:
             if active_from is None or active_until is None or active_until < active_from:
                 continue
             target_kind, target_value = target
+            diagnostic_house = (
+                _diagnostic_house_for_sphere(
+                    entry,
+                    sphere_key,
+                    self.canon,
+                    allow_houses=allow_houses,
+                )
+                if target_kind == "planet"
+                else None
+            )
             item_id = _period_item_id(technique, f"{target_kind}:{target_value}", active_from)
             candidates[item_id] = _PeriodCandidate(
                 id=item_id,
@@ -1038,6 +1336,7 @@ class TodaySpherePageService:
                     technique,  # type: ignore[arg-type]
                     target_kind,
                     target_value,
+                    diagnostic_house=diagnostic_house,
                 ),
                 target_kind=target_kind,
                 target_value=target_value,
@@ -1172,6 +1471,8 @@ class TodaySpherePageService:
         profile_hash: str,
         sphere_key: str,
         prompt_version: str,
+        *,
+        allow_houses: bool = True,
     ) -> TodaySphereNatalContent | None:
         result = await self.db.execute(
             select(TodaySphereNatalNarrative).where(
@@ -1188,14 +1489,10 @@ class TodaySpherePageService:
             content = TodaySphereNatalContent.model_validate(row.content_json)
             cleaned_paragraphs: list[TodaySphereNatalParagraph] = []
             for paragraph in content.paragraphs:
-                clean_text = sanitize_narrative_text(paragraph.text)
-                if clean_text is None or any(
-                    pattern.search(clean_text)
-                    for pattern in _NATAL_TEMPLATE_RESIDUE_PATTERNS
-                ):
-                    return None
-                clean_text = re.sub(
-                    r"ответственой", "ответственной", clean_text, flags=re.IGNORECASE
+                clean_text = _validate_natal_paragraph_text(
+                    paragraph.text,
+                    allow_houses=allow_houses,
+                    available_special_points=frozenset() if not allow_houses else None,
                 )
                 cleaned_paragraphs.append(paragraph.model_copy(update={"text": clean_text}))
             return content.model_copy(update={"paragraphs": cleaned_paragraphs})
@@ -1209,6 +1506,8 @@ class TodaySpherePageService:
         sphere_key: str,
         prompt_version: str,
         content: TodaySphereNatalContent,
+        *,
+        allow_houses: bool = True,
     ) -> TodaySphereNatalContent:
         row = TodaySphereNatalNarrative(
             user_id=user_id,
@@ -1222,7 +1521,34 @@ class TodaySpherePageService:
             await self.db.commit()
         except IntegrityError:
             await self.db.rollback()
-        cached = await self._load_cached_natal(user_id, profile_hash, sphere_key, prompt_version)
+        cached = await self._load_cached_natal(
+            user_id,
+            profile_hash,
+            sphere_key,
+            prompt_version,
+            allow_houses=allow_houses,
+        )
+        if cached is None:
+            existing = (
+                await self.db.execute(
+                    select(TodaySphereNatalNarrative).where(
+                        TodaySphereNatalNarrative.user_id == user_id,
+                        TodaySphereNatalNarrative.profile_hash == profile_hash,
+                        TodaySphereNatalNarrative.sphere_key == sphere_key,
+                        TodaySphereNatalNarrative.prompt_version == prompt_version,
+                    )
+                )
+            ).scalar_one_or_none()
+            if existing is not None:
+                existing.content_json = content.model_dump(by_alias=True)
+                await self.db.commit()
+                cached = await self._load_cached_natal(
+                    user_id,
+                    profile_hash,
+                    sphere_key,
+                    prompt_version,
+                    allow_houses=allow_houses,
+                )
         if cached is None:
             raise RuntimeError("sphere_natal_cache_write_failed")
         return cached
@@ -1248,8 +1574,13 @@ class TodaySpherePageService:
         # error_behavior: all expected generation/cache failures return unavailable.
         # END_FUNCTION_CONTRACT: F-M-TODAY-SPHERE-NATAL-NARRATIVE.build_natal_layer
         prompt_version = settings.today_sphere_natal_prompt_version
+        allow_houses = birth_time_mode == "exact"
         cached = await self._load_cached_natal(
-            user_id, profile_hash, sphere_key, prompt_version
+            user_id,
+            profile_hash,
+            sphere_key,
+            prompt_version,
+            allow_houses=allow_houses,
         )
         if cached is not None:
             return TodaySphereNatal(state="ready", paragraphs=cached.paragraphs)
@@ -1275,10 +1606,12 @@ class TodaySpherePageService:
 
                 provider = LLMService()
             raw_response = await _call_natal_provider(provider, prompt)
+            allow_houses_from_pack = bool(fact_pack["housesAvailable"])
             content = _validate_natal_provider_response(
                 raw_response,
                 allowed_fact_ids,
                 frozenset(fact_pack["availableSpecialPoints"]),
+                allow_houses=allow_houses_from_pack,
             )
             persisted = await self._persist_natal(
                 user_id,
@@ -1286,6 +1619,7 @@ class TodaySpherePageService:
                 sphere_key,
                 prompt_version,
                 content,
+                allow_houses=allow_houses_from_pack,
             )
         except asyncio.CancelledError:
             raise

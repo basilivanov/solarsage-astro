@@ -217,7 +217,7 @@ def test_fictional_points_and_nodes_produce_russian_titles(
                 "profection_house": 10,
                 "lord_of_year": "SUN",
             },
-            "Годовая профекция: 10-й дом",
+            "Главная тема года: 10-й дом",
         ),
         (
             {
@@ -227,7 +227,39 @@ def test_fictional_points_and_nodes_produce_russian_titles(
                 "target_key": "JUPITER",
                 "target_type": "natal_planet",
             },
-            "Фирдар: Юпитер — тема периода",
+            "Жизненный этап (Юпитер)",
+        ),
+        (
+            {
+                "event_class": "timelord_period_change",
+                "technique_horizon": "firdar",
+                "semantic_key": "firdar_major:sun",
+                "source_key": "SUN",
+                "target_key": "SUN",
+                "target_type": "natal_planet",
+            },
+            "Большой жизненный этап (Солнце)",
+        ),
+        (
+            {
+                "event_class": "timelord_period_change",
+                "technique_horizon": "firdar",
+                "semantic_key": "firdar_minor:saturn",
+                "source_key": "SATURN",
+                "target_key": "SATURN",
+                "target_type": "natal_planet",
+            },
+            "Подпериод жизни (Сатурн)",
+        ),
+        (
+            {
+                "event_class": "monthly_profection",
+                "technique_horizon": "profection",
+                "target_key": "5",
+                "target_type": "house",
+                "house": 5,
+            },
+            "Главная тема месяца: 5-й дом",
         ),
         (
             {
@@ -238,7 +270,7 @@ def test_fictional_points_and_nodes_produce_russian_titles(
                 "target_type": "house",
                 "house": 7,
             },
-            "Соляр: фокус на 7-м доме",
+            "Годовой акцент (Соляр): 7-й дом",
         ),
     ],
 )
