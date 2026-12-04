@@ -328,3 +328,61 @@ def test_retrograde_penalty_is_live_via_normalization_and_scoring():
     assert score_day_direct == pytest.approx(2.1)
     assert score_day_retro == pytest.approx(1.9)
     assert score_day_retro < score_day_direct
+
+
+def test_score_natal_excludes_transit_crutches_and_fake_strength_dominance(monkeypatch):
+    """score_natal must not invoke _compute_convergence/_get_top_signals and lets exact slow aspects beat flat 1.0 cadent/sign rows."""
+    service = ScoringService()
+
+    def _boom(*args, **kwargs):  # pragma: no cover - defensive tripwire
+        raise AssertionError("transit helper should not run inside score_natal")
+
+    monkeypatch.setattr(service, "_compute_convergence", _boom)
+    monkeypatch.setattr(service, "_apply_convergence", _boom)
+    monkeypatch.setattr(service, "_get_top_signals", _boom)
+
+    signals = [
+        AstroSignal(type="planet_in_sign", planet="Mercury", sign="Aries", strength=1.0),
+        AstroSignal(type="planet_in_house", planet="Mars", house=12, sign="Gemini", strength=1.0),
+        AstroSignal(type="aspect", planet="Pluto", target_planet="Sun", aspect_type="conjunction", orb=0.3, strength=0.95),
+        AstroSignal(type="aspect", planet="Neptune", target_planet="Venus", aspect_type="trine", orb=0.5, strength=0.90),
+        AstroSignal(type="aspect", planet="Moon", target_planet="Jupiter", aspect_type="sextile", orb=5.5, strength=0.10),
+    ]
+    res = service.score_natal(signals)
+    top = res["top_signals"]
+    assert top[0].type == "aspect"
+    assert top[0].planet == "Pluto"
+    assert top[1].type == "aspect"
+    assert top[1].planet == "Neptune"
+    # Weak Moon sextile must NOT be forced in above genuine placements/aspects when truncated
+    top2 = service._get_natal_top_signals(signals, limit=2)
+    assert all(s.planet != "Moon" for s in top2)
+
+
+def test_score_natal_dominants_symmetric_angular_and_chart_ruler():
+    """Natal planet_scores is symmetric across aspect endpoints, rewards angular houses, and boosts chart_ruler."""
+    service = ScoringService()
+    signals_a_first = [
+        AstroSignal(type="aspect", planet="Sun", target_planet="Pluto", aspect_type="trine", orb=0.5, strength=0.9),
+        AstroSignal(type="planet_in_house", planet="Sun", house=12, sign="Aries", strength=1.0),
+        AstroSignal(type="planet_in_house", planet="Pluto", house=1, sign="Scorpio", strength=1.0),
+    ]
+    signals_b_first = [
+        AstroSignal(type="aspect", planet="Pluto", target_planet="Sun", aspect_type="trine", orb=0.5, strength=0.9),
+        AstroSignal(type="planet_in_house", planet="Sun", house=12, sign="Aries", strength=1.0),
+        AstroSignal(type="planet_in_house", planet="Pluto", house=1, sign="Scorpio", strength=1.0),
+    ]
+    scores_a = service.score_natal(signals_a_first)["planet_scores"]
+    scores_b = service.score_natal(signals_b_first)["planet_scores"]
+    assert scores_a == scores_b
+    # Pluto is angular (House 1) while Sun is cadent (House 12) -> Pluto > Sun with symmetric aspect weight
+    assert scores_a["PLUTO"] > scores_a["SUN"]
+
+    # Boosting chart_ruler flips Sun ahead of otherwise equal Saturn in cadent house
+    base_chart = [
+        AstroSignal(type="planet_in_house", planet="Saturn", house=3, sign="Gemini", strength=1.0),
+        AstroSignal(type="planet_in_house", planet="Mercury", house=3, sign="Taurus", strength=1.0),
+    ]
+    boosted = service.score_natal(base_chart, chart_ruler="Mercury")["planet_scores"]
+    assert boosted["MERCURY"] > boosted["SATURN"]
+    assert service.score_natal([], chart_ruler="Mercury")["planet_scores"] == {}

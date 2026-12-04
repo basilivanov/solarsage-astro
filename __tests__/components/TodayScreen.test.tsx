@@ -97,10 +97,20 @@ describe("TodayScreen generated payload states", () => {
   it("renders a truthful content-unavailable retry in the narrative zone", () => {
     const onRetry = vi.fn();
     renderToday(contentUnavailable, { onRetry });
-    expect(screen.getByTestId("today-narrative").getAttribute("data-state")).toBe("unavailable");
+    const narrative = screen.getByTestId("today-narrative");
+    expect(narrative.getAttribute("data-state")).toBe("unavailable");
+    expect(narrative.textContent).toContain("Персональный текст пока недоступен — основные факты уже на экране.");
     expect(screen.getByTestId("impulses-list")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
+    fireEvent.click(screen.getByTestId("today-narrative-retry"));
     expect(onRetry).toHaveBeenCalledTimes(1);
+
+    cleanup();
+    const onNarrativeRetry = vi.fn();
+    const onFallbackRetry = vi.fn();
+    renderToday(contentUnavailable, { onRetry: onFallbackRetry, onNarrativeRetry });
+    fireEvent.click(screen.getByRole("button", { name: "Обновить" }));
+    expect(onNarrativeRetry).toHaveBeenCalledTimes(1);
+    expect(onFallbackRetry).not.toHaveBeenCalled();
   });
 
   it("renders calculation-unavailable without deterministic facts", () => {

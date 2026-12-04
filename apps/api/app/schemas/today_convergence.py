@@ -20,7 +20,9 @@
 # START_MODULE_MAP: M-SCHEMAS-TODAY-CONVERGENCE
 # public_entrypoints:
 #   - EventTimescale
+#   - SphereVerdict
 #   - TodayConvergencePayload
+#   - TodayConvergenceDailyRhythm
 #   - TodayConvergenceBirthCapabilities
 #   - TodayConvergenceBirthTime
 #   - TodayConvergencePreviewTeaser
@@ -48,7 +50,7 @@ from __future__ import annotations
 
 import re
 from datetime import date, datetime, timezone as dt_timezone
-from typing import Any, ClassVar, Literal
+from typing import Any, ClassVar, Literal, get_args
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -84,6 +86,8 @@ PartOfDay = Literal["night", "morning", "day", "evening"]
 PeriodKind = Literal["active_period", "no_strong_accent"]
 SnapshotImpressionSurface = Literal["day", "lookahead"]
 EventTimescale = Literal["fast_hours", "medium_days", "slow_months"]
+SphereVerdict = Literal["supportive", "tense", "dual"]
+_CANONICAL_SPHERES: frozenset[str] = frozenset(get_args(CanonicalSphere))
 
 
 # START_BLOCK: SNAPSHOT_IMPRESSION_REQUEST
@@ -271,6 +275,8 @@ class TodayConvergenceEvent(CamelModel):
     evidence_level: EvidenceLevel
     time: TodayConvergenceEventTime
     timescale: EventTimescale | None = None
+    intensity: int | None = Field(default=None, ge=1, le=5)
+    sphere_verdict: SphereVerdict | None = None
     source_ids: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
@@ -291,6 +297,7 @@ class TodayConvergenceGroup(CamelModel):
     facet: str | None = None
     polarity: Polarity
     evidence_level: EvidenceLevel
+    sphere_verdict: SphereVerdict | None = None
     event_ids: list[str] = Field(..., min_length=2)
     summary: TodayConvergenceSummary | None = None
     meaning: TodayConvergenceNarrativeClaim | None = None
@@ -314,6 +321,8 @@ class TodayConvergenceMainEvent(CamelModel):
     evidence_level: EvidenceLevel
     time: TodayConvergenceEventTime
     timescale: EventTimescale | None = None
+    intensity: int | None = Field(default=None, ge=1, le=5)
+    sphere_verdict: SphereVerdict | None = None
     summary: TodayConvergenceSummary | None = None
     meaning: TodayConvergenceNarrativeClaim | None = None
     action: TodayConvergenceNarrativeClaim | None = None
@@ -333,6 +342,8 @@ class TodayConvergenceImpulse(CamelModel):
     evidence_level: EvidenceLevel
     time: TodayConvergenceEventTime
     timescale: EventTimescale | None = None
+    intensity: int | None = Field(default=None, ge=1, le=5)
+    sphere_verdict: SphereVerdict | None = None
     summary: TodayConvergenceSummary | None = None
     meaning: TodayConvergenceNarrativeClaim | None = None
     action: TodayConvergenceNarrativeClaim | None = None
@@ -380,6 +391,23 @@ class TodayConvergenceLookahead(CamelModel):
         return self
 
 
+class TodayConvergenceDailyRhythm(CamelModel):
+    moon_sign: str
+    moon_sign_ru: str
+    phase_name: str
+    phase_index: int | None = Field(default=None, ge=0, le=7)
+    illumination_pct: float = Field(..., ge=0.0, le=100.0)
+    is_voc_noon: bool | None = None
+    natal_house: int | None = Field(default=None, ge=1, le=12)
+
+    @model_validator(mode="after")
+    def validate_daily_rhythm(self) -> TodayConvergenceDailyRhythm:
+        _non_empty(self.moon_sign, "daily_rhythm_moon_sign")
+        _non_empty(self.moon_sign_ru, "daily_rhythm_moon_sign_ru")
+        _non_empty(self.phase_name, "daily_rhythm_phase_name")
+        return self
+
+
 # END_BLOCK: CONTENT_BLOCKS
 
 
@@ -405,6 +433,8 @@ class TodayConvergencePayload(CamelModel):
     content_state: ContentState
     formula_version: Literal["today-convergence-3", "today-convergence-2"]
     calculation_version: str = Field(..., min_length=1)
+    daily_rhythm: TodayConvergenceDailyRhythm | None = None
+    sphere_verdicts: dict[str, SphereVerdict] | None = None
 
     _ROOT_KEYS: ClassVar[frozenset[str]] = frozenset({
         "schema_version", "schemaVersion", "snapshot_id", "snapshotId", "target_date", "targetDate",
@@ -413,6 +443,7 @@ class TodayConvergencePayload(CamelModel):
         "main_event", "mainEvent", "impulses", "period_context", "periodContext", "lookahead",
         "events", "content_state", "contentState", "formula_version", "formulaVersion",
         "calculation_version", "calculationVersion",
+        "daily_rhythm", "dailyRhythm", "sphere_verdicts", "sphereVerdicts",
     })
 
     @model_validator(mode="before")
@@ -442,6 +473,9 @@ class TodayConvergencePayload(CamelModel):
         _validate_id_list(event_ids)
         _validate_id_list(convergence_ids)
 
+        if self.sphere_verdicts is not None and not set(self.sphere_verdicts).issubset(_CANONICAL_SPHERES):
+            _fail("sphere_verdict_unknown_sphere")
+
         if self.state is None and self.access.state != "locked":
             _fail("state_required")
         if self.access.state == "locked":
@@ -449,12 +483,12 @@ class TodayConvergencePayload(CamelModel):
                 _fail("locked_state_null")
             if self.content_state != "not_needed":
                 _fail("locked_content_state")
-            if any((self.preview_teaser, self.convergences, self.main_event, self.impulses, self.period_context, self.lookahead, self.events)):
+            if any((self.preview_teaser, self.convergences, self.main_event, self.impulses, self.period_context, self.lookahead, self.events, self.daily_rhythm, self.sphere_verdicts)):
                 _fail("locked_projection_empty")
         elif self.state == "unavailable":
             if self.snapshot_id is not None or self.published_at is not None:
                 _fail("unavailable_snapshot_null")
-            if self.day_tone is not None or self.personal is not None or self.preview_teaser is not None:
+            if self.day_tone is not None or self.personal is not None or self.preview_teaser is not None or self.daily_rhythm is not None or self.sphere_verdicts is not None:
                 _fail("unavailable_projection_empty")
             if self.convergences or self.main_event or self.impulses or self.period_context or self.lookahead or self.events:
                 _fail("unavailable_projection_empty")
@@ -467,13 +501,20 @@ class TodayConvergencePayload(CamelModel):
                 _fail("preview_teaser_required")
             if self.content_state != "not_needed":
                 _fail("preview_content_state")
-            if self.convergences or self.main_event or self.impulses or self.period_context or self.lookahead or self.events:
+            if self.convergences or self.main_event or self.impulses or self.period_context or self.lookahead or self.events or self.sphere_verdicts is not None:
                 _fail("preview_hidden_events")
         elif self.state in {"convergence_today", "quiet_day"}:
             if self.snapshot_id is None or self.published_at is None or self.day_tone is None or self.personal is None:
                 _fail("calculated_snapshot_required")
             if self.preview_teaser is not None:
                 _fail("full_preview_forbidden")
+
+        if (
+            self.daily_rhythm is not None
+            and self.daily_rhythm.natal_house is not None
+            and not self.birth_time.capabilities.houses
+        ):
+            _fail("daily_rhythm_house_capability")
 
         if self.state in {"convergence_today", "quiet_day"}:
             allowed = {"ready", "pending", "unavailable"}
@@ -560,8 +601,10 @@ class TodayConvergencePayload(CamelModel):
 __all__ = [
     "CanonicalSphere",
     "EventTimescale",
+    "SphereVerdict",
     "TodayConvergenceBirthCapabilities",
     "TodayConvergenceBirthTime",
+    "TodayConvergenceDailyRhythm",
     "TodayConvergencePreviewTeaser",
     "TodayConvergenceNarrativeClaim",
     "TodayConvergenceSummary",

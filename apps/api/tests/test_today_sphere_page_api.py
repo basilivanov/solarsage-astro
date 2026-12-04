@@ -207,7 +207,9 @@ async def test_sphere_page_returns_natal_and_period_layers(
     assert "фирдар" not in data["period"][0]["note"].casefold()
     assert data["periodSynthesis"]
     assert "фирдар" not in data["periodSynthesis"].casefold()
-    assert "один длинный этап" in data["periodSynthesis"]
+    assert "В работе" in data["periodSynthesis"]
+    assert "длинный этап Солнца" in data["periodSynthesis"]
+    assert "собираются вокруг одной области" not in data["periodSynthesis"]
     assert data["periodUnavailable"] is False
     assert len(data["periodIdentity"]) == 32
     assert client.calls == 1

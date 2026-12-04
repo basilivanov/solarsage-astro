@@ -217,5 +217,58 @@ describe("CalendarScreen access and selected-day action", () => {
     expect(onOpenDay).toHaveBeenCalledTimes(1)
     expect(onOpenDay.mock.calls[0]?.[0]).toEqual(new Date(2026, 7, 2))
   })
+
+  it("highlights strong days, numeric intensity dots, and key lunar phases without disturbing dayState contracts", async () => {
+    const enrichedPayload = {
+      ...calendarPayload,
+      days: calendarPayload.days.map((day) => {
+        if (day.date === "2026-08-01") {
+          return { ...day, intensity: 5 }
+        }
+        if (day.date === "2026-08-02") {
+          return {
+            ...day,
+            intensity: 2,
+            lunar: { ...day.lunar, phaseIndex: 0, phase: "new_moon", phaseLabel: "новолуние", moonSignLabel: "Лев" },
+          }
+        }
+        if (day.date === "2026-08-03") {
+          return { ...day, intensity: 5 }
+        }
+        return day
+      }),
+    } as unknown as CalendarPayload
+
+    calendarApi.getMonthCalendar.mockResolvedValue(enrichedPayload)
+    render(<CalendarScreen />)
+    await waitFor(() => {
+      expect(screen.getByTestId("calendar-screen").getAttribute("data-state")).toBe("ready")
+    })
+
+    const hero = screen.getByTestId("calendar-day-2026-08-01")
+    const ordinary = screen.getByTestId("calendar-day-2026-08-02")
+    const notComputed = screen.getByTestId("calendar-day-2026-08-03")
+
+    expect(hero.getAttribute("data-intensity")).toBe("5")
+    expect(hero.getAttribute("data-strong-day")).toBe("true")
+    expect(screen.getByTestId("calendar-intensity-2026-08-01").getAttribute("data-intensity")).toBe("5")
+    expect(screen.getByTestId("calendar-key-moon-2026-08-01")).toBeTruthy()
+    expect(screen.getByTestId("calendar-key-moon-2026-08-02")).toBeTruthy()
+    expect(ordinary.textContent).not.toContain("поддерживающий")
+
+    // Not-computed days remain clean without intensity or strong highlighting.
+    expect(notComputed.hasAttribute("data-intensity")).toBe(false)
+    expect(notComputed.hasAttribute("data-strong-day")).toBe(false)
+    expect(screen.queryByTestId("calendar-intensity-2026-08-03")).toBeNull()
+
+    // Day mode bottom bar exposes lunar phase + sign + strong-day intensity.
+    expect(screen.getByTestId("calendar-selected-lunar").textContent).toContain("полнолуние")
+    expect(screen.getByTestId("calendar-selected-lunar").textContent).toContain("Козерог")
+    expect(screen.getByTestId("calendar-selected-intensity").textContent).toContain("Сильный день (5/5)")
+
+    // Selecting a locked VoC day shows VoC pill alongside lunar day.
+    fireEvent.click(screen.getByTestId("calendar-day-2026-08-04"))
+    expect(screen.getByTestId("calendar-selected-lunar").textContent).toContain("без курса")
+  })
 })
 // END_BLOCK: ACCESS_AND_NAVIGATION

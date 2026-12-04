@@ -29,6 +29,9 @@
 #   - M-TODAY-NARRATIVE-LEASE-SERVICE (persistent single-flight lease)
 #   - M-TODAY-NARRATIVE (bounded LLM generation)
 #   - M-TODAY-CONVERGENCE-PROJECTION (strict wire envelope)
+#   - M-LUNAR-FACTS-SERVICE (LunarFactsService lunar daily_rhythm)
+#   - M-NATAL-CONTEXT-SERVICE (cached houses lookup for natal_house)
+#   - M-ASTRO-UTILS (find_house)
 #   - M-USER-LOCAL-DATE (canonical local-date resolver)
 # invariants:
 #   - 'today' resolves through current_tz → birth_tz → UTC exactly once.
@@ -64,6 +67,7 @@
 #   - ROUTE_DAY_GET: GET /api/day/:date handler
 #   - ROUTE_DAY_RETRY: POST /api/day/:date/retry handler
 #   - DAY_ORCHESTRATION: shared date/access/snapshot/narrative path
+#   - DAILY_RHYTHM: fail-open lunar background and optional natal Moon house
 #   - DAY_NARRATIVE_BACKGROUND: bounded background completion
 # owned_tests:
 #   - apps/api/tests/test_day_endpoints.py (W-1.3)
@@ -79,18 +83,31 @@ from math import ceil
 from typing import Annotated
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query, Request, Response
 from fastapi.responses import JSONResponse
+from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.dependencies import require_session
 from app.core.logging import bind_log_context, log_block, log_event
 from app.core.versions import CALCULATION_VERSION
-from app.db.models import User
+from app.db.models import NatalChartCache, User
 from app.db.session import get_session
-from app.schemas.today_convergence import TodayConvergenceBirthTime, TodayConvergencePayload
+from app.schemas.today_convergence import (
+    TodayConvergenceBirthTime,
+    TodayConvergenceDailyRhythm,
+    TodayConvergencePayload,
+)
 from app.services.access_service import AccessService
+from app.services.astro_utils import find_house
+from app.services.lunar_facts_service import PHASES, LunarFactsService
+from app.services.natal_context_service import (
+    CALCULATION_VERSION as NATAL_CALCULATION_VERSION,
+    ENGINE_VERSION as NATAL_ENGINE_VERSION,
+    HOUSE_SYSTEM_DEFAULT,
+    NatalContextService,
+)
 from app.services.today_birth_time import (
     BirthTimeResolution,
     TodayBirthTimeError,
@@ -300,6 +317,101 @@ def _narrative_person(user: User, target_date: Date) -> TodayNarrativePerson | N
     return TodayNarrativePerson(first_name=first_name, age=age)
 
 
+# START_BLOCK: DAILY_RHYTHM
+async def _resolve_moon_natal_house(
+    db: AsyncSession,
+    user: User,
+    target_date: Date,
+    *,
+    include_houses: bool,
+) -> int | None:
+    if not include_houses or db is None or user is None or not callable(getattr(db, "execute", None)):
+        return None
+    try:
+        profile = getattr(user, "profile", None)
+        if profile is None or NatalContextService.missing_profile_fields(profile, allow_cosmogram=True):
+            return None
+        profile_hash = NatalContextService.compute_profile_hash(profile)
+        cached = (
+            await db.execute(
+                select(NatalChartCache)
+                .where(
+                    and_(
+                        NatalChartCache.user_id == user.id,
+                        NatalChartCache.profile_hash == profile_hash,
+                        NatalChartCache.engine_version == NATAL_ENGINE_VERSION,
+                        NatalChartCache.calculation_version == NATAL_CALCULATION_VERSION,
+                        NatalChartCache.house_system == HOUSE_SYSTEM_DEFAULT,
+                        NatalChartCache.invalidated_at.is_(None),
+                    )
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if cached is None or not isinstance(getattr(cached, "normalized_context_json", None), str):
+            return None
+        natal_context = NatalContextService._deserialize_context(cached.normalized_context_json)
+        house_dicts = [
+            {"number": house.number, "longitude": house.longitude}
+            for house in (getattr(natal_context, "houses", None) or ())
+            if not isinstance(house.number, bool) and 1 <= house.number <= 12
+        ]
+        if not house_dicts:
+            return None
+
+        norm_lon = await LunarFactsService().moon_lon_for_date(target_date)
+        if norm_lon is None:
+            return None
+        house = find_house(norm_lon, house_dicts)
+        return house if isinstance(house, int) and 1 <= house <= 12 else None
+    except Exception:
+        return None
+
+
+async def _build_daily_rhythm(
+    db: AsyncSession,
+    user: User,
+    target_date: Date,
+    *,
+    include_houses: bool,
+) -> TodayConvergenceDailyRhythm | None:
+    try:
+        facts_map = await LunarFactsService().facts_for_window(target_date, target_date)
+        fields = facts_map.get(target_date)
+        if fields is None:
+            return None
+        phase_name = (
+            PHASES[fields.phase_index][2]
+            if isinstance(fields.phase_index, int) and 0 <= fields.phase_index < len(PHASES)
+            else fields.phase_label
+        )
+        natal_house: int | None = None
+        if include_houses and fields.void_of_course is not None:
+            natal_house = await _resolve_moon_natal_house(
+                db,
+                user,
+                target_date,
+                include_houses=True,
+            )
+        phase_index = (
+            fields.phase_index
+            if isinstance(fields.phase_index, int) and not isinstance(fields.phase_index, bool) and 0 <= fields.phase_index <= 7
+            else None
+        )
+        return TodayConvergenceDailyRhythm(
+            moon_sign=fields.moon_sign,
+            moon_sign_ru=fields.moon_sign_label,
+            phase_name=phase_name,
+            phase_index=phase_index,
+            illumination_pct=float(fields.illumination),
+            is_voc_noon=fields.void_of_course,
+            natal_house=natal_house,
+        )
+    except Exception:
+        return None
+# END_BLOCK: DAILY_RHYTHM
+
+
 async def _run_narrative_background(
     db: AsyncSession,
     snapshot: object,
@@ -360,9 +472,11 @@ async def _project_full_day(
     correlation_id: str | None,
     *,
     retry_requested: bool,
+    force_retry: bool = False,
     person: TodayNarrativePerson | None = None,
     user: User | None = None,
     include_houses: bool = False,
+    daily_rhythm: TodayConvergenceDailyRhythm | None = None,
 ) -> tuple[TodayConvergencePayload, datetime | None]:
     lease_service = TodayNarrativeLeaseService(db)
     narrative = await lease_service.load(snapshot.id, settings.today_narrative_prompt_version)
@@ -370,7 +484,12 @@ async def _project_full_day(
     if narrative is None and not _snapshot_has_selected_blocks(snapshot):
         # Quiet day with no selected blocks: nothing for the LLM to write —
         # projection returns contentState=not_needed, no lease is created.
-        payload = project_snapshot_payload(snapshot, None, access_state)
+        payload = project_snapshot_payload(
+            snapshot,
+            None,
+            access_state,
+            daily_rhythm=daily_rhythm,
+        )
         return payload, None
     if narrative is None or narrative.status != "ready":
         claim_or_skip = await lease_service.acquire(
@@ -378,6 +497,7 @@ async def _project_full_day(
             settings.today_narrative_prompt_version,
             datetime.now(UTC),
             _NARRATIVE_LEASE_DURATION,
+            force_retry=force_retry,
         )
         narrative = await lease_service.load(snapshot.id, settings.today_narrative_prompt_version)
         if isinstance(claim_or_skip, NarrativeLeaseClaim):
@@ -413,7 +533,12 @@ async def _project_full_day(
         and claim_or_skip.retry_at is not None
     ):
         retry_at = claim_or_skip.retry_at
-    payload = project_snapshot_payload(snapshot, narrative, access_state)
+    payload = project_snapshot_payload(
+        snapshot,
+        narrative,
+        access_state,
+        daily_rhythm=daily_rhythm,
+    )
     return payload, retry_at
 
 
@@ -425,6 +550,7 @@ async def _serve_day(
     background_tasks: BackgroundTasks,
     *,
     retry_requested: bool,
+    force_retry: bool = False,
 ) -> tuple[TodayConvergencePayload, datetime | None]:
     # START_FUNCTION_CONTRACT: F-M-API-DAY._serve_day
     # purpose: Orchestrate access, snapshot lookup with profile/canon/formula/calculation staleness,
@@ -563,6 +689,13 @@ async def _serve_day(
         ):
             project_snapshot_payload(snapshot, None, access_state)
 
+        include_houses = resolution.mode == "exact" and resolution.capabilities.houses
+        daily_rhythm = await _build_daily_rhythm(
+            db,
+            user,
+            target_date,
+            include_houses=include_houses,
+        )
         payload, retry_at = await _project_full_day(
             db,
             snapshot,
@@ -570,9 +703,11 @@ async def _serve_day(
             background_tasks,
             _request_correlation_id(request),
             retry_requested=retry_requested,
+            force_retry=force_retry,
             person=_narrative_person(user, target_date),
             user=user,
-            include_houses=(resolution.mode == "exact" and resolution.capabilities.houses),
+            include_houses=include_houses,
+            daily_rhythm=daily_rhythm,
         )
     except TodayConvergenceProjectionError as exc:
         _log_day_event(
@@ -634,6 +769,7 @@ async def get_day(
         db,
         background_tasks or BackgroundTasks(),
         retry_requested=False,
+        force_retry=False,
     )
     return payload
 # END_BLOCK: ROUTE_DAY_GET
@@ -655,11 +791,15 @@ async def retry_day(
     request: Request,
     user: Annotated[User, Depends(require_session)],
     db: Annotated[AsyncSession, Depends(get_session)],
+    retry: Annotated[
+        bool,
+        Query(description="Bypass narrative cooldown while preserving single-flight in-flight guard"),
+    ] = False,
     background_tasks: BackgroundTasks = None,
 ) -> TodayConvergencePayload | Response:
     # START_FUNCTION_CONTRACT: F-M-API-DAY.retry_day
     # purpose: Retry deterministic calculation or narrative generation idempotently.
-    # inputs: date_str, request, background_tasks, authenticated user, and DB session.
+    # inputs: date_str, request, optional retry flag, background_tasks, authenticated user, and DB session.
     # returns: Strict envelope, or 202 with Retry-After for a live pending lease
     #   or unavailable narrative whose retry cooldown has not elapsed.
     # side_effects: same owner/access/snapshot/lease boundary as get_day.
@@ -674,6 +814,7 @@ async def retry_day(
         db,
         background_tasks or BackgroundTasks(),
         retry_requested=True,
+        force_retry=retry,
     )
     if retry_at is not None:
         return _pending_retry_response(payload, retry_at)

@@ -55,6 +55,7 @@ from app.db.models import TodaySnapshot, TodaySnapshotNarrative
 from app.schemas.access import ContentAccessState
 from app.schemas.today_convergence import (
     TodayConvergenceBirthTime,
+    TodayConvergenceDailyRhythm,
     TodayConvergencePayload,
 )
 from app.services.astro_utils import strip_prefix
@@ -67,6 +68,7 @@ from app.services.today_convergence_canon import (
 )
 from app.services.today_convergence_groups import (
     TodayConvergenceGroupingError,
+    extract_active_slow_targets,
     unit_effective_score,
 )
 from app.services.today_convergence_titles import build_today_convergence_event_title
@@ -79,6 +81,13 @@ _SUPPORTED_FORMULA_VERSIONS = frozenset({"today-convergence-3", "today-convergen
 # (04 §3.3: deterministic registry text, never an LLM placeholder).
 _NO_STRONG_ACCENT_TITLE = "Ровный фон без сильного акцента"
 _SLOW_PERIOD_SOURCES = frozenset({"JUPITER", "SATURN", "URANUS", "NEPTUNE", "PLUTO", "ECLIPSE"})
+_DUAL_VERDICT_BALANCE_RATIO = 0.25
+_INTENSITY_THRESHOLDS: tuple[tuple[float, int], ...] = (
+    (1.00, 5),
+    (0.68, 4),
+    (0.40, 3),
+    (0.18, 2),
+)
 _PLANET_FALLBACK_SPHERE: dict[str, str] = {
     "SUN": "creativity",
     "MOON": "home_family",
@@ -417,11 +426,91 @@ def _selected_event_ids(selection: _Selection) -> set[str]:
 
 
 # START_BLOCK: LEDGER
+@dataclass(frozen=True)
+class _TimelordSummary:
+    lord_of_year: str | None
+    firdar_lords: frozenset[str]
+    active_slow_targets: frozenset[str]
+    profection_units: tuple[Mapping[str, Any], ...]
+    firdar_units: tuple[Mapping[str, Any], ...]
+
+
+def _extract_timelord_summary(factor_units: Mapping[str, Mapping[str, Any]]) -> _TimelordSummary:
+    profection_units: list[Mapping[str, Any]] = []
+    firdar_units: list[Mapping[str, Any]] = []
+    lord_of_year: str | None = None
+    firdar_lords: set[str] = set()
+    active_slow_targets = extract_active_slow_targets(tuple(factor_units.values()))
+
+    for unit in factor_units.values():
+        exclusion = unit.get("exclusion_reason")
+        event_class = str(unit.get("event_class") or "").lower()
+        semantic_lower = str(unit.get("semantic_key") or "").lower()
+        horizon_lower = str(unit.get("technique_horizon") or "").lower()
+
+        if exclusion == "time_sensitive_birth_time":
+            continue
+        if event_class == "annual_profection":
+            profection_units.append(unit)
+            candidate = _clean_point(unit.get("lord_of_year"))
+            if candidate is None and str(unit.get("target_type") or "").lower() in {"natal_planet", "planet"}:
+                candidate = _clean_point(unit.get("target_key")) or _clean_point(unit.get("source_key"))
+            if lord_of_year is None and candidate is not None:
+                lord_of_year = candidate
+        if lord_of_year is None and unit.get("lord_of_year"):
+            lord_of_year = _clean_point(unit.get("lord_of_year"))
+        if event_class == "timelord_period_change" or "firdar" in semantic_lower or "firdar" in horizon_lower:
+            firdar_units.append(unit)
+            lord = _clean_point(unit.get("source_key")) or _clean_point(unit.get("target_key"))
+            if lord is not None:
+                firdar_lords.add(lord)
+
+    return _TimelordSummary(
+        lord_of_year=lord_of_year,
+        firdar_lords=frozenset(firdar_lords),
+        active_slow_targets=active_slow_targets,
+        profection_units=tuple(profection_units),
+        firdar_units=tuple(firdar_units),
+    )
+
+
+def _score_to_intensity(score: float) -> int:
+    for threshold, level in _INTENSITY_THRESHOLDS:
+        if score >= threshold:
+            return level
+    return 1
+
+
+def _unit_intensity(
+    unit: Mapping[str, Any],
+    canon: TodayConvergenceCanon,
+    *,
+    target_date: date,
+    timezone: ZoneInfo,
+    timelords: _TimelordSummary,
+) -> int:
+    try:
+        score = unit_effective_score(
+            unit,
+            canon,
+            target_date=target_date,
+            local_zone=timezone,
+            lord_of_year=timelords.lord_of_year,
+            firdar_lords=timelords.firdar_lords,
+            active_slow_targets=timelords.active_slow_targets,
+        )
+    except TodayConvergenceGroupingError as exc:
+        _fail("event_intensity_score", exc)
+    return _score_to_intensity(score)
+
+
 def _build_deterministic_blocks(
     snapshot: TodaySnapshot,
     selection: _Selection,
     factor_units: Mapping[str, Mapping[str, Any]],
     timezone: ZoneInfo,
+    canon: TodayConvergenceCanon,
+    timelords: _TimelordSummary,
 ) -> tuple[list[dict[str, Any]], dict[str, Any] | None, list[dict[str, Any]], list[dict[str, Any]]]:
     presentations: dict[str, _EventPresentation] = {}
     ordered_ids: list[str] = []
@@ -508,6 +597,13 @@ def _build_deterministic_blocks(
             "evidence_level": evidence,
             "time": _event_time(factor_units[event_id], snapshot.birth_time_mode, timezone),
             "timescale": classify_unit_timescale(factor_units[event_id]),
+            "intensity": _unit_intensity(
+                factor_units[event_id],
+                canon,
+                target_date=snapshot.target_date,
+                timezone=timezone,
+                timelords=timelords,
+            ),
             "summary": None,
             "meaning": None,
             "action": None,
@@ -533,6 +629,13 @@ def _build_deterministic_blocks(
             "evidence_level": evidence,
             "time": _event_time(factor_units[event_id], snapshot.birth_time_mode, timezone),
             "timescale": classify_unit_timescale(factor_units[event_id]),
+            "intensity": _unit_intensity(
+                factor_units[event_id],
+                canon,
+                target_date=snapshot.target_date,
+                timezone=timezone,
+                timelords=timelords,
+            ),
             "summary": None,
             "meaning": None,
             "action": None,
@@ -567,6 +670,13 @@ def _build_deterministic_blocks(
             "evidence_level": presentation.evidence_level,
             "time": _event_time(unit, snapshot.birth_time_mode, timezone),
             "timescale": classify_unit_timescale(unit),
+            "intensity": _unit_intensity(
+                unit,
+                canon,
+                target_date=snapshot.target_date,
+                timezone=timezone,
+                timelords=timelords,
+            ),
             "source_ids": [source],
         })
     return groups, main_wire, impulses_wire, events
@@ -841,6 +951,7 @@ def _period_sphere(
     *,
     house_override: int | None = None,
     planet_override: str | None = None,
+    allow_planet_fallback: bool = True,
 ) -> str | None:
     house = house_override or _valid_house_int(unit.get("house")) or _valid_house_int(unit.get("profection_house"))
     if house is None and str(unit.get("target_type") or "").lower() == "house":
@@ -861,9 +972,10 @@ def _period_sphere(
     )
     if resolved is not None:
         return resolved[0]
-    for point in (planet_override, source_key, target_key):
-        if point and point in _PLANET_FALLBACK_SPHERE:
-            return _PLANET_FALLBACK_SPHERE[point]
+    if allow_planet_fallback:
+        for point in (planet_override, source_key, target_key):
+            if point and point in _PLANET_FALLBACK_SPHERE:
+                return _PLANET_FALLBACK_SPHERE[point]
     return None
 
 
@@ -871,37 +983,21 @@ def _active_period_context(
     snapshot: TodaySnapshot,
     factor_units: Mapping[str, Mapping[str, Any]],
     timezone: ZoneInfo,
+    *,
+    canon: TodayConvergenceCanon | None = None,
+    timelords: _TimelordSummary | None = None,
 ) -> dict[str, Any] | None:
     if not factor_units:
         return None
-    canon = load_today_convergence_canon()
+    if canon is None:
+        canon = load_today_convergence_canon()
+    if timelords is None:
+        timelords = _extract_timelord_summary(factor_units)
 
-    profection_units: list[Mapping[str, Any]] = []
-    firdar_units: list[Mapping[str, Any]] = []
-    lord_of_year: str | None = None
-    firdar_lords: set[str] = set()
-
-    for unit in factor_units.values():
-        exclusion = unit.get("exclusion_reason")
-        if exclusion == "time_sensitive_birth_time":
-            continue
-        event_class = str(unit.get("event_class") or "").lower()
-        semantic_lower = str(unit.get("semantic_key") or "").lower()
-        horizon_lower = str(unit.get("technique_horizon") or "").lower()
-        if event_class == "annual_profection":
-            profection_units.append(unit)
-            candidate = _clean_point(unit.get("lord_of_year"))
-            if candidate is None and str(unit.get("target_type") or "").lower() in {"natal_planet", "planet"}:
-                candidate = _clean_point(unit.get("target_key")) or _clean_point(unit.get("source_key"))
-            if lord_of_year is None and candidate is not None:
-                lord_of_year = candidate
-        if lord_of_year is None and unit.get("lord_of_year"):
-            lord_of_year = _clean_point(unit.get("lord_of_year"))
-        if event_class == "timelord_period_change" or "firdar" in semantic_lower or "firdar" in horizon_lower:
-            firdar_units.append(unit)
-            lord = _clean_point(unit.get("source_key")) or _clean_point(unit.get("target_key"))
-            if lord is not None:
-                firdar_lords.add(lord)
+    profection_units = list(timelords.profection_units)
+    firdar_units = list(timelords.firdar_units)
+    lord_of_year = timelords.lord_of_year
+    firdar_lords = timelords.firdar_lords
 
     # Priority 1: Highest-scoring active slow transit in tight peak core (orb <= 1.0 applying/exact, <= 0.5 separating)
     # or active eclipse_window.
@@ -1052,10 +1148,157 @@ def _active_period_context(
     return None
 
 
+def _compute_sphere_verdicts(
+    canon: TodayConvergenceCanon,
+    factor_units: Mapping[str, Mapping[str, Any]],
+    groups: Sequence[Mapping[str, Any]],
+    main_event: Mapping[str, Any] | None,
+    impulses: Sequence[Mapping[str, Any]],
+    events: Sequence[Mapping[str, Any]],
+    *,
+    target_date: date,
+    timezone: ZoneInfo,
+    timelords: _TimelordSummary,
+) -> dict[str, str]:
+    presented_spheres: set[str] = set()
+    selected_unit_spheres: dict[str, set[str]] = {}
+    selected_unit_polarities: dict[str, str] = {}
+
+    for group in groups:
+        sphere = str(group["sphere"])
+        presented_spheres.add(sphere)
+        for event_id in group["event_ids"]:
+            selected_unit_spheres.setdefault(str(event_id), set()).add(sphere)
+    if main_event is not None:
+        sphere = str(main_event["sphere"])
+        presented_spheres.add(sphere)
+        selected_unit_spheres.setdefault(str(main_event["event_id"]), set()).add(sphere)
+        selected_unit_polarities[str(main_event["event_id"])] = str(main_event["polarity"])
+    for impulse in impulses:
+        sphere = str(impulse["sphere"])
+        presented_spheres.add(sphere)
+        selected_unit_spheres.setdefault(str(impulse["event_id"]), set()).add(sphere)
+        selected_unit_polarities[str(impulse["event_id"])] = str(impulse["polarity"])
+    for event in events:
+        sphere = str(event["sphere"])
+        presented_spheres.add(sphere)
+        selected_unit_spheres.setdefault(str(event["id"]), set()).add(sphere)
+        selected_unit_polarities.setdefault(str(event["id"]), str(event["polarity"]))
+
+    if not presented_spheres:
+        return {}
+
+    plus_by_sphere: dict[str, float] = {sphere: 0.0 for sphere in presented_spheres}
+    minus_by_sphere: dict[str, float] = {sphere: 0.0 for sphere in presented_spheres}
+
+    for event_id, unit in factor_units.items():
+        temporal_role = str(unit.get("temporal_role") or "").strip().lower()
+        if unit.get("exclusion_reason") is not None or temporal_role in {"background", "unrelated"}:
+            continue
+        unit_spheres = set(selected_unit_spheres.get(event_id, ()))
+        raw_product = unit.get("product_spheres", unit.get("productSpheres"))
+        if isinstance(raw_product, Sequence) and not isinstance(raw_product, (str, bytes, bytearray)):
+            for item in raw_product:
+                if isinstance(item, str) and item in presented_spheres:
+                    unit_spheres.add(item)
+        inferred = _period_sphere(unit, canon, allow_planet_fallback=False)
+        if inferred in presented_spheres and not unit_spheres:
+            unit_spheres.add(inferred)
+        target_spheres = unit_spheres & presented_spheres
+        if not target_spheres:
+            continue
+
+        raw_polarity = unit.get("polarity")
+        polarity = raw_polarity.strip().lower() if isinstance(raw_polarity, str) else ""
+        if polarity not in _POLARITIES:
+            polarity = selected_unit_polarities.get(event_id, "")
+        if polarity not in _POLARITIES:
+            continue
+
+        try:
+            weight = unit_effective_score(
+                unit,
+                canon,
+                target_date=target_date,
+                local_zone=timezone,
+                lord_of_year=timelords.lord_of_year,
+                firdar_lords=timelords.firdar_lords,
+                active_slow_targets=timelords.active_slow_targets,
+            )
+        except TodayConvergenceGroupingError:
+            raw_strength = unit.get("strength")
+            weight = (
+                float(raw_strength)
+                if not isinstance(raw_strength, bool) and isinstance(raw_strength, (int, float))
+                else 0.70
+            )
+        if weight <= 0.0:
+            continue
+
+        for sphere in target_spheres:
+            if polarity == "supportive":
+                plus_by_sphere[sphere] += weight
+            elif polarity == "tense":
+                minus_by_sphere[sphere] += weight
+            elif polarity == "mixed":
+                plus_by_sphere[sphere] += 0.5 * weight
+                minus_by_sphere[sphere] += 0.5 * weight
+
+    verdicts: dict[str, str] = {}
+    for sphere in sorted(presented_spheres):
+        plus = plus_by_sphere[sphere]
+        minus = minus_by_sphere[sphere]
+        total = plus + minus
+        if total <= 0.0:
+            # Fallback to presented block polarities when raw units had no weighted polarity.
+            for item in (*groups, *(ev for ev in (main_event,) if ev is not None), *impulses, *events):
+                if item.get("sphere") != sphere:
+                    continue
+                pol = item.get("polarity")
+                if pol == "supportive":
+                    plus += 1.0
+                elif pol == "tense":
+                    minus += 1.0
+                elif pol == "mixed":
+                    plus += 0.5
+                    minus += 0.5
+            total = plus + minus
+
+        if total <= 0.0:
+            verdicts[sphere] = "dual"
+        elif plus > 0.0 and minus > 0.0:
+            if abs(plus - minus) / total < _DUAL_VERDICT_BALANCE_RATIO:
+                verdicts[sphere] = "dual"
+            else:
+                verdicts[sphere] = "supportive" if plus > minus else "tense"
+        elif plus > 0.0:
+            verdicts[sphere] = "supportive"
+        else:
+            verdicts[sphere] = "tense"
+    return verdicts
+
+
+def _coerce_daily_rhythm(
+    daily_rhythm: TodayConvergenceDailyRhythm | Mapping[str, Any] | None,
+) -> TodayConvergenceDailyRhythm | None:
+    if daily_rhythm is None:
+        return None
+    if isinstance(daily_rhythm, TodayConvergenceDailyRhythm):
+        return daily_rhythm
+    if isinstance(daily_rhythm, Mapping):
+        try:
+            return TodayConvergenceDailyRhythm.model_validate(dict(daily_rhythm))
+        except ValidationError as exc:
+            _fail("daily_rhythm", exc)
+    _fail("daily_rhythm_type")
+
+
 def _snapshot_payload(
     snapshot: TodaySnapshot,
     narrative: TodaySnapshotNarrative | None,
     access_state: ContentAccessState,
+    *,
+    daily_rhythm: TodayConvergenceDailyRhythm | Mapping[str, Any] | None = None,
 ) -> TodayConvergencePayload:
     if access_state.state == "locked":
         _fail("locked_snapshot_forbidden")
@@ -1072,19 +1315,30 @@ def _snapshot_payload(
     if snapshot_formula_version not in _SUPPORTED_FORMULA_VERSIONS:
         _fail("formula_version")
     calculation_version = _text(snapshot.calculation_version, "calculation_version")
+    coerced_daily_rhythm = _coerce_daily_rhythm(daily_rhythm)
     birth_time = _birth_time_from_snapshot(snapshot)
     _result, selection = _snapshot_selection(snapshot)
     factor_units = _factor_ledger(snapshot)
+    canon = load_today_convergence_canon()
+    timelords = _extract_timelord_summary(factor_units)
     groups, main_event, impulses, events = _build_deterministic_blocks(
         snapshot,
         selection,
         factor_units,
         timezone,
+        canon,
+        timelords,
     )
 
     period_context: dict[str, Any] | None = None
     if access_state.state == "full":
-        period_context = _active_period_context(snapshot, factor_units, timezone)
+        period_context = _active_period_context(
+            snapshot,
+            factor_units,
+            timezone,
+            canon=canon,
+            timelords=timelords,
+        )
         if period_context is None and selection.state == "quiet_day" and main_event is None and not impulses:
             # 04 §3.3: quiet without mainEvent/impulses and without active period
             # must carry the honest no_strong_accent period context from the
@@ -1121,8 +1375,27 @@ def _snapshot_payload(
             "content_state": "not_needed",
             "formula_version": snapshot_formula_version,
             "calculation_version": calculation_version,
+            "daily_rhythm": coerced_daily_rhythm,
+            "sphere_verdicts": None,
         }
         return _validate_payload(wire)
+
+    sphere_verdicts = _compute_sphere_verdicts(
+        canon,
+        factor_units,
+        groups,
+        main_event,
+        impulses,
+        events,
+        target_date=snapshot.target_date,
+        timezone=timezone,
+        timelords=timelords,
+    )
+    groups = [{**group, "sphere_verdict": sphere_verdicts.get(str(group["sphere"]))} for group in groups]
+    if main_event is not None:
+        main_event = {**main_event, "sphere_verdict": sphere_verdicts.get(str(main_event["sphere"]))}
+    impulses = [{**imp, "sphere_verdict": sphere_verdicts.get(str(imp["sphere"]))} for imp in impulses]
+    events = [{**ev, "sphere_verdict": sphere_verdicts.get(str(ev["sphere"]))} for ev in events]
 
     content_state, groups, main_event, impulses = _content_state_and_narrative(
         narrative,
@@ -1152,6 +1425,8 @@ def _snapshot_payload(
         "content_state": content_state,
         "formula_version": snapshot_formula_version,
         "calculation_version": calculation_version,
+        "daily_rhythm": coerced_daily_rhythm,
+        "sphere_verdicts": sphere_verdicts or None,
     }
     return _validate_payload(wire)
 
@@ -1164,10 +1439,13 @@ def project_snapshot_payload(
     snapshot: TodaySnapshot,
     narrative: TodaySnapshotNarrative | None,
     access_state: ContentAccessState,
+    *,
+    daily_rhythm: TodayConvergenceDailyRhythm | Mapping[str, Any] | None = None,
 ) -> TodayConvergencePayload:
     # START_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-PROJECTION.project_snapshot_payload
     # purpose: Project one published deterministic snapshot into the strict wire root.
-    # inputs: snapshot row, optional same-snapshot narrative row, and full/preview/locked access.
+    # inputs: snapshot row, optional same-snapshot narrative row, full/preview/locked access,
+    #   and optional daily lunar rhythm metadata.
     # returns: Validated TodayConvergencePayload with deterministic fields preserved.
     # side_effects: none; does not mutate rows or call external services.
     # emitted_logs: none.
@@ -1179,7 +1457,7 @@ def project_snapshot_payload(
         _fail("snapshot_type")
     if narrative is not None and not isinstance(narrative, TodaySnapshotNarrative):
         _fail("narrative_type")
-    return _snapshot_payload(snapshot, narrative, access)
+    return _snapshot_payload(snapshot, narrative, access, daily_rhythm=daily_rhythm)
 
 
 def project_empty_payload(
@@ -1231,6 +1509,8 @@ def project_empty_payload(
         "content_state": "unavailable" if unavailable else "not_needed",
         "formula_version": _FORMULA_VERSION,
         "calculation_version": CALCULATION_VERSION,
+        "daily_rhythm": None,
+        "sphere_verdicts": None,
     }
     return _validate_payload(wire)
 

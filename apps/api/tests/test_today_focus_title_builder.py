@@ -63,7 +63,7 @@ def test_aspect_title_phrasings_and_declensions():
     assert human == "Венера в гармонии с твоим Юпитером"
     assert tech == "Венера тригон Юпитер"
 
-    # Conjunction
+    # Conjunction (default neutral/mixed polarity -> активирует)
     f_conj = {
         "factor_id": "sig:aspect:MERCURY:CONJUNCTION:MARS",
         "source_key": "MERCURY",
@@ -72,8 +72,47 @@ def test_aspect_title_phrasings_and_declensions():
         "aspect_type": "conjunction",
     }
     human, tech = build_event_title(f_conj)
-    assert human == "Меркурий сошёлся с твоим Марсом"
+    assert human == "Меркурий активирует твой Марс"
     assert tech == "Меркурий соединение Марс"
+
+
+@pytest.mark.parametrize(
+    ("source_key", "target_key", "target_type", "polarity", "expected_human", "expected_technical"),
+    [
+        ("SUN", "MARS", "natal_planet", "supportive", "Солнце усиливает твой Марс", "Солнце соединение Марс"),
+        ("SUN", "MARS", "natal_planet", "tense", "Солнце обостряет твой Марс", "Солнце соединение Марс"),
+        ("SUN", "MARS", "natal_planet", "mixed", "Солнце активирует твой Марс", "Солнце соединение Марс"),
+        ("SUN", "MARS", "natal_planet", "neutral", "Солнце активирует твой Марс", "Солнце соединение Марс"),
+        ("VENUS", "MOON", "natal_planet", "supportive", "Венера усиливает твою Луну", "Венера соединение Луна"),
+        ("SATURN", "SUN", "natal_planet", "tense", "Сатурн обостряет твоё Солнце", "Сатурн соединение Солнце"),
+        ("SUN", "ASC", "angle", "supportive", "Солнце усиливает твой Асцендент", "Солнце соединение ASC"),
+        ("VENUS", "MARRIAGE", "lot", "supportive", "Венера усиливает твой жребий Брака", "Венера соединение Жребий Брака"),
+        ("MARS", "FORTUNE", "lot", "tense", "Марс обостряет твой жребий Фортуны", "Марс соединение Жребий Фортуны"),
+    ],
+)
+def test_conjunction_titles_reflect_polarity_and_accusative_targets(
+    source_key: str,
+    target_key: str,
+    target_type: str,
+    polarity: str,
+    expected_human: str,
+    expected_technical: str,
+) -> None:
+    human, tech = build_event_title(
+        {
+            "factor_id": f"sig:aspect:{source_key}:CONJUNCTION:{target_key}",
+            "source_key": source_key,
+            "target_key": target_key,
+            "target_type": target_type,
+            "aspect_type": "conjunction",
+            "polarity": polarity,
+        }
+    )
+
+    assert human == expected_human
+    assert tech == expected_technical
+    assert not any(bad in human for bad in ("сошёлся", "сошлась", "сошлось"))
+    assert check_public_title_eligibility(human) is None
 
 
 @pytest.mark.parametrize(
@@ -96,7 +135,7 @@ def test_aspect_title_phrasings_and_declensions():
         ),
         (
             "conjunction",
-            "Венера сошлась с твоим жребием Брака",
+            "Венера активирует твой жребий Брака",
             "Венера соединение Жребий Брака",
         ),
         (
@@ -276,7 +315,7 @@ def test_minor_aspect_labels_never_leak_machine_keys():
             "Transit_Lilith",
             "Natal_Venus",
             "conjunction",
-            "Лилит сошлась с твоей Венерой",
+            "Лилит активирует твою Венеру",
             "Лилит соединение Венера",
         ),
         (
@@ -297,7 +336,7 @@ def test_minor_aspect_labels_never_leak_machine_keys():
             "Venus",
             "SouthNode",
             "conjunction",
-            "Венера сошлась с твоим Южным узлом",
+            "Венера активирует твой Южный узел",
             "Венера соединение Южный узел",
         ),
         (
@@ -325,7 +364,7 @@ def test_minor_aspect_labels_never_leak_machine_keys():
             "Transit_Mars",
             "Natal_Selena",
             "conjunction",
-            "Марс сошёлся с твоей Селеной",
+            "Марс активирует твою Селену",
             "Марс соединение Селена",
         ),
         (
@@ -378,11 +417,11 @@ def test_fictional_points_and_node_aliases_get_clean_russian_titles(
         ("MARS", "MOON", "opposition", "Марс напротив твоей Луны"),
         ("MARS", "MOON", "square", "Марс в напряжении с твоей Луной"),
         ("JUPITER", "MOON", "trine", "Юпитер в гармонии с твоей Луной"),
-        ("SUN", "MOON", "conjunction", "Солнце сошлось с твоей Луной"),
+        ("SUN", "MOON", "conjunction", "Солнце активирует твою Луну"),
         ("SATURN", "VENUS", "opposition", "Сатурн напротив твоей Венеры"),
         ("SATURN", "VENUS", "quincunx", "Сатурн в напряжении с твоей Венерой"),
         ("SUN", "VENUS", "sextile", "Солнце в гармонии с твоей Венерой"),
-        ("MOON", "VENUS", "conjunction", "Луна сошлась с твоей Венерой"),
+        ("MOON", "VENUS", "conjunction", "Луна активирует твою Венеру"),
     ],
 )
 def test_feminine_target_planets_moon_and_venus_use_feminine_pronoun(

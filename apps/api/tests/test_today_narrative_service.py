@@ -2389,15 +2389,30 @@ async def test_v7_rejects_and_nulls_generic_moon_sign_cliche_without_personal_an
 
 
 @pytest.mark.asyncio
-async def test_v8_prompt_uses_strict_schema_and_rich_instructions() -> None:
+@pytest.mark.parametrize("prompt_version", ["today-narrative-v8", "today-narrative-v9"])
+async def test_v8_prompt_uses_strict_schema_and_rich_instructions(prompt_version: str) -> None:
     snapshot = _moon_timescale_snapshot(
         mode="exact",
         capabilities={"houses": True, "angles": True, "lots": True, "exact_timing": True},
     )
-    prompt = build_today_narrative_prompt(snapshot, prompt_version="today-narrative-v8")
-    assert "today-narrative-v8" in prompt
+    prompt = build_today_narrative_prompt(snapshot, prompt_version=prompt_version)
+    assert prompt_version in prompt
     assert "strict json_schema" in prompt
     assert "Большой фирдар" in prompt
+
+    system, _user = _split_prompt(prompt)
+    assert system is not None
+    assert "Co-Star" in system
+    assert "hero-фраза" in system
+    assert "practicalFocus" in system
+    assert "Сегодня лучше:" in system
+    assert "Лучше не:" in system
+    assert "не придумывай" not in system  # rich context has both medium & slow processes
+    assert "длинный жизненный этап" in system
+    assert "fast_hours" in system
+    assert "slow_months" in system
+    assert "не более 220 символов" in system
+    assert "до 280 символов" in system
 
     impulses_null = [
         {
@@ -2412,15 +2427,15 @@ async def test_v8_prompt_uses_strict_schema_and_rich_instructions() -> None:
         "convergences": [],
         "main_event": {
             "summary": _claim(
-                "Луна в Козероге задевает твой 6-й дом: текущие задачи требуют собранности.",
+                "Луна на пару часов задевает твой Сатурн в 6-м доме: короткий сбой в текущих задачах обнажает накопившуюся усталость.",
                 ["evt_v1_moon_fast"],
             ),
             "meaning": _claim(
-                "Быстрый лунный импульс проверяет твои рабочие опоры.",
+                "Быстрый лунный импульс проверяет твои рабочие опоры в 6-м доме на фоне длинной перестройки.",
                 ["evt_v1_moon_fast"],
             ),
             "action": _claim(
-                "Разбери одну текущую задачу без аврала.",
+                "Сегодня лучше: добить один хвост в текущих задачах и зафиксировать короткий план. Лучше не: набирать лишние поручения и загонять себя в аврал.",
                 ["evt_v1_moon_fast"],
             ),
         },
@@ -2429,11 +2444,50 @@ async def test_v8_prompt_uses_strict_schema_and_rich_instructions() -> None:
     fake = StrictCaptureLLM(json.dumps(response, ensure_ascii=False))
     result = await generate_today_narrative(
         snapshot,
-        prompt_version="today-narrative-v8",
+        prompt_version=prompt_version,
         natal_summary=_v7_natal_summary(),
         llm=fake,
     )
     assert isinstance(result, TodayNarrativeSuccess)
     assert len(fake.calls) == 1
     assert fake.calls[0]["json_schema"] == strict_response_schema()
+    main_block = result.content_json["main_event"]  # type: ignore[index]
+    assert "Сегодня лучше:" in main_block["action"]["text"]
+    assert "Лучше не:" in main_block["action"]["text"]
+    assert len(main_block["summary"]["text"]) <= 220
+
+
+def test_v8_prompt_conditionalizes_moon_overlay_and_keeps_v7_intact() -> None:
+    moon_only_id = "evt_v1_v8_moon_only"
+    moon_factor = _factor(moon_only_id, event_class="aspect", polarity="tense", house=6)
+    moon_factor.update({
+        "source_key": "MOON",
+        "target_key": "SATURN",
+        "target_type": "natal_planet",
+        "aspect_type": "square",
+        "target_sign": "Capricorn",
+        "target_house": 6,
+    })
+    fast_only_snapshot = _snapshot(
+        state="quiet_day",
+        convergences=[],
+        main_event=_single(moon_only_id, sphere="work", facet="daily_work", polarity="tense"),
+        impulses=[],
+        factors=[moon_factor],
+        mode="exact",
+    )
+
+    for version in ("today-narrative-v8", "today-narrative-v9"):
+        prompt = build_today_narrative_prompt(fast_only_snapshot, prompt_version=version)
+        system, _ = _split_prompt(prompt)
+        assert system is not None
+        assert f"для {version}" in system
+        assert "не придумывай наложение на средние или долгие процессы" in system
+        assert "долгого рабочего переустройства" not in system
+
+    v7_prompt = build_today_narrative_prompt(fast_only_snapshot, prompt_version="today-narrative-v7")
+    v7_system, _ = _split_prompt(v7_prompt)
+    assert v7_system is not None
+    assert "Co-Star" not in v7_system
+    assert "Сегодня лучше:" not in v7_system
 # END_BLOCK: V7_RICH_CONTEXT

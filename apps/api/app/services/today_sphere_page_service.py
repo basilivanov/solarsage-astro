@@ -138,12 +138,12 @@ _ANGLE_TEXT_RE = re.compile(
 )
 _LOT_TEXT_RE = re.compile(r"(?<!\w)(?:лот\w*|жреб\w*|lot\w*)(?!\w)", re.IGNORECASE)
 _SPECIAL_POINT_RE = re.compile(
-    r"(?:\bchiron\b|\bselena\b|\blilith\b|хирон|селена|лилит)",
+    r"(?<!\w)(?:chiron|selena|lilith|хирон(?:а|у|ом|е)?|селен(?:а|ы|е|у|ой|ою)|лилит)(?!\w)",
     re.IGNORECASE,
 )
 _SPECIAL_POINT_FAMILIES: dict[str, frozenset[str]] = {
     "chiron": frozenset({"chiron", "хирон"}),
-    "selena": frozenset({"selena", "селена"}),
+    "selena": frozenset({"selena", "селен"}),
     "lilith": frozenset({"lilith", "лилит"}),
 }
 _NATAL_TEMPLATE_RESIDUE_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -174,6 +174,28 @@ _PLANET_NOMINATIVE_RU: dict[str, str] = {
     "CHIRON": "Хирон",
 }
 
+_PLANET_GENITIVE_RU: dict[str, str] = {
+    "SUN": "Солнца",
+    "MOON": "Луны",
+    "MERCURY": "Меркурия",
+    "VENUS": "Венеры",
+    "MARS": "Марса",
+    "JUPITER": "Юпитера",
+    "SATURN": "Сатурна",
+    "URANUS": "Урана",
+    "NEPTUNE": "Нептуна",
+    "PLUTO": "Плутона",
+    "NORTH_NODE": "Северного узла",
+    "SOUTH_NODE": "Южного узла",
+    "LILITH": "Лилит",
+    "SELENA": "Селены",
+    "CHIRON": "Хирона",
+}
+
+_PLANET_RU_TO_KEY: dict[str, str] = {
+    label.casefold(): key for key, label in _PLANET_NOMINATIVE_RU.items()
+}
+
 _SPHERE_TITLES_RU: dict[str, str] = {
     "work": "Работа",
     "finance": "Финансы",
@@ -187,6 +209,21 @@ _SPHERE_TITLES_RU: dict[str, str] = {
     "creativity": "Творчество",
     "study": "Учёба",
     "friends_goals": "Друзья и планы",
+}
+
+_SPHERE_SYNTHESIS_OPENING_RU: dict[str, str] = {
+    "work": "В работе",
+    "finance": "В деньгах и финансах",
+    "documents": "В документах и формальных делах",
+    "relationships": "В отношениях",
+    "sport": "В спорте и телесном тонусе",
+    "communication": "В общении и договорённостях",
+    "health": "В самочувствии и здоровье",
+    "home_family": "Дома и в семье",
+    "travel": "В поездках и дороге",
+    "creativity": "В творчестве",
+    "study": "В учёбе",
+    "friends_goals": "С друзьями и в общих планах",
 }
 
 _SPHERE_NATAL_JSON_SCHEMA = {
@@ -731,56 +768,137 @@ def _period_note(
     return f"{intro}: {fallback}."
 
 
+def _extract_period_planet(item: TodaySpherePeriodItem) -> str | None:
+    title = item.title.strip()
+    if ": " in title:
+        suffix = title.rsplit(": ", 1)[1].strip()
+        planet = _PLANET_RU_TO_KEY.get(suffix.casefold())
+        if planet is not None:
+            return planet
+    if title.endswith(")") and "(" in title:
+        inner = title.rsplit("(", 1)[1][:-1].strip()
+        return _PLANET_RU_TO_KEY.get(inner.casefold())
+    return None
+
+
 def _period_synthesis(
     sphere_key: str,
     items: Sequence[TodaySpherePeriodItem],
     canon: TodayConvergenceCanon,
 ) -> str | None:
-    """Summarize the active period stack with proper Russian pluralization."""
+    """Summarize the active period stack with sphere/planet grounding and proper Russian agreement."""
+    # START_FUNCTION_CONTRACT: F-M-TODAY-SPHERE-PAGE.period_synthesis
+    # purpose: Summarize active long periods with concrete sphere and planet framing.
+    # inputs: canonical sphere_key, projected TodaySpherePeriodItem sequence, loaded canon.
+    # returns: bounded Russian prose (<= 600 chars) without jargon or verbatim item titles, or None.
+    # side_effects: none.
+    # emitted_logs: none.
+    # error_behavior: returns None when items is empty.
+    # END_FUNCTION_CONTRACT: F-M-TODAY-SPHERE-PAGE.period_synthesis
     if not items:
         return None
-    unique_items: list[TodaySpherePeriodItem] = []
-    seen_cycles: set[tuple[str, date, date]] = set()
+    cycles: list[tuple[SpherePeriodTechnique, str | None]] = []
+    cycle_index_by_key: dict[tuple[str, date, date], int] = {}
     for item in items:
         cycle_key = (item.technique, item.active_from, item.active_until)
-        if cycle_key not in seen_cycles:
-            seen_cycles.add(cycle_key)
-            unique_items.append(item)
+        planet_key = _extract_period_planet(item)
+        existing_idx = cycle_index_by_key.get(cycle_key)
+        if existing_idx is None:
+            cycle_index_by_key[cycle_key] = len(cycles)
+            cycles.append((item.technique, planet_key))
+        elif cycles[existing_idx][1] is None and planet_key is not None:
+            cycles[existing_idx] = (cycles[existing_idx][0], planet_key)
 
     sphere_lower = canon.product_spheres[sphere_key].title.casefold()
-    effect = _SPHERE_PERIOD_EFFECTS.get(sphere_key, "важные решения лучше принимать последовательно")
-    if len(unique_items) == 1:
-        item = unique_items[0]
-        if item.technique == "firdar_major":
-            prefix = f"В сфере «{sphere_lower}» сейчас звучит один длинный этап"
-        elif item.technique == "firdar_minor":
-            prefix = f"В сфере «{sphere_lower}» сейчас выделяется один подпериод"
+    opening = _SPHERE_SYNTHESIS_OPENING_RU.get(sphere_key, f"В сфере «{sphere_lower}»")
+    fallback_effect = _SPHERE_PERIOD_EFFECTS.get(sphere_key, "важные решения лучше принимать последовательно")
+
+    if len(cycles) == 1:
+        technique, planet_key = cycles[0]
+        focus = (
+            (_SPHERE_PLANET_FOCUS.get((sphere_key, planet_key)) if planet_key else None)
+            or (_PLANET_FALLBACK_STYLE.get(planet_key) if planet_key else None)
+            or fallback_effect
+        )
+        planet_nom = _PLANET_NOMINATIVE_RU.get(planet_key) if planet_key else None
+        planet_gen = _PLANET_GENITIVE_RU.get(planet_key) if planet_key else None
+        if technique == "firdar_major":
+            lead = (
+                f"{opening} сейчас идёт длинный этап {planet_gen}"
+                if planet_gen
+                else f"{opening} сейчас идёт длинный многолетний этап"
+            )
+        elif technique == "firdar_minor":
+            lead = (
+                f"{opening} сейчас звучит подпериод {planet_gen}"
+                if planet_gen
+                else f"{opening} сейчас выделяется ближайший подпериод"
+            )
         else:
-            prefix = f"Для сферы «{sphere_lower}» сейчас выделяется годовой ориентир"
-        text = f"{prefix}: {effect}."
-        return text[:600]
+            lead = (
+                f"{opening} годовой ориентир задаёт {planet_nom}"
+                if planet_nom
+                else f"{opening} сейчас выделяется годовой ориентир"
+            )
+        return f"{lead}: {focus}."[:600]
 
-    count_label = _ru_period_count(len(unique_items))
-    verb = "идёт" if len(unique_items) % 10 == 1 and len(unique_items) % 100 != 11 else "идут"
-    techniques = {item.technique for item in unique_items}
+    count_label = _ru_period_count(len(cycles))
+    verb = "сходится" if len(cycles) % 10 == 1 and len(cycles) % 100 != 11 else "сходятся"
+    techniques = {technique for technique, _planet in cycles}
     annual_count = sum(
-        1 for item in unique_items if item.technique in {"annual_profection", "solar_return"}
+        1 for technique, _planet in cycles if technique in {"annual_profection", "solar_return"}
     )
-    if "firdar_major" in techniques and annual_count >= 1:
-        bridge = "Длинный этап и годовой акцент совпадают в одной точке, поэтому"
-    elif "firdar_major" in techniques and "firdar_minor" in techniques:
-        bridge = "Многолетний фон и более короткий подпериод усиливают друг друга, поэтому"
-    elif annual_count >= 2:
-        bridge = "Сразу несколько годовых акцентов собираются вокруг одной области, поэтому"
-    elif "firdar_minor" in techniques and annual_count == 1:
-        bridge = "Подпериод жизни и годовой акцент сходятся в одной сфере, поэтому"
-    else:
-        bridge = "Несколько жизненных слоёв сходятся вместе, поэтому"
 
-    return (
-        f"В сфере «{sphere_lower}» одновременно {verb} {count_label}: "
-        f"{bridge.casefold()} {effect}."
-    )[:600]
+    ordered_planets: list[str] = []
+    major_planet: str | None = None
+    for technique, planet_key in cycles:
+        if planet_key and planet_key not in ordered_planets:
+            ordered_planets.append(planet_key)
+        if technique == "firdar_major" and planet_key and major_planet is None:
+            major_planet = planet_key
+
+    named_planets = [
+        _PLANET_NOMINATIVE_RU[key]
+        for key in ordered_planets
+        if key in _PLANET_NOMINATIVE_RU
+    ][:3]
+    if len(named_planets) == 1:
+        voices_clause = f": основной тон держит {named_planets[0]}."
+    elif len(named_planets) == 2:
+        voices_clause = f": ключевой тон задают {named_planets[0]} и {named_planets[1]}."
+    elif len(named_planets) >= 3:
+        voices_clause = f": ключевой тон задают {named_planets[0]}, {named_planets[1]} и {named_planets[2]}."
+    else:
+        voices_clause = "."
+
+    if "firdar_major" in techniques and annual_count >= 1:
+        bridge = "Длинный многолетний курс совпадает с годовым разворотом"
+    elif "firdar_major" in techniques and "firdar_minor" in techniques:
+        bridge = "Большой жизненный фон переходит в конкретную практику через подпериод"
+    elif annual_count >= 2:
+        bridge = "Сразу несколько годовых ориентиров усиливают эту тему"
+    elif "firdar_minor" in techniques and annual_count == 1:
+        bridge = "Подпериод жизни и годовой поворот поддерживают друг друга"
+    else:
+        bridge = "Разные по длине циклы складываются в один вектор"
+
+    focus: str | None = None
+    candidate_planets = (
+        [major_planet, *ordered_planets] if major_planet is not None else ordered_planets
+    )
+    for planet_key in candidate_planets:
+        if planet_key and (sphere_key, planet_key) in _SPHERE_PLANET_FOCUS:
+            focus = _SPHERE_PLANET_FOCUS[(sphere_key, planet_key)]
+            break
+    if focus is None:
+        for planet_key in candidate_planets:
+            if planet_key and planet_key in _PLANET_FALLBACK_STYLE:
+                focus = _PLANET_FALLBACK_STYLE[planet_key]
+                break
+    if focus is None:
+        focus = fallback_effect
+
+    return f"{opening} сейчас {verb} {count_label}{voices_clause} {bridge}: {focus}."[:600]
 
 
 def _period_item_id(technique: str, target: str, active_from: date) -> str:
@@ -976,6 +1094,10 @@ housesAvailable=true и натальный аспект из facts, если о�
 Верни только JSON строго такой формы, не добавляй markdown:
 {{"paragraphs":[{{"text":"...","sourceFactIds":["natal:planet:SUN"]}}]}}
 Нужно от 1 до 4 непустых абзацев; каждый sourceFactIds должен быть непустым.
+В sourceFactIds указывай только точные строки id из массива facts этого пакета
+(не повторяй один id дважды, не меняй порядок планет в id аспекта и не
+выдумывай отдельные id для второй планеты аспекта, dominants или
+availableSpecialPoints).
 
 SPHERE FACT PACK:
 {encoded_pack}
@@ -1090,6 +1212,260 @@ def _validate_natal_paragraph_text(
     return clean_text
 
 
+_FACT_POINT_ALIASES: dict[str, str] = {
+    "NORTHNODE": "NORTH_NODE",
+    "NORTH NODE": "NORTH_NODE",
+    "SOUTHNODE": "SOUTH_NODE",
+    "SOUTH NODE": "SOUTH_NODE",
+    "DESC": "DSC",
+}
+_HOUSE_ANGLE_LOT_KINDS = frozenset({"house", "angle", "lot"})
+_FORBIDDEN_NON_EXACT_TOKENS = frozenset(
+    {
+        "ASC",
+        "MC",
+        "IC",
+        "DSC",
+        "DESC",
+        "VERTEX",
+        "ARMC",
+        "FORTUNE",
+        "SPIRIT",
+        "EROS",
+        "SCIENCE",
+        "MARRIAGE",
+        "NECESSITY",
+        "VICTORY",
+        "NEMESIS",
+    }
+)
+
+
+_ASPECT_TYPE_TOKENS = frozenset(
+    {
+        "CONJUNCTION",
+        "OPPOSITION",
+        "TRINE",
+        "SQUARE",
+        "SEXTILE",
+        "QUINCUNX",
+        "SEMI_SQUARE",
+        "SEMISQUARE",
+        "SESQUISQUARE",
+        "SESQUI_QUADRATE",
+        "SEMI_SEXTILE",
+        "SEMISEXTILE",
+    }
+)
+
+
+def _canonical_fact_point_token(raw: str) -> str:
+    cleaned = re.sub(r"\s+", " ", strip_prefix(raw.strip()).upper().replace("-", " "))
+    if cleaned in _FACT_POINT_ALIASES:
+        return _FACT_POINT_ALIASES[cleaned]
+    spaced = cleaned.replace("_", " ")
+    return _FACT_POINT_ALIASES.get(spaced, cleaned)
+
+
+def _parse_aspect_pair(body: str) -> tuple[str, str] | None:
+    text = body.strip()
+    if not text:
+        return None
+    segments = [part.strip() for part in re.split(r"[-:/—]", text) if part.strip()]
+    if len(segments) == 3:
+        mid_upper = segments[1].upper().replace("-", "_")
+        end_upper = segments[2].upper().replace("-", "_")
+        if mid_upper in _ASPECT_TYPE_TOKENS:
+            segments = [segments[0], segments[2]]
+        elif end_upper in _ASPECT_TYPE_TOKENS:
+            segments = [segments[0], segments[1]]
+    if len(segments) == 2:
+        pa = _canonical_fact_point_token(segments[0])
+        pb = _canonical_fact_point_token(segments[1])
+        if pa and pb and pa != pb:
+            return tuple(sorted((pa, pb)))  # type: ignore[return-value]
+        return None
+    protected = re.sub(r"NORTH_NODE", "NORTH NODE", text, flags=re.IGNORECASE)
+    protected = re.sub(r"SOUTH_NODE", "SOUTH NODE", protected, flags=re.IGNORECASE)
+    if "_" in protected:
+        parts = [part.strip() for part in protected.split("_") if part.strip()]
+        if len(parts) == 3:
+            if parts[1].upper() in _ASPECT_TYPE_TOKENS:
+                parts = [parts[0], parts[2]]
+            elif parts[2].upper() in _ASPECT_TYPE_TOKENS:
+                parts = [parts[0], parts[1]]
+        if len(parts) == 2:
+            pa = _canonical_fact_point_token(parts[0])
+            pb = _canonical_fact_point_token(parts[1])
+            if pa and pb and pa != pb:
+                return tuple(sorted((pa, pb)))  # type: ignore[return-value]
+    return None
+
+
+def _parse_fact_token(raw_token: str) -> tuple[str, str] | None:
+    token = raw_token.strip()
+    if not token:
+        return None
+    parts = [part.strip() for part in token.split(":")]
+    if parts and parts[0].casefold() == "natal":
+        parts = parts[1:]
+    if not parts:
+        return None
+    kind = parts[0].casefold()
+    if kind in {"planet", "dominant", "dominants"} and len(parts) == 2 and parts[1]:
+        norm_kind = "planet" if kind == "planet" else "dominant"
+        return norm_kind, _canonical_fact_point_token(parts[1])
+    if kind in {"special_point", "specialpoint", "special"} and len(parts) == 2 and parts[1]:
+        return "special_point", _canonical_fact_point_token(parts[1])
+    if kind == "house" and len(parts) == 2 and parts[1]:
+        return "house", parts[1].strip()
+    if kind == "score":
+        if len(parts) == 2 and parts[1]:
+            return "score", parts[1].strip().upper()
+        if len(parts) == 1:
+            return "score", ""
+    if kind == "aspect" and len(parts) >= 2:
+        pair = _parse_aspect_pair(":".join(parts[1:]))
+        if pair is not None:
+            return "aspect", f"{pair[0]}|{pair[1]}"
+    if kind in _HOUSE_ANGLE_LOT_KINDS:
+        return kind, ":".join(parts[1:]).strip().upper()
+    return None
+
+
+def _resolve_source_fact_ids(
+    raw_source_ids: object,
+    allowed_fact_ids: frozenset[str],
+    available_special_points: frozenset[str],
+    *,
+    allow_houses: bool,
+) -> list[str]:
+    # START_FUNCTION_CONTRACT: F-M-TODAY-SPHERE-NATAL-NARRATIVE.resolve_source_fact_ids
+    # purpose: Canonicalize, deduplicate, and strictly verify paragraph sourceFactIds
+    #   against allowed sphere facts without allowing ungrounded planets or houses.
+    # inputs: raw sourceFactIds list, allowed_fact_ids from the sphere fact pack,
+    #   available_special_points, and allow_houses birth-time policy flag.
+    # returns: non-empty deduplicated list of canonical fact ids present in allowed_fact_ids.
+    # side_effects: none.
+    # emitted_logs: none.
+    # error_behavior: raises _NatalNarrativeError("claim_binding") if empty, malformed,
+    #   ungrounded, or attempting to reference houses/angles/lots when allow_houses=False.
+    # END_FUNCTION_CONTRACT: F-M-TODAY-SPHERE-NATAL-NARRATIVE.resolve_source_fact_ids
+    if not isinstance(raw_source_ids, list) or not raw_source_ids:
+        raise _NatalNarrativeError("claim_binding")
+    if any(not isinstance(source_id, str) or not source_id.strip() for source_id in raw_source_ids):
+        raise _NatalNarrativeError("claim_binding")
+
+    exact_ids: dict[str, str] = {}
+    direct_lookup: dict[tuple[str, str], str] = {}
+    aspect_ids_by_planet: dict[str, list[str]] = {}
+    score_ids: list[str] = []
+
+    for canon_id in sorted(allowed_fact_ids):
+        parsed_canon = _parse_fact_token(canon_id)
+        kind = parsed_canon[0] if parsed_canon is not None else ""
+        value = parsed_canon[1] if parsed_canon is not None else ""
+        if not allow_houses and kind in _HOUSE_ANGLE_LOT_KINDS:
+            continue
+        exact_ids[canon_id.strip()] = canon_id
+        exact_ids[canon_id.strip().casefold()] = canon_id
+        if kind == "aspect":
+            pa, pb = value.split("|", 1)
+            direct_lookup[("aspect", value)] = canon_id
+            aspect_ids_by_planet.setdefault(pa, []).append(canon_id)
+            aspect_ids_by_planet.setdefault(pb, []).append(canon_id)
+        elif kind == "score":
+            direct_lookup[("score", value)] = canon_id
+            score_ids.append(canon_id)
+        elif kind:
+            direct_lookup[(kind, value)] = canon_id
+
+    canonical_special_points = frozenset(
+        _canonical_fact_point_token(name)
+        for name in available_special_points
+        if isinstance(name, str) and name.strip()
+    )
+
+    resolved: list[str] = []
+    deferred: list[tuple[str, str]] = []
+
+    for raw_id in raw_source_ids:
+        trimmed = raw_id.strip()
+        if trimmed in exact_ids:
+            resolved.append(exact_ids[trimmed])
+            continue
+        if trimmed.casefold() in exact_ids:
+            resolved.append(exact_ids[trimmed.casefold()])
+            continue
+
+        parsed = _parse_fact_token(trimmed)
+        if parsed is None:
+            raise _NatalNarrativeError("claim_binding")
+        kind, val = parsed
+        if not allow_houses and kind in _HOUSE_ANGLE_LOT_KINDS:
+            raise _NatalNarrativeError("claim_binding")
+        if not allow_houses and kind == "planet" and val in _FORBIDDEN_NON_EXACT_TOKENS:
+            raise _NatalNarrativeError("claim_binding")
+        if (kind, val) in direct_lookup:
+            resolved.append(direct_lookup[(kind, val)])
+            continue
+        if kind == "score" and val == "" and len(score_ids) == 1:
+            resolved.append(score_ids[0])
+            continue
+        if kind == "dominant":
+            if ("planet", val) in direct_lookup:
+                resolved.append(direct_lookup[("planet", val)])
+                continue
+            if val in aspect_ids_by_planet:
+                deferred.append(("planet", val))
+                continue
+            raise _NatalNarrativeError("claim_binding")
+        if kind == "planet":
+            if val in aspect_ids_by_planet:
+                deferred.append(("planet", val))
+                continue
+            if allow_houses and val in canonical_special_points:
+                deferred.append(("special_point", val))
+                continue
+            raise _NatalNarrativeError("claim_binding")
+        if kind == "special_point":
+            if ("planet", val) in direct_lookup:
+                resolved.append(direct_lookup[("planet", val)])
+                continue
+            if val in aspect_ids_by_planet:
+                deferred.append(("planet", val))
+                continue
+            if allow_houses and val in canonical_special_points:
+                deferred.append(("special_point", val))
+                continue
+            raise _NatalNarrativeError("claim_binding")
+        raise _NatalNarrativeError("claim_binding")
+
+    resolved_set = set(resolved)
+    for deferred_kind, val in deferred:
+        if deferred_kind != "planet":
+            continue
+        candidates = aspect_ids_by_planet.get(val, ())
+        if not candidates:
+            raise _NatalNarrativeError("claim_binding")
+        if any(candidate in resolved_set for candidate in candidates):
+            continue
+        for candidate in candidates:
+            resolved.append(candidate)
+            resolved_set.add(candidate)
+
+    # Extra special-point citations are absorbed only when the paragraph also
+    # binds to at least one canonical fact from allowed_fact_ids.
+    has_only_special_point = any(dk == "special_point" for dk, _ in deferred) and not resolved
+    if has_only_special_point:
+        raise _NatalNarrativeError("claim_binding")
+
+    deduped = list(dict.fromkeys(resolved))
+    if not deduped or not set(deduped).issubset(allowed_fact_ids):
+        raise _NatalNarrativeError("claim_binding")
+    return deduped
+
+
 def _validate_natal_provider_response(
     raw_response: object,
     allowed_fact_ids: frozenset[str],
@@ -1120,22 +1496,21 @@ def _validate_natal_provider_response(
         if not isinstance(raw_paragraph, Mapping) or set(raw_paragraph) != {"text", "sourceFactIds"}:
             raise _NatalNarrativeError("schema_invalid")
         text_value = raw_paragraph["text"]
-        source_ids = raw_paragraph["sourceFactIds"]
         if not isinstance(text_value, str) or not text_value.strip():
             raise _NatalNarrativeError("schema_invalid")
-        if not isinstance(source_ids, list) or not source_ids:
-            raise _NatalNarrativeError("claim_binding")
-        if any(not isinstance(source_id, str) or not source_id.strip() for source_id in source_ids):
-            raise _NatalNarrativeError("claim_binding")
-        if len(source_ids) != len(set(source_ids)) or not set(source_ids).issubset(allowed_fact_ids):
-            raise _NatalNarrativeError("claim_binding")
+        bound_ids = _resolve_source_fact_ids(
+            raw_paragraph["sourceFactIds"],
+            allowed_fact_ids,
+            available_special_points,
+            allow_houses=allow_houses,
+        )
         clean_text = _validate_natal_paragraph_text(
             text_value,
             allow_houses=allow_houses,
             available_special_points=available_special_points,
         )
         paragraphs.append(
-            TodaySphereNatalParagraph(text=clean_text, source_fact_ids=list(source_ids))
+            TodaySphereNatalParagraph(text=clean_text, source_fact_ids=bound_ids)
         )
     return TodaySphereNatalContent(paragraphs=paragraphs)
 

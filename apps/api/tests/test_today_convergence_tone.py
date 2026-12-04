@@ -256,14 +256,18 @@ def test_naive_exact_at_is_a_typed_invariant_error_even_for_anchor_role() -> Non
 
 
 def test_fast_single_and_mixed_single_are_steady() -> None:
-    fast_row = fact(source_key="Transit_MOON", polarity="tense")
+    fast_exact_moon = fact(source_key="Transit_MOON", polarity="tense", orb=1.0)
+    fast_wide_moon = fact(source_key="Transit_MOON", polarity="tense", orb=1.5)
     mixed_row = fact(source_key="Transit_JUPITER", polarity="mixed")
-    fast = result_for(fast_row)
+    fast_exact = result_for(fast_exact_moon)
+    fast_wide = result_for(fast_wide_moon)
     mixed = result_for(mixed_row)
 
-    assert fast.day_tone == "steady"
+    assert fast_exact.day_tone == "steady"
+    assert fast_wide.day_tone == "steady"
     assert mixed.day_tone == "steady"
-    assert fast.audit.tone_trigger_keys == ()
+    assert fast_exact.audit.tone_trigger_keys == (unit_for(fast_exact_moon).semantic_key,)
+    assert fast_wide.audit.tone_trigger_keys == ()
     assert mixed.audit.tone_trigger_keys == (unit_for(mixed_row).semantic_key,)
 
 
@@ -427,3 +431,136 @@ def test_bind_canonical_tone_selection_preserves_tone_and_validates_selection() 
         bind_canonical_tone_selection(ledger, provisional, (supportive_id, supportive_id), CANON)
     with pytest.raises(TodayConvergenceToneError, match="provisional_tone"):
         bind_canonical_tone_selection(ledger, "bad", (), CANON)  # type: ignore[arg-type]
+
+
+def test_exact_moon_aspects_within_1_deg_contribute_to_day_tone_with_moderate_weight() -> None:
+    # Two exact Moon hits (<= 1.0 deg) on distinct natal targets shift day_tone out of steady
+    two_supportive_moons = result_for(
+        fact(source_key="Transit_MOON", target_key="Natal_SUN", polarity="supportive", aspect_type="TRINE", orb=0.4, strength=0.9),
+        fact(source_key="Transit_MOON", target_key="Natal_JUPITER", polarity="supportive", aspect_type="SEXTILE", orb=0.9, strength=0.8),
+    )
+    assert two_supportive_moons.day_tone == "supportive"
+
+    balanced_moons = result_for(
+        fact(source_key="Transit_MOON", target_key="Natal_SUN", polarity="supportive", aspect_type="TRINE", orb=0.3, strength=0.9),
+        fact(source_key="Transit_MOON", target_key="Natal_MARS", polarity="tense", aspect_type="SQUARE", orb=0.6, strength=0.85),
+    )
+    assert balanced_moons.day_tone == "mixed"
+
+    # Wide Moon (> 1.0 deg) stays excluded from day_tone even when two aspects exist
+    wide_moons = result_for(
+        fact(source_key="Transit_MOON", target_key="Natal_SUN", polarity="supportive", aspect_type="TRINE", orb=1.1, strength=0.8),
+        fact(source_key="Transit_MOON", target_key="Natal_JUPITER", polarity="supportive", aspect_type="SEXTILE", orb=1.4, strength=0.75),
+    )
+    assert wide_moons.day_tone == "steady"
+
+    # Moderate Moon weight does not drown a strong anchor into mixed
+    strong_anchor_vs_moon = result_for(
+        fact(source_key="Transit_JUPITER", target_key="Natal_SUN", polarity="supportive", aspect_type="TRINE", orb=0.3, strength=0.95),
+        fact(source_key="Transit_MOON", target_key="Natal_MARS", polarity="tense", aspect_type="SQUARE", orb=0.8, strength=0.7),
+    )
+    assert strong_anchor_vs_moon.day_tone == "supportive"
+
+
+def test_day_tone_filters_exact_triggers_before_driver_deduplication() -> None:
+    """Regression (H5): a heavier wide aspect for the same (driver, target) must not evict an exact trigger."""
+    wide_moon = fact(
+        source_key="Transit_MOON",
+        target_key="Natal_MARS",
+        polarity="tense",
+        aspect_type="SQUARE",
+        orb=1.6,
+        strength=0.95,
+    )
+    exact_moon = fact(
+        source_key="Transit_MOON",
+        target_key="Natal_MARS",
+        polarity="supportive",
+        aspect_type="TRINE",
+        orb=0.4,
+        strength=0.70,
+    )
+    second_exact_moon = fact(
+        source_key="Transit_MOON",
+        target_key="Natal_SUN",
+        polarity="supportive",
+        aspect_type="SEXTILE",
+        orb=0.5,
+        strength=0.80,
+    )
+    moon_res = result_for(wide_moon, exact_moon, second_exact_moon)
+    assert moon_res.day_tone == "supportive"
+    assert unit_for(exact_moon).semantic_key in moon_res.audit.tone_trigger_keys
+    assert unit_for(wide_moon).semantic_key not in moon_res.audit.tone_trigger_keys
+
+    wide_venus = fact(
+        source_key="Transit_VENUS",
+        target_key="Natal_SATURN",
+        polarity="tense",
+        aspect_type="SQUARE",
+        temporal_role="supporting",
+        orb=2.2,
+        strength=0.95,
+    )
+    tight_venus = fact(
+        source_key="Transit_VENUS",
+        target_key="Natal_VENUS",
+        polarity="supportive",
+        aspect_type="TRINE",
+        temporal_role="supporting",
+        orb=0.4,
+        strength=0.78,
+    )
+    second_supportive = fact(
+        source_key="Transit_JUPITER",
+        target_key="Natal_SUN",
+        polarity="supportive",
+        aspect_type="SEXTILE",
+        orb=0.6,
+        strength=0.65,
+    )
+    venus_res = result_for(wide_venus, tight_venus, second_supportive)
+    assert venus_res.day_tone == "supportive"
+    assert unit_for(tight_venus).semantic_key in venus_res.audit.tone_trigger_keys
+    assert unit_for(wide_venus).semantic_key not in venus_res.audit.tone_trigger_keys
+
+
+def test_day_tone_is_monotonic_when_both_sides_active_and_asymmetric() -> None:
+    """Regression (H5): increasing one side outside the mixed margin must resolve to the dominant side, never steady."""
+    supportive_res = result_for(
+        fact(
+            source_key="Transit_JUPITER",
+            target_key="Natal_SATURN",
+            polarity="supportive",
+            aspect_type="TRINE",
+            strength=0.70,
+        ),
+        fact(
+            source_key="Transit_MOON",
+            target_key="Natal_MARS",
+            polarity="tense",
+            aspect_type="SQUARE",
+            orb=0.5,
+            strength=0.60,
+        ),
+    )
+    assert supportive_res.day_tone == "supportive"
+
+    tense_res = result_for(
+        fact(
+            source_key="Transit_JUPITER",
+            target_key="Natal_SATURN",
+            polarity="tense",
+            aspect_type="SQUARE",
+            strength=0.70,
+        ),
+        fact(
+            source_key="Transit_MOON",
+            target_key="Natal_MARS",
+            polarity="supportive",
+            aspect_type="TRINE",
+            orb=0.5,
+            strength=0.60,
+        ),
+    )
+    assert tense_res.day_tone == "tense"

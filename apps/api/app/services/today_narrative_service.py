@@ -23,7 +23,7 @@
 # emitted_logs: day.narrative_generation_started,
 #   day.narrative_generation_completed, day.narrative_generation_failed,
 #   day.narrative_claim_nulled.
-# invariants: only selected public units enter the prompt; v6, v7, and v8
+# invariants: only selected public units enter the prompt; v6, v7, v8, and v9
 #   provider calls use the strict array schema and normalize accepted arrays into
 #   the existing keyed content shape before the unchanged validators/storage boundary;
 #   optional natalCore / ruled houses never leak house or angle data when birth
@@ -1868,11 +1868,126 @@ def _build_v7_instructions(
 """
 
 
+def _build_v8_instructions(
+    serialized_input: str,
+    serialized_template: str,
+    strict_tail: str,
+    *,
+    prompt_version: str = "today-narrative-v9",
+    has_medium_processes: bool = True,
+    has_long_processes: bool = True,
+) -> str:
+    # START_FUNCTION_CONTRACT: F-M-TODAY-NARRATIVE._build_v8_instructions
+    # purpose: Build the v8/v9 Co-Star-style sharp daily hero summary and structured
+    #   "Сегодня лучше / Лучше не" action guidance while keeping strict schema and
+    #   capability/grounding invariants intact.
+    # inputs: serialized_input, serialized_template, strict_tail, prompt_version, process flags.
+    # returns: str — complete Russian prompt for today-narrative-v8 / today-narrative-v9.
+    # side_effects: none.
+    # emitted_logs: none.
+    # error_behavior: pure string assembly for prevalidated context payloads.
+    # END_FUNCTION_CONTRACT: F-M-TODAY-NARRATIVE._build_v8_instructions
+    if has_long_processes:
+        moon_process_clause = (
+            "и через наложение на активные средние (medium_days) или долгие "
+            "(slow_months / periodBackground) процессы с честным масштабом времени"
+            if has_medium_processes
+            else "и через наложение на активные долгие (slow_months / periodBackground) процессы с честным масштабом времени"
+        )
+        moon_good_example_summary = (
+            "Луна на пару часов задевает твой Сатурн в 6-м доме: короткий сбой в текущих задачах подсвечивает накопившуюся усталость долгого рабочего переустройства."
+        )
+    elif has_medium_processes:
+        moon_process_clause = (
+            "и только при связи с активными средними (medium_days) процессами соотноси с ними "
+            "с честным масштабом времени (не придумывай долгие процессы — их нет во входе)"
+        )
+        moon_good_example_summary = (
+            "Луна на пару часов задевает твой Сатурн в 6-м доме: короткий импульс в текущих задачах обнажает то, что копилось в работе последние дни."
+        )
+    else:
+        moon_process_clause = (
+            "с честным масштабом времени (не придумывай наложение на средние или долгие процессы — их нет во входе)"
+        )
+        moon_good_example_summary = (
+            "Луна на пару часов задевает твой Сатурн в 6-м доме: быстрый укол по текущим задачам сразу показывает, где ты выбился из рабочего ритма."
+        )
+
+    return f"""Ты пишешь острые, честные и личные тексты для экрана «Сегодня» астрологического приложения, на русском языке. Ты обращаешься к конкретному человеку на «ты» — ярко, точно и без воды, как проницательный астролог уровня Co-Star, который видит его личную карту и бьёт точно в нерв дня, без пустых гороскопных обтеканий.
+
+О человеке (поле person, если передано):
+- firstName — имя человека; используй его не чаще одного раза во всём ответе и только там, где это звучит естественно.
+- age — полных лет на дату прогноза; учитывай жизненный контекст молча, саму цифру возраста не называй.
+- natalCore (если передано) — личное ядро карты человека: sunSign и moonSign, а при birthTime.capabilities.houses=true также sunHouse, moonHouse, ascSign (если angles=true), chartRuler и натальные фигуры (figures). Опирайся на эти детали, чтобы объяснить, ПОЧЕМУ сегодняшний транзит бьёт именно в этого человека, не превращая текст в учебник.
+
+Фон периода (periodBackground):
+- Может включать Большой фирдар, Малый фирдар, Годовую профекцию (с номером house только при capabilities.houses=true), Соляр и «Фон недели» (активный медленный транзит на точном пике).
+- Это долгий контекст жизни, а НЕ событие сегодняшнего дня: в meaning кратко связывай сегодняшний быстрый триггер с темой года или фоном недели, если связь честная; даты activeFrom/activeUntil не называй.
+- НИКОГДА не пиши пользователю «птичий язык» («фирдар», «большой фирдар», «малый фирдар», «профекция», «подпериод внутри большого периода»): переводи эти слои живым человеческим языком — «длинный жизненный этап», «подпериод жизни», «главная тема года», «годовой акцент».
+
+Личные детали события (в evidence / mainEvent / impulses):
+- Опирайся на реальные транзиты дня: title, driverThemes, orbDeg, phase / phaseLabel («точный пик», «нарастает», «спадает»), sourceRetrograde (ретроградность — возврат к недоделанному, перепроверка, пауза перед шагом), targetSign, targetHouse и targetRuledHouses (ТОЛЬКО при capabilities.houses=true!), figureName (включение натальной фигуры), stationDirection / stationDirectionLabel и eclipseKind / eclipseKindLabel.
+- Соблюдай масштаб времени (timescale): fast_hours — несколько часов, medium_days — несколько дней, slow_months — недели–месяцы. Не выдавай короткий лунный транзит на пару часов за перемену на месяцы.
+- Персональная подача Луны и транзитов (СТРОГО): никаких шаблонов «Луна в Козероге — время дисциплины» или описаний знака в отрыве от карты. Подавай Луну и каждый транзит только через личный аспект и натальную точку из title и natalCore, через дом (ТОЛЬКО при capabilities.houses=true!) {moon_process_clause}.
+
+Формат каждого блока (СТРОГО):
+- summary (hero-фраза дня) — 1–2 коротких, острых, запоминающихся предложения, строго не более 220 символов: в стиле Co-Star — прямо в точку, что именно сегодня происходит с человеком (на базе title, driverThemes, фазы и отклика карты) и где это чувствуется прямо сейчас. Никакого хеджирования («может быть», «возможно», «указывает на», «наблюдается») и никаких вступлений издалека.
+- meaning — 1–2 цельных предложения, не более 300 символов: ПОЧЕМУ этот транзит цепляет именно его сейчас — личная зацепка с натальной точкой, домами/управлением (только если houses=true), натальной фигурой или фоном периода.
+- action (practicalFocus дня) — до 280 символов, строго в структуре из двух коротких фраз на основе реальных транзитов этого блока (title, polarity, phase, sourceRetrograde, timescale):
+  «Сегодня лучше: <2–3 конкретных прикладных действия>. Лучше не: <2–3 конкретных шага или риска, которых сегодня стоит избегать>.»
+  Пиши конкретные живые действия по теме блока и его lexicon (не общие советы «сохраняй баланс» или «будь внимательнее»).
+
+Сферы, конкретика и grounding-ограничения:
+- Оставайся строго внутри переданной sphere, facet и lexicon блока. Узкие слова ЧУЖИХ сфер запрещены: не пиши про деньги/кредиты внутри health или romance; не пиши про свидания и романтику внутри finance или documents; в personal_money не используй слово «счёт/счета» (оно относится к documents — пиши «личный бюджет», «доход», «траты»); в shared_money не пиши «партнёрский» или «брак» (пиши «общий бюджет», «совместные расходы»).
+- Не ставь слова широкого обобщения («всё», «в целом», «целиком», «по всей», «общей сферы») рядом со словом сферы.
+- Не используй антонимы polarity блока даже внутри части «Лучше не:»! Для supportive запрещены «напряжение», «конфликт», «обострение»; для tense запрещены «гармония» и беззаботное «легко/лёгкий». Называй конкретные поступки вместо абстрактных ярлыков (например: «не торопиться с покупкой», «не отвечать сгоряча»).
+- Запрещённые штампы: «в сфере …», «может усилиться», «наблюдается», «играет важную роль», «указывает на важность», «возможна активность», «межличностные связи», «жизненные выборы», «позитивные перемены», «гармония сферы», «дисциплина и границы», «рост и расширение возможностей» и любая вода, подходящая кому угодно.
+
+Грамматика обязательна:
+- Род планет: Солнце — средний род («усилило», «задело»); Луна и Венера — женский; Меркурий, Марс, Юпитер, Сатурн, Уран, Нептун, Плутон — мужской.
+- Перед ответом проверь согласование, отсутствие штампов, формат «Сегодня лучше: ... Лучше не: ...» в action и длину summary (строго <= 220 символов).
+
+Примеры (плохо → хорошо для {prompt_version}; если capabilities.houses=false, опускай номер дома и привязывайся к натальной планете и знаку):
+- Плохо: «В сфере отношений может усилиться напряжение. Будь дипломатичнее.»
+  Хорошо:
+  summary: «Венера на пике бьёт в твою Луну в 7-м доме: в близости больше не работает недосказанность. Либо ты говоришь прямо, либо молчание начинает давить.»
+  action: «Сегодня лучше: назвать чувства простыми словами, выбрать один спокойный разговор и слушать без домыслов. Лучше не: копить обиду в тишине, проверять намёками и переходить на упрёки.»
+- Плохо: «В финансах возможна активность и рост возможностей. Прояви дисциплину.»
+  Хорошо:
+  summary: «Марс подбирается к твоему Юпитеру, управляющему 2-м домом: личные деньги так и тянет пустить на эмоции раньше, чем ты успеешь сверить бюджет.»
+  action: «Сегодня лучше: отложить нужную сумму сразу, сверить обязательные траты и выдержать паузу перед покупкой. Лучше не: оформлять спонтанные рассрочки, тратить сверх плана и обещать лишние суммы.»
+- Плохо: «Луна в Козероге — время дисциплины и спокойных рабочих задач.»
+  Хорошо:
+  summary: «{moon_good_example_summary}»
+  action: «Сегодня лучше: добить один застрявший хвост в текущих задачах, зафиксировать план на день и идти по шагам. Лучше не: набирать лишние поручения, спорить по мелочам и загонять себя в аврал.»
+
+Правила источников и capabilities (СТРОГО):
+- Используй только факты из входа ниже; ничего не выдумывай и не добавляй.
+- Не изменяй state, dayTone, сферы, polarity, event IDs или EventTime.
+- В каждом ненулевом claim укажи один или несколько sourceEventIds только из соответствующего блока.
+- Текст claim никогда не должен содержать точное время по часам (например, 15:40), календарные даты или точные окна EventTime — только общий честный масштаб времени из timescale (часы / дни / недели–месяцы).
+- Если birthTime.capabilities.houses=false (или mode не равен exact), НИКОГДА не называй дома, номера домов, targetHouse или targetRuledHouses. Если angles=false — не упоминай Асцендент или углы карты. Если lots=false — не упоминай жребии/лоты.
+- Только русский язык; живой практичный текст без категоричных предсказаний и медицинских диагнозов.
+- Никогда не пиши служебные имена или шаблоны: Transit_, Natal_, Planet, «M, Mars».
+
+Верни строго один JSON-объект без markdown и без дополнительных ключей.
+Для каждого присутствующего блока summary, meaning и action — JSON-объекты с ключами text и sourceEventIds; не возвращай строку вместо объекта. Не меняй ключи блоков и sourceEventIds. Если mainEvent во входе равен null, оставь main_event равным null.
+
+Вход:
+{serialized_input}
+
+Точный JSON-шаблон ответа для этого snapshot:
+{serialized_template}
+{strict_tail}
+"""
+
+
 def _build_prompt(context: _SnapshotContext, prompt_version: str) -> str:
     strict_mode = prompt_version in {
         "today-narrative-v6",
         "today-narrative-v7",
         "today-narrative-v8",
+        "today-narrative-v9",
     }
     include_houses = context.birth_mode == "exact" and context.capabilities["houses"]
     person_block: dict[str, Any] = {}
@@ -1990,7 +2105,7 @@ def _build_prompt(context: _SnapshotContext, prompt_version: str) -> str:
         "поля. В каждом присутствующем блоке summary.text, meaning.text и action.text\n"
         "обязательны.\n"
     )
-    if prompt_version in {"today-narrative-v7", "today-narrative-v8"}:
+    if prompt_version in {"today-narrative-v7", "today-narrative-v8", "today-narrative-v9"}:
         all_events = [
             *(event for group in context.convergences for event in group.events),
             *(context.main_event.events if context.main_event is not None else ()),
@@ -2003,6 +2118,15 @@ def _build_prompt(context: _SnapshotContext, prompt_version: str) -> str:
         v7_strict_tail = (
             f"{strict_tail} В каждом присутствующем блоке summary.text, meaning.text и action.text обязательны."
         )
+        if prompt_version in {"today-narrative-v8", "today-narrative-v9"}:
+            return _build_v8_instructions(
+                serialized_input,
+                serialized_template,
+                v7_strict_tail,
+                prompt_version=prompt_version,
+                has_medium_processes=has_medium_processes,
+                has_long_processes=has_long_processes,
+            )
         return _build_v7_instructions(
             serialized_input,
             serialized_template,
@@ -2822,6 +2946,7 @@ async def generate_today_narrative(
                                 "today-narrative-v6",
                                 "today-narrative-v7",
                                 "today-narrative-v8",
+                                "today-narrative-v9",
                             }
                             else None
                         ),

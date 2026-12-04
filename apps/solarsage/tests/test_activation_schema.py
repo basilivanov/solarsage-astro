@@ -53,7 +53,7 @@ def test_sidecar_activation_evidence_full():
 
 def test_sidecar_activation_layer_minimal():
     layer = ActivationLayer(
-        calculation_version="ss-calc-2.3.0",
+        calculation_version="ss-calc-2.4.0",
         target_date="2026-07-08",
         target_time="12:00",
         target_tz="Europe/Moscow",
@@ -85,7 +85,7 @@ def test_sidecar_activation_evidence_forbids_extra_fields():
 
 def test_sidecar_activation_layer_is_snake_only():
     snake_payload = {
-        "calculation_version": "ss-calc-2.3.0",
+        "calculation_version": "ss-calc-2.4.0",
         "target_date": "2026-07-08",
         "target_time": "12:00",
         "target_tz": "Europe/Moscow",
@@ -102,7 +102,7 @@ def test_sidecar_activation_layer_is_snake_only():
     assert "calculationVersion" not in dumped
 
     camel_payload = {
-        "calculationVersion": "ss-calc-2.3.0",
+        "calculationVersion": "ss-calc-2.4.0",
         "targetDate": "2026-07-08",
         "targetTime": "12:00",
         "targetTz": "Europe/Moscow",
@@ -145,7 +145,7 @@ def test_sidecar_activation_layer_rejects_missing_index_reference():
     )
     with pytest.raises(ValidationError, match="missing-id"):
         ActivationLayer(
-            calculation_version="ss-calc-2.3.0",
+            calculation_version="ss-calc-2.4.0",
             target_date="2026-07-08",
             target_time="12:00",
             target_tz="Europe/Moscow",

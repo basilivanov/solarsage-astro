@@ -29,21 +29,27 @@ import { ChevronRight } from "lucide-react";
 import type {
   TodayConvergenceEvent,
   TodayConvergenceImpulse,
+  TodayConvergencePayload,
 } from "@/packages/contracts/today-convergence";
 import { getFacetLabel, readSignalFacet } from "@/lib/display/facet-labels";
 import {
   formatEventTimeParts,
+  formatPeakTimelineData,
   formatSignalCountTodayRu,
   getPolarityLabel,
   getPolarityToneClasses,
   getTimescaleLabel,
   getTodaySphereLabel,
+  readSignalIntensity,
+  resolveSphereVerdict,
 } from "./today-formatters";
+import { IntensityIndicator, PeakTimelineBar, SphereDualBadge } from "./signal-indicators";
 import type { ImpulseDrilldownGroup } from "./impulse-drilldown-sheet";
 
 type Props = {
   impulses: readonly TodayConvergenceImpulse[];
   events?: readonly TodayConvergenceEvent[];
+  payload?: TodayConvergencePayload;
   timezone?: string | null;
   onOpenDrilldown: (sphere: string) => void;
 };
@@ -70,7 +76,7 @@ function groupImpulses(
 }
 
 // START_BLOCK: IMPULSES
-export function ImpulsesList({ impulses, events = [], timezone, onOpenDrilldown }: Props) {
+export function ImpulsesList({ impulses, events = [], payload, timezone, onOpenDrilldown }: Props) {
   // START_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-IMPULSES.ImpulsesList
   // purpose: Render the quiet-day impulse list.
   // inputs: impulses — generated selected impulse rows; events — matching Today event ledger; timezone — display context; onOpenDrilldown — parent sheet action.
@@ -90,12 +96,20 @@ export function ImpulsesList({ impulses, events = [], timezone, onOpenDrilldown 
         Импульсы дня
       </h2>
       <div className="space-y-3">
-        {groups.map((group) => (
+        {groups.map((group) => {
+          const verdict = resolveSphereVerdict(
+            group.sphere,
+            group.impulses as unknown as Array<{ polarity: TodayConvergenceImpulse["polarity"] } & Record<string, unknown>>,
+            group.events,
+            payload,
+          );
+          return (
           <article
             key={group.sphere}
             data-testid={`impulse-group-${group.sphere}`}
             data-sphere={group.sphere}
             data-impulse-count={String(group.impulses.length)}
+            data-sphere-verdict={verdict ?? undefined}
             className="rounded-[24px] border border-border/40 bg-card p-5 shadow-(--shadow-card)"
           >
             <div className="flex items-start justify-between gap-3">
@@ -104,6 +118,9 @@ export function ImpulsesList({ impulses, events = [], timezone, onOpenDrilldown 
                 <p className="mt-1 text-[13px] leading-[18px] text-muted-foreground">
                   {formatSignalCountTodayRu(group.impulses.length)}
                 </p>
+                {verdict === "dual" ? (
+                  <SphereDualBadge testId={`impulse-group-verdict-${group.sphere}`} className="mt-2" />
+                ) : null}
               </div>
               <span aria-hidden className="mt-1 h-2 w-2 flex-none rounded-full bg-foreground/70" />
             </div>
@@ -118,6 +135,8 @@ export function ImpulsesList({ impulses, events = [], timezone, onOpenDrilldown 
                 const timescaleLabel = getTimescaleLabel(timescale);
                 const timescaleAttr = timescaleLabel && timescale ? timescale : undefined;
                 const timeParts = formatEventTimeParts(impulse.time, timezone);
+                const intensity = readSignalIntensity(impulse, ledgerEvent);
+                const timeline = formatPeakTimelineData(impulse.time, timezone);
                 const cardClassName = "relative block w-full rounded-[20px] border border-border/40 bg-card p-4 pr-10 text-left shadow-(--shadow-card) transition-[border-color,box-shadow] duration-150 hover:border-primary/30 hover:shadow-(--shadow-lift) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary motion-reduce:transition-none";
                 const cardContent = (
                   <>
@@ -140,6 +159,10 @@ export function ImpulsesList({ impulses, events = [], timezone, onOpenDrilldown 
                           {timescaleLabel}
                         </span>
                       ) : null}
+                      <IntensityIndicator
+                        intensity={intensity}
+                        testId={`impulse-intensity-${impulse.eventId}`}
+                      />
                     </div>
                     <div
                       data-testid={`impulse-event-meta-${impulse.eventId}`}
@@ -181,6 +204,12 @@ export function ImpulsesList({ impulses, events = [], timezone, onOpenDrilldown 
                         ) : null}
                       </div>
                     </div>
+                    {timeline ? (
+                      <PeakTimelineBar
+                        timeline={timeline}
+                        testId={`impulse-timeline-${impulse.eventId}`}
+                      />
+                    ) : null}
                     {impulse.summary ? (
                       <p className="mt-2 text-[15px] leading-[23px] text-pretty text-foreground/90">
                         {impulse.summary.text}
@@ -198,6 +227,7 @@ export function ImpulsesList({ impulses, events = [], timezone, onOpenDrilldown 
                     data-testid={`impulse-${impulse.eventId}`}
                     data-polarity={impulse.polarity}
                     data-timescale={timescaleAttr}
+                    data-intensity={intensity ?? undefined}
                     data-facet={facet ?? undefined}
                     data-time-mode={impulse.time.mode}
                     data-has-summary={impulse.summary ? "true" : "false"}
@@ -219,7 +249,8 @@ export function ImpulsesList({ impulses, events = [], timezone, onOpenDrilldown 
             </ul>
 
           </article>
-        ))}
+          );
+        })}
       </div>
     </section>
   );

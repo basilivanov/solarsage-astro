@@ -55,10 +55,22 @@ import { ImpulsesList } from "./impulses-list";
 import { MainEvent } from "./main-event";
 import { PeriodContext } from "./period-context";
 import { SphereNavigator } from "./sphere-navigator";
+import {
+  DailyMoonRhythmStrip,
+  DayHeroPhrase,
+  PracticalFocusColumns,
+  QuickDayCheckin,
+} from "./signal-indicators";
 import { TodayLookahead } from "./today-lookahead";
 import { TodayNarrative } from "./today-narrative";
 import { TodayUnavailable } from "./today-unavailable";
-import { formatTargetDateRu, getTodaySphereLabel } from "./today-formatters";
+import {
+  formatTargetDateRu,
+  getTodaySphereLabel,
+  readDailyRhythm,
+  readDayHeroPhrase,
+  readPracticalFocus,
+} from "./today-formatters";
 
 export type TodayScreenState = "loading" | "ready" | "error";
 
@@ -66,6 +78,12 @@ export type TodayScreenProps = {
   payload: TodayConvergencePayload;
   screenState?: TodayScreenState;
   onRetry?: () => void;
+  /** Forced narrative retry callback (passes ?retry=1 through the hook). */
+  onNarrativeRetry?: () => void;
+  /** Whether a forced narrative retry is currently in flight. */
+  narrativeRetrying?: boolean;
+  /** Whether the bounded pending polling window elapsed without ready narrative. */
+  narrativeTimedOut?: boolean;
   /** Called on resume when the local calendar date changed since mount. */
   onDateRollover?: () => void;
   birthTimeDismissed?: boolean;
@@ -183,6 +201,9 @@ function TransportError({ onRetry }: { onRetry?: () => void }) {
 function ReadyContent({
   payload,
   onRetry,
+  onNarrativeRetry,
+  narrativeRetrying,
+  narrativeTimedOut = false,
   birthTimeDismissed,
   onBirthTimeDismiss,
   sphereContexts,
@@ -195,6 +216,10 @@ function ReadyContent({
   const isPreview = payload.access.state === "preview";
   const isFullCalculation = payload.access.state === "full" && !isUnavailable;
   const activeGroup = openSphere ? drilldownGroup(payload, openSphere) : null;
+  const dailyRhythm = !isUnavailable && !isLocked && !isPreview ? readDailyRhythm(payload) : null;
+  const heroPhrase = !isUnavailable && !isLocked && !isPreview ? readDayHeroPhrase(payload) : null;
+  const practicalFocus = isFullCalculation ? readPracticalFocus(payload) : null;
+  const narrativeRetryHandler = onNarrativeRetry ?? onRetry;
 
   return (
     <div
@@ -203,12 +228,14 @@ function ReadyContent({
       className="mx-auto flex w-full max-w-[1120px] flex-col items-stretch gap-6 px-5 py-5"
     >
       <div data-testid="today-main-column" className="min-w-0 space-y-4">
+        <DailyMoonRhythmStrip rhythm={dailyRhythm} />
         <BirthTimeBanner
           birthTime={payload.birthTime}
           dismissed={birthTimeDismissed}
           onDismiss={onBirthTimeDismiss}
         />
         {payload.personal === false ? <DayGeneralSky /> : null}
+        {heroPhrase ? <DayHeroPhrase phrase={heroPhrase} /> : null}
 
         {isUnavailable ? <TodayUnavailable onRetry={onRetry} /> : null}
 
@@ -235,11 +262,14 @@ function ReadyContent({
           <ConvergenceUnifiedList
             groups={payload.convergences}
             events={payload.events}
+            payload={payload}
             targetDate={payload.targetDate}
             timezone={payload.timezone}
             contentState={payload.contentState}
             onOpenDrilldown={setOpenSphere}
-            onRetry={onRetry}
+            onRetry={narrativeRetryHandler}
+            narrativeRetrying={narrativeRetrying}
+            narrativeTimedOut={narrativeTimedOut}
           />
         ) : null}
 
@@ -249,6 +279,7 @@ function ReadyContent({
               <MainEvent
                 event={payload.mainEvent}
                 events={payload.events}
+                payload={payload}
                 timezone={payload.timezone}
                 onOpenDrilldown={setOpenSphere}
               />
@@ -256,13 +287,22 @@ function ReadyContent({
             <ImpulsesList
               impulses={payload.impulses}
               events={payload.events}
+              payload={payload}
               timezone={payload.timezone}
               onOpenDrilldown={setOpenSphere}
             />
-            <TodayNarrative state={payload.contentState} claims={claims} onRetry={onRetry} />
+            <TodayNarrative
+              state={payload.contentState}
+              claims={claims}
+              onRetry={narrativeRetryHandler}
+              retrying={narrativeRetrying}
+              timedOut={narrativeTimedOut}
+            />
             {payload.lookahead ? <TodayLookahead lookahead={payload.lookahead} /> : null}
           </>
         ) : null}
+
+        {practicalFocus ? <PracticalFocusColumns focus={practicalFocus} /> : null}
       </div>
 
       <aside
@@ -274,9 +314,13 @@ function ReadyContent({
         <SphereNavigator payload={payload} onOpenDrilldown={setOpenSphere} />
         {isFullCalculation ? <HowCalculated payload={payload} chart={natalChart} /> : null}
       </aside>
+      {isFullCalculation && payload.targetDate ? (
+        <QuickDayCheckin targetDate={payload.targetDate} snapshotId={payload.snapshotId} />
+      ) : null}
       {activeGroup ? (
         <ImpulseDrilldownSheet
           group={activeGroup}
+          payload={payload}
           targetDate={payload.targetDate}
           timezone={payload.timezone}
           accessState={payload.access.state}
@@ -294,6 +338,9 @@ export function TodayScreen({
   payload,
   screenState = "ready",
   onRetry,
+  onNarrativeRetry,
+  narrativeRetrying = false,
+  narrativeTimedOut = false,
   onDateRollover,
   birthTimeDismissed = false,
   onBirthTimeDismiss,
@@ -372,6 +419,9 @@ export function TodayScreen({
         <ReadyContent
           payload={payload}
           onRetry={handleRetry}
+          onNarrativeRetry={onNarrativeRetry}
+          narrativeRetrying={narrativeRetrying}
+          narrativeTimedOut={narrativeTimedOut}
           birthTimeDismissed={birthTimeDismissed}
           onBirthTimeDismiss={onBirthTimeDismiss}
           sphereContexts={sphereContexts}

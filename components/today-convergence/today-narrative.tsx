@@ -25,6 +25,7 @@
 //   - __tests__/components/today-convergence/today-screen.test.tsx
 // END_MODULE_MAP: M-TODAY-CONVERGENCE-NARRATIVE
 
+import { RotateCw } from "lucide-react";
 import type {
   TodayConvergenceGroup,
   TodayConvergenceNarrativeClaim,
@@ -47,10 +48,12 @@ type Props = {
   /** Structured per-signal blocks; when present, ready state renders blocks instead of the flat claim list. */
   blocks?: readonly TodayNarrativeBlock[];
   onRetry?: () => void;
+  retrying?: boolean;
+  timedOut?: boolean;
 };
 
 // START_BLOCK: NARRATIVE_STATE
-export function TodayNarrative({ state, claims, blocks, onRetry }: Props) {
+export function TodayNarrative({ state, claims, blocks, onRetry, retrying = false, timedOut = false }: Props) {
   // START_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-NARRATIVE.TodayNarrative
   // purpose: Render only the LLM-owned state permitted by the payload.
   // inputs: state — generated contentState; claims — nullable bound claims; onRetry — optional retry callback.
@@ -67,12 +70,20 @@ export function TodayNarrative({ state, claims, blocks, onRetry }: Props) {
 
   if (state === "ready" && visibleClaims.length === 0 && (!blocks || blocks.length === 0)) return null;
 
+  const isPendingTimeoutBar = state === "pending" && timedOut;
+  const isCompactStatusBar = state === "unavailable" || isPendingTimeoutBar;
+
   return (
     <section
       data-testid="today-narrative"
       data-state={state}
+      data-timed-out={isPendingTimeoutBar ? "true" : undefined}
       aria-live={state === "pending" || state === "unavailable" ? "polite" : undefined}
-      className="rounded-[24px] border border-border/40 bg-card p-4 text-[15px] leading-[24px] text-pretty text-foreground/90 shadow-(--shadow-card)"
+      className={
+        isCompactStatusBar
+          ? "rounded-2xl border border-border/50 bg-muted/25 px-3.5 py-2.5 text-[13px] leading-[18px] text-muted-foreground"
+          : "rounded-[24px] border border-border/40 bg-card p-4 text-[15px] leading-[24px] text-pretty text-foreground/90 shadow-(--shadow-card)"
+      }
     >
       {state === "ready" ? (
         blocks && blocks.length > 0 ? (
@@ -110,29 +121,56 @@ export function TodayNarrative({ state, claims, blocks, onRetry }: Props) {
       ) : null}
 
       {state === "pending" ? (
-        <div role="status" aria-live="polite" aria-label="Готовим персональный разбор">
-          <span aria-hidden className="block h-4 w-4/5 animate-pulse rounded bg-muted" />
-          <span aria-hidden className="mt-2 block h-4 w-3/5 animate-pulse rounded bg-muted" />
-        </div>
+        isPendingTimeoutBar ? (
+          <div
+            data-testid="today-narrative-pending-timeout"
+            className="flex flex-wrap items-center justify-between gap-2.5"
+            role="status"
+            aria-live="polite"
+          >
+            <span className="min-w-0 flex-1 text-[13px] leading-[18px] text-muted-foreground">
+              Персональный текст готовится дольше обычного — основные факты уже на экране.
+            </span>
+            <button
+              type="button"
+              data-testid="today-narrative-retry"
+              disabled={retrying}
+              aria-busy={retrying || undefined}
+              onClick={() => onRetry?.()}
+              className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-full border border-border/60 bg-background px-3.5 py-1.5 text-[12.5px] font-medium text-foreground transition-colors hover:border-primary/40 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-60"
+            >
+              <RotateCw aria-hidden className={`h-3.5 w-3.5 text-muted-foreground ${retrying ? "animate-spin" : ""}`} />
+              <span>Повторить</span>
+            </button>
+          </div>
+        ) : (
+          <div role="status" aria-live="polite" aria-label="Готовим персональный разбор">
+            <span aria-hidden className="block h-4 w-4/5 animate-pulse rounded bg-muted" />
+            <span aria-hidden className="mt-2 block h-4 w-3/5 animate-pulse rounded bg-muted" />
+          </div>
+        )
       ) : null}
 
       {state === "unavailable" ? (
         <div
           data-testid="today-narrative-unavailable"
-          className="flex flex-col items-start gap-3"
+          className="flex flex-wrap items-center justify-between gap-2.5"
           role="status"
           aria-live="polite"
         >
-          <p>Дополнительный разбор пока недоступен</p>
-          <p className="text-[13px] leading-5 text-muted-foreground">
-            Основные факты и события уже доступны на экране. Можно повторить попытку.
-          </p>
+          <span className="min-w-0 flex-1 text-[13px] leading-[18px] text-muted-foreground">
+            Персональный текст пока недоступен — основные факты уже на экране.
+          </span>
           <button
             type="button"
+            data-testid="today-narrative-retry"
+            disabled={retrying}
+            aria-busy={retrying || undefined}
             onClick={() => onRetry?.()}
-            className="min-h-11 rounded-full border border-border/70 bg-background px-4 text-[13px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-full border border-border/60 bg-background px-3.5 py-1.5 text-[12.5px] font-medium text-foreground transition-colors hover:border-primary/40 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-60"
           >
-            Повторить
+            <RotateCw aria-hidden className={`h-3.5 w-3.5 text-muted-foreground ${retrying ? "animate-spin" : ""}`} />
+            <span>Обновить</span>
           </button>
         </div>
       ) : null}

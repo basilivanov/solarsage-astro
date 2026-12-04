@@ -78,9 +78,13 @@ vi.mock("@/lib/hooks/use-subscription-purchase", () => ({
   prefetchPaymentProducts: mocks.prefetchPaymentProducts,
 }));
 
-vi.mock("@/lib/log", () => ({
-  logEvent: mocks.logEvent,
-}));
+vi.mock("@/lib/log", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/log")>();
+  return {
+    ...actual,
+    logEvent: mocks.logEvent,
+  };
+});
 
 vi.mock("@/lib/log/beacon", () => ({
   sendBeaconEvent: mocks.sendBeaconEvent,
@@ -94,6 +98,7 @@ import {
   DAY_LOAD_TIMEOUT_MS,
   DEFAULT_RETRY_AFTER_SECONDS,
   PENDING_POLL_INTERVAL_MS,
+  PENDING_POLL_MAX_MS,
   TODAY_SWR_CACHE_PREFIX,
   TODAY_SWR_TTL_MS,
   resetTodaySwrCacheForTests,
@@ -101,6 +106,8 @@ import {
 } from "@/lib/grace/hooks/useTodayConvergence";
 
 afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
   resetTodaySwrCacheForTests();
   window.sessionStorage.clear();
@@ -109,6 +116,9 @@ afterEach(() => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.fetchTodayConvergence.mockReset();
+  mocks.retryTodayConvergence.mockReset();
+  mocks.recordDayImpression.mockReset();
   resetTodaySwrCacheForTests();
   window.sessionStorage.clear();
   window.history.replaceState({}, "", "/");
@@ -188,6 +198,51 @@ describe("useTodayConvergence pending polling", () => {
       await vi.advanceTimersByTimeAsync(PENDING_POLL_INTERVAL_MS * 2);
     });
     expect(mocks.fetchTodayConvergence).toHaveBeenCalledTimes(2);
+    expect(result.current.pendingTimedOut).toBe(false);
+  });
+
+  it("marks pendingTimedOut after the 2-minute polling window and resets after manual retry", async () => {
+    vi.useFakeTimers();
+    mocks.fetchTodayConvergence.mockResolvedValue(contentPending);
+    const { result } = renderHook(() => useTodayConvergence("2026-08-01"));
+
+    await flushPromises();
+    expect(result.current.payload?.contentState).toBe("pending");
+    expect(result.current.pendingTimedOut).toBe(false);
+
+    // Exhaust the entire 2-minute polling window without becoming ready.
+    const totalSteps = Math.ceil(PENDING_POLL_MAX_MS / PENDING_POLL_INTERVAL_MS) + 2;
+    for (let i = 0; i < totalSteps; i += 1) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PENDING_POLL_INTERVAL_MS);
+      });
+      await flushPromises();
+    }
+
+    const callsAtTimeout = mocks.fetchTodayConvergence.mock.calls.length;
+    expect(result.current.pendingTimedOut).toBe(true);
+
+    // Polling stops once timed out.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PENDING_POLL_INTERVAL_MS * 3);
+    });
+    expect(mocks.fetchTodayConvergence).toHaveBeenCalledTimes(callsAtTimeout);
+
+    // Forced retry getting 202 pending restarts a fresh window; ready clears it.
+    mocks.retryTodayConvergence.mockResolvedValueOnce({ payload: contentPending, retryAfterSeconds: 15 });
+    await act(async () => {
+      await result.current.refetch({ force: true });
+    });
+    expect(result.current.pendingTimedOut).toBe(false);
+    expect(result.current.retryAfterSeconds).toBe(15);
+
+    mocks.retryTodayConvergence.mockResolvedValueOnce({ payload: quietSteady });
+    await act(async () => {
+      await result.current.refetch({ force: true });
+    });
+    expect(result.current.pendingTimedOut).toBe(false);
+    expect(result.current.retryAfterSeconds).toBe(0);
+    expect(result.current.payload).toBe(quietSteady);
   });
 });
 // END_BLOCK: PENDING_POLLING
@@ -565,6 +620,150 @@ describe("useTodayConvergence shared auth gating and 401 re-auth", () => {
 
     expect(mocks.retryAuth).toHaveBeenCalledTimes(1);
     expect(result.current.screenState).toBe("error");
+  });
+
+  it("delegates forced narrative refresh ({ force: true }) to retryTodayConvergence", async () => {
+    const unavailableNarrative = { ...heroSupportive, contentState: "unavailable" as const };
+    mocks.fetchTodayConvergence.mockResolvedValueOnce(unavailableNarrative);
+    mocks.retryTodayConvergence.mockResolvedValueOnce({ payload: heroSupportive });
+
+    const { result } = renderHook(() => useTodayConvergence("2026-08-01"));
+    await waitFor(() => expect(result.current.screenState).toBe("ready"));
+
+    await act(async () => {
+      await result.current.refetch({ force: true });
+    });
+
+    expect(mocks.retryTodayConvergence).toHaveBeenCalledWith(
+      "2026-08-01",
+      expect.any(AbortSignal),
+      { force: true },
+    );
+    expect(result.current.payload).toEqual(heroSupportive);
+    expect(result.current.screenState).toBe("ready");
+    expect(result.current.retrying).toBe(false);
+  });
+
+  it("commits pending payload immediately on forced 202 response without a countdown", async () => {
+    vi.useFakeTimers();
+    mocks.fetchTodayConvergence.mockResolvedValueOnce({
+      ...heroSupportive,
+      contentState: "unavailable" as const,
+    });
+    mocks.retryTodayConvergence.mockResolvedValueOnce({ payload: contentPending });
+
+    const { result } = renderHook(() => useTodayConvergence("2026-08-01"));
+    await flushPromises();
+    expect(result.current.screenState).toBe("ready");
+
+    await act(async () => {
+      await result.current.refetch({ force: true });
+    });
+
+    expect(result.current.payload?.contentState).toBe("pending");
+    expect(result.current.retryAfterSeconds).toBe(0);
+    expect(result.current.retrying).toBe(false);
+  });
+
+  it("commits pending payload immediately on 202 while preserving Retry-After cooldown countdown", async () => {
+    vi.useFakeTimers();
+    mocks.fetchTodayConvergence
+      .mockResolvedValueOnce({
+        ...heroSupportive,
+        contentState: "unavailable" as const,
+      })
+      .mockResolvedValueOnce(heroSupportive);
+    mocks.retryTodayConvergence.mockResolvedValueOnce({
+      payload: contentPending,
+      retryAfterSeconds: 15,
+    });
+
+    const { result } = renderHook(() => useTodayConvergence("2026-08-01"));
+    await flushPromises();
+    expect(result.current.screenState).toBe("ready");
+
+    await act(async () => {
+      await result.current.refetch({ force: true });
+    });
+
+    expect(result.current.payload?.contentState).toBe("pending");
+    expect(result.current.retrying).toBe(false);
+    expect(result.current.retryAfterSeconds).toBe(15);
+
+    // Non-forced retry respects server Retry-After cooldown.
+    await act(async () => {
+      await result.current.refetch();
+    });
+    expect(mocks.retryTodayConvergence).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(result.current.retryAfterSeconds).toBe(13);
+
+    // When background polling resolves with ready payload, cooldown clears cleanly.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PENDING_POLL_INTERVAL_MS - 2_000);
+    });
+    await flushPromises();
+    expect(result.current.payload?.contentState).toBe("ready");
+    expect(result.current.retryAfterSeconds).toBe(0);
+  });
+
+  it("keeps screenState=ready and visible facts when forced narrative retry fails on an already loaded screen", async () => {
+    const { TodayConvergenceApiError } = await import("@/lib/api/today-convergence");
+    const unavailableNarrative = { ...heroSupportive, contentState: "unavailable" as const };
+    mocks.fetchTodayConvergence.mockResolvedValueOnce(unavailableNarrative);
+    mocks.retryTodayConvergence.mockRejectedValueOnce(
+      new TodayConvergenceApiError("Internal Server Error", "http", 500),
+    );
+
+    const { result } = renderHook(() => useTodayConvergence("2026-08-01"));
+    await waitFor(() => expect(result.current.screenState).toBe("ready"));
+
+    await act(async () => {
+      await result.current.refetch({ force: true });
+    });
+
+    expect(result.current.screenState).toBe("ready");
+    expect(result.current.payload).toEqual(unavailableNarrative);
+    expect(result.current.retrying).toBe(false);
+  });
+
+  it("allows forced retry to interrupt an active Retry-After countdown immediately", async () => {
+    vi.useFakeTimers();
+    mocks.fetchTodayConvergence.mockResolvedValueOnce(stateUnavailable);
+    mocks.retryTodayConvergence
+      .mockResolvedValueOnce({ retryAfterSeconds: 30 })
+      .mockResolvedValueOnce({ payload: heroSupportive });
+
+    const { result } = renderHook(() => useTodayConvergence("2026-08-01"));
+    await flushPromises();
+    expect(result.current.screenState).toBe("ready");
+
+    let firstRetry!: Promise<void>;
+    await act(async () => {
+      firstRetry = result.current.refetch();
+      await Promise.resolve();
+    });
+    expect(result.current.retryAfterSeconds).toBe(30);
+    expect(result.current.retrying).toBe(true);
+
+    await act(async () => {
+      await result.current.refetch({ force: true });
+      await firstRetry;
+    });
+
+    expect(mocks.retryTodayConvergence).toHaveBeenNthCalledWith(
+      2,
+      "2026-08-01",
+      expect.any(AbortSignal),
+      { force: true },
+    );
+    expect(result.current.retryAfterSeconds).toBe(0);
+    expect(result.current.retrying).toBe(false);
+    expect(result.current.payload).toEqual(heroSupportive);
+    expect(result.current.screenState).toBe("ready");
   });
 });
 // END_BLOCK: AUTH_GATING_AND_REAUTH

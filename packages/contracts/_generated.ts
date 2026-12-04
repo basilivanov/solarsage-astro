@@ -1778,6 +1778,23 @@ export interface components {
             /** Rangestart */
             rangeStart: string;
         };
+        /** TodayConvergenceDailyRhythm */
+        TodayConvergenceDailyRhythm: {
+            /** Illuminationpct */
+            illuminationPct: number;
+            /** Isvocnoon */
+            isVocNoon?: boolean | null;
+            /** Moonsign */
+            moonSign: string;
+            /** Moonsignru */
+            moonSignRu: string;
+            /** Natalhouse */
+            natalHouse?: number | null;
+            /** Phaseindex */
+            phaseIndex?: number | null;
+            /** Phasename */
+            phaseName: string;
+        };
         /** TodayConvergenceEvent */
         TodayConvergenceEvent: {
             /**
@@ -1789,6 +1806,8 @@ export interface components {
             facet?: string | null;
             /** Id */
             id: string;
+            /** Intensity */
+            intensity?: number | null;
             /** Kind */
             kind: string;
             /**
@@ -1803,6 +1822,8 @@ export interface components {
              * @enum {string}
              */
             sphere: "work" | "finance" | "documents" | "relationships" | "sport" | "communication" | "health" | "home_family" | "travel" | "creativity" | "study" | "friends_goals";
+            /** Sphereverdict */
+            sphereVerdict?: ("supportive" | "tense" | "dual") | null;
             time: components["schemas"]["TodayConvergenceEventTime"];
             /** Timescale */
             timescale?: ("fast_hours" | "medium_days" | "slow_months") | null;
@@ -1856,6 +1877,8 @@ export interface components {
              * @enum {string}
              */
             sphere: "work" | "finance" | "documents" | "relationships" | "sport" | "communication" | "health" | "home_family" | "travel" | "creativity" | "study" | "friends_goals";
+            /** Sphereverdict */
+            sphereVerdict?: ("supportive" | "tense" | "dual") | null;
             summary?: components["schemas"]["TodayConvergenceSummary"] | null;
         };
         /** TodayConvergenceImpulse */
@@ -1870,6 +1893,8 @@ export interface components {
             evidenceLevel: "high" | "medium";
             /** Facet */
             facet?: string | null;
+            /** Intensity */
+            intensity?: number | null;
             meaning?: components["schemas"]["TodayConvergenceNarrativeClaim"] | null;
             /**
              * Polarity
@@ -1881,6 +1906,8 @@ export interface components {
              * @enum {string}
              */
             sphere: "work" | "finance" | "documents" | "relationships" | "sport" | "communication" | "health" | "home_family" | "travel" | "creativity" | "study" | "friends_goals";
+            /** Sphereverdict */
+            sphereVerdict?: ("supportive" | "tense" | "dual") | null;
             summary?: components["schemas"]["TodayConvergenceSummary"] | null;
             time: components["schemas"]["TodayConvergenceEventTime"];
             /** Timescale */
@@ -1915,6 +1942,8 @@ export interface components {
             facet?: string | null;
             /** Id */
             id: string;
+            /** Intensity */
+            intensity?: number | null;
             meaning?: components["schemas"]["TodayConvergenceNarrativeClaim"] | null;
             /**
              * Polarity
@@ -1926,6 +1955,8 @@ export interface components {
              * @enum {string}
              */
             sphere: "work" | "finance" | "documents" | "relationships" | "sport" | "communication" | "health" | "home_family" | "travel" | "creativity" | "study" | "friends_goals";
+            /** Sphereverdict */
+            sphereVerdict?: ("supportive" | "tense" | "dual") | null;
             summary?: components["schemas"]["TodayConvergenceSummary"] | null;
             time: components["schemas"]["TodayConvergenceEventTime"];
             /** Timescale */
@@ -1951,6 +1982,7 @@ export interface components {
             contentState: "ready" | "pending" | "unavailable" | "not_needed";
             /** Convergences */
             convergences: components["schemas"]["TodayConvergenceGroup"][];
+            dailyRhythm?: components["schemas"]["TodayConvergenceDailyRhythm"] | null;
             /** Daytone */
             dayTone: ("steady" | "supportive" | "mixed" | "tense") | null;
             /** Events */
@@ -1977,6 +2009,10 @@ export interface components {
             schemaVersion: 2;
             /** Snapshotid */
             snapshotId: string | null;
+            /** Sphereverdicts */
+            sphereVerdicts?: {
+                [key: string]: "supportive" | "tense" | "dual";
+            } | null;
             /** State */
             state: ("convergence_today" | "quiet_day" | "unavailable") | null;
             /**

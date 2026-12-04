@@ -104,7 +104,7 @@ from app.core.logging import log_event, log_block
 
 # ── Versioning constants ──────────────────────────────────────────
 ENGINE_VERSION = "1"
-CALCULATION_VERSION = "4"
+CALCULATION_VERSION = "5"
 HOUSE_SYSTEM_DEFAULT = "placidus"
 _COORD_PRECISION = Decimal("0.00001")
 
@@ -590,7 +590,8 @@ class NatalContextService:
 
         # 4. Score natal
         scoring_service = ScoringService()
-        natal_scores = scoring_service.score_natal(natal_signals)
+        chart_ruler = self._extract_chart_ruler(validated, is_cosmogram=is_cosmogram)
+        natal_scores = scoring_service.score_natal(natal_signals, chart_ruler=chart_ruler)
 
         # 5. Build NatalContextData
         context = self._build_context_data(
@@ -754,6 +755,29 @@ class NatalContextService:
         return "cadent"
 
     @staticmethod
+    def _clean_ruler(value: str | None) -> str | None:
+        if not isinstance(value, str):
+            return None
+        cleaned = value.strip().upper()
+        return cleaned or None
+
+    @classmethod
+    def _extract_chart_ruler(
+        cls,
+        validated: SolarSageNatalResponse,
+        *,
+        is_cosmogram: bool,
+    ) -> str | None:
+        if is_cosmogram:
+            return None
+        chart_ruler = cls._clean_ruler(validated.chart_ruler)
+        if chart_ruler is None:
+            first_house = next((h for h in validated.houses if h.number == 1), None)
+            if first_house is not None:
+                chart_ruler = cls._clean_ruler(first_house.ruler)
+        return chart_ruler
+
+    @staticmethod
     def _build_context_data(
         validated: SolarSageNatalResponse,
         natal_scores: dict,
@@ -800,12 +824,6 @@ class NatalContextService:
                         longitude=round(derived_lon, 4),
                     ))
 
-        def _clean_ruler(value: str | None) -> str | None:
-            if not isinstance(value, str):
-                return None
-            cleaned = value.strip().upper()
-            return cleaned or None
-
         # Houses (preserve ruler + modern_ruler in timed mode; empty in cosmogram mode)
         houses: list[NatalChartHouse] = []
         if not is_cosmogram:
@@ -815,16 +833,11 @@ class NatalContextService:
                     sign=h.sign,
                     degree=round(h.longitude % 30, 2),
                     longitude=round(h.longitude, 4),
-                    ruler=_clean_ruler(h.ruler),
-                    modern_ruler=_clean_ruler(h.modern_ruler),
+                    ruler=NatalContextService._clean_ruler(h.ruler),
+                    modern_ruler=NatalContextService._clean_ruler(h.modern_ruler),
                 ))
 
-        first_house = next((h for h in houses if h.number == 1), None)
-        chart_ruler: str | None = None
-        if not is_cosmogram:
-            chart_ruler = _clean_ruler(validated.chart_ruler)
-            if chart_ruler is None and first_house is not None:
-                chart_ruler = first_house.ruler
+        chart_ruler = NatalContextService._extract_chart_ruler(validated, is_cosmogram=is_cosmogram)
 
         # Planets + essential dignities + accidental strength + dispositors
         planets: list[NatalChartPlanet] = []

@@ -40,14 +40,24 @@ import { fetchSpherePage } from "@/lib/api/spheres";
 import { getFacetLabel } from "@/lib/display/facet-labels";
 import { buildTopSafeAreaPaddingTop } from "@/lib/telegram/safe-area";
 import {
+  calculateCycleProgress,
   formatEventTimeParts,
+  formatPeakTimelineData,
   formatPeriodCountRu,
   getPolarityLabel,
   getPolarityToneClasses,
   getTimescaleLabel,
   getTodaySphereLabel,
   normalizePeriodSynthesisCopy,
+  readSignalIntensity,
+  resolveSphereVerdict,
 } from "./today-formatters";
+import {
+  CycleProgressBar,
+  IntensityIndicator,
+  PeakTimelineBar,
+  SphereDualBadge,
+} from "./signal-indicators";
 import { getPeriodTechniqueCopy } from "./period-technique-copy";
 
 /**
@@ -67,6 +77,7 @@ export type ImpulseDrilldownGroup = {
 
 type Props = {
   group: ImpulseDrilldownGroup;
+  payload?: TodayConvergencePayload;
   targetDate?: string | null;
   timezone?: string | null;
   accessState?: TodayConvergencePayload["access"]["state"];
@@ -254,11 +265,13 @@ function ContextLayer({
   state,
   payload,
   status,
+  targetDate,
 }: {
   sphere: string;
   state: ContextState;
   payload?: TodaySpherePagePayload;
   status?: number;
+  targetDate?: string | null;
 }) {
   const [backgroundOpen, setBackgroundOpen] = useState(false);
   const [basisOpen, setBasisOpen] = useState(false);
@@ -373,6 +386,19 @@ function ContextLayer({
               </p>
             ) : null}
 
+            {targetDate && uniquePeriods.length > 0 ? (
+              <div data-testid="impulse-drilldown-cycle-progress-list" className="space-y-2">
+                {uniquePeriods.map((period) => (
+                  <CycleProgressBar
+                    key={period.id}
+                    testId={`impulse-drilldown-cycle-progress-${period.id}`}
+                    title={humanizePeriodTitle(period.title)}
+                    progress={calculateCycleProgress(period.activeFrom, period.activeUntil, targetDate)}
+                  />
+                ))}
+              </div>
+            ) : null}
+
             <div className="space-y-2.5">
               <button
                 type="button"
@@ -458,6 +484,7 @@ function ContextLayer({
 // START_BLOCK: DIALOG_SHELL
 export function ImpulseDrilldownSheet({
   group,
+  payload: dayPayload,
   targetDate,
   timezone,
   accessState = undefined,
@@ -478,6 +505,12 @@ export function ImpulseDrilldownSheet({
   const [contextStatus, setContextStatus] = useState<number | undefined>(isAccessLocked ? 403 : undefined);
   const titleId = `impulse-drilldown-title-${group.sphere}`;
   const dateLabel = targetDateLabel(targetDate);
+  const sphereVerdict = resolveSphereVerdict(
+    group.sphere,
+    group.impulses as unknown as Array<{ polarity: TodayConvergenceImpulse["polarity"] } & Record<string, unknown>>,
+    group.events,
+    dayPayload,
+  );
   const dialogRef = useRef<HTMLDivElement>(null);
   const scrollBodyRef = useRef<HTMLDivElement>(null);
 
@@ -652,6 +685,9 @@ export function ImpulseDrilldownSheet({
                 {dateLabel}
               </p>
             ) : null}
+            {sphereVerdict === "dual" ? (
+              <SphereDualBadge testId={`impulse-drilldown-verdict-${group.sphere}`} className="mt-2" />
+            ) : null}
           </div>
           <button
             type="button"
@@ -692,12 +728,15 @@ export function ImpulseDrilldownSheet({
                 const timescale = impulse.timescale !== undefined ? impulse.timescale : ledgerEvent?.timescale;
                 const timescaleLabel = getTimescaleLabel(timescale);
                 const timescaleAttr = timescaleLabel && timescale ? timescale : undefined;
+                const intensity = readSignalIntensity(impulse, ledgerEvent);
+                const timeline = formatPeakTimelineData(impulse.time, timezone);
                 return (
                 <li
                   key={impulse.eventId}
                   data-testid={`impulse-drilldown-fact-${impulse.eventId}`}
                   data-polarity={impulse.polarity}
                   data-timescale={timescaleAttr}
+                  data-intensity={intensity ?? undefined}
                   data-facet={impulse.facet ?? undefined}
                   data-time-mode={impulse.time.mode}
                   data-has-event-title={eventTitle(group, impulse.eventId) ? "true" : "false"}
@@ -747,7 +786,17 @@ export function ImpulseDrilldownSheet({
                         {timescaleLabel}
                       </span>
                     ) : null}
+                    <IntensityIndicator
+                      intensity={intensity}
+                      testId={`impulse-drilldown-intensity-${impulse.eventId}`}
+                    />
                   </div>
+                  {timeline ? (
+                    <PeakTimelineBar
+                      timeline={timeline}
+                      testId={`impulse-drilldown-timeline-${impulse.eventId}`}
+                    />
+                  ) : null}
                   {impulse.summary ? (
                     <p className="mt-2 text-[15px] leading-[22px] text-pretty text-foreground/85">
                       {impulse.summary.text}
@@ -793,6 +842,7 @@ export function ImpulseDrilldownSheet({
             state={contextState}
             payload={contextPayload}
             status={contextStatus}
+            targetDate={targetDate}
           />
         </div>
       </section>

@@ -75,6 +75,8 @@ LeaseSkipReason = Literal["ready", "in_flight", "cooldown", "exhausted"]
 
 _ERROR_CODE_RE = re.compile(r"^[a-z0-9_.-]{1,64}$")
 _MAX_LEASE_DURATION = timedelta(hours=1)
+_DEFAULT_MAX_ATTEMPTS = 5
+_DEFAULT_MANUAL_RETRY_MIN_INTERVAL = timedelta(seconds=15)
 
 
 class TodayNarrativeLeaseError(ValueError):
@@ -183,7 +185,11 @@ def _validate_acquire_inputs(
     prompt_version: str,
     now: datetime,
     lease_duration: timedelta,
-) -> tuple[UUID, str, datetime, timedelta]:
+    *,
+    force_retry: bool = False,
+    max_attempts: int = _DEFAULT_MAX_ATTEMPTS,
+    manual_retry_min_interval: timedelta = _DEFAULT_MANUAL_RETRY_MIN_INTERVAL,
+) -> tuple[UUID, str, datetime, timedelta, bool, int, timedelta]:
     _validate_uuid(snapshot_id, "snapshot_id")
     _validate_prompt_version(prompt_version)
     normalized_now = _aware_utc(now, "now")
@@ -191,7 +197,25 @@ def _validate_acquire_inputs(
         raise ValueError("lease_duration must be positive")
     if lease_duration > _MAX_LEASE_DURATION:
         raise ValueError("lease_duration must be at most one hour")
-    return snapshot_id, prompt_version, normalized_now, lease_duration
+    if type(force_retry) is not bool:
+        raise TypeError("force_retry must be bool")
+    if type(max_attempts) is not int or max_attempts < 1:
+        raise ValueError("max_attempts must be a positive int")
+    if (
+        not isinstance(manual_retry_min_interval, timedelta)
+        or manual_retry_min_interval < timedelta(0)
+        or manual_retry_min_interval > _MAX_LEASE_DURATION
+    ):
+        raise ValueError("manual_retry_min_interval must be between 0 and 1 hour")
+    return (
+        snapshot_id,
+        prompt_version,
+        normalized_now,
+        lease_duration,
+        force_retry,
+        max_attempts,
+        manual_retry_min_interval,
+    )
 
 
 def _validate_json_object(content_json: dict) -> dict:
@@ -266,12 +290,18 @@ class TodayNarrativeLeaseService:
         prompt_version: str,
         now: datetime,
         lease_duration: timedelta,
+        *,
+        force_retry: bool = False,
+        max_attempts: int = _DEFAULT_MAX_ATTEMPTS,
+        manual_retry_min_interval: timedelta = _DEFAULT_MANUAL_RETRY_MIN_INTERVAL,
     ) -> NarrativeLeaseClaim | NarrativeLeaseSkip:
         # START_FUNCTION_CONTRACT: F-M-TODAY-NARRATIVE-LEASE-SERVICE.acquire
         # purpose: Prove a published snapshot and atomically create, recover,
         #   retry, or skip one narrative lease row.
-        # inputs: UUID snapshot_id, nonblank prompt_version, aware UTC now, and
-        #   positive duration bounded to one hour.
+        # inputs: UUID snapshot_id, nonblank prompt_version, aware UTC now,
+        #   positive duration bounded to one hour, force_retry flag that
+        #   bypasses long auto-retry backoff while enforcing manual_retry_min_interval
+        #   and in-flight protection, and bounded max_attempts limit.
         # returns: Claim only when this caller owns provider-call permission;
         #   otherwise a committed skip result.
         # side_effects: PostgreSQL SELECT, conflict-safe INSERT, locked UPDATE,
@@ -282,8 +312,22 @@ class TodayNarrativeLeaseService:
         #   invalid existing state raises typed persistence error; SQLAlchemy errors
         #   rollback and become stable persistence errors.
         # END_FUNCTION_CONTRACT: F-M-TODAY-NARRATIVE-LEASE-SERVICE.acquire
-        snapshot_id, prompt_version, normalized_now, duration = _validate_acquire_inputs(
-            snapshot_id, prompt_version, now, lease_duration
+        (
+            snapshot_id,
+            prompt_version,
+            normalized_now,
+            duration,
+            force_retry,
+            max_attempts,
+            manual_retry_min_interval,
+        ) = _validate_acquire_inputs(
+            snapshot_id,
+            prompt_version,
+            now,
+            lease_duration,
+            force_retry=force_retry,
+            max_attempts=max_attempts,
+            manual_retry_min_interval=manual_retry_min_interval,
         )
         lease_until = normalized_now + duration
         try:
@@ -311,6 +355,7 @@ class TodayNarrativeLeaseService:
                     lease_until=lease_until,
                     next_retry_at=None,
                     last_error_code=None,
+                    updated_at=normalized_now,
                 )
                 .on_conflict_do_nothing(constraint="uq_today_snapshot_narratives_version")
                 .returning(TodaySnapshotNarrative.id)
@@ -346,7 +391,14 @@ class TodayNarrativeLeaseService:
             if row is None:
                 await self.db.rollback()
                 raise _persistence_failure()
-            result = self._transition_existing(row, normalized_now, lease_until)
+            result = self._transition_existing(
+                row,
+                normalized_now,
+                lease_until,
+                force_retry=force_retry,
+                max_attempts=max_attempts,
+                manual_retry_min_interval=manual_retry_min_interval,
+            )
             await self.db.commit()
             if isinstance(result, NarrativeLeaseSkip):
                 _log_event(
@@ -388,10 +440,15 @@ class TodayNarrativeLeaseService:
         row: TodaySnapshotNarrative,
         now: datetime,
         lease_until: datetime,
+        *,
+        force_retry: bool = False,
+        max_attempts: int = _DEFAULT_MAX_ATTEMPTS,
+        manual_retry_min_interval: timedelta = _DEFAULT_MANUAL_RETRY_MIN_INTERVAL,
     ) -> NarrativeLeaseClaim | NarrativeLeaseSkip:
         # START_FUNCTION_CONTRACT: F-M-TODAY-NARRATIVE-LEASE-SERVICE._transition_existing
         # purpose: Apply one locked-row state transition without a second claimant.
-        # inputs: locked narrative row, normalized now, and exact new lease deadline.
+        # inputs: locked narrative row, normalized now, exact new lease deadline,
+        #   force_retry flag, max_attempts cap, and manual_retry_min_interval cooldown.
         # returns: claim for retry/recovery or a skip result.
         # side_effects: Mutates only the narrative row fields permitted by the packet.
         # emitted_logs: none; caller emits after commit.
@@ -418,10 +475,25 @@ class TodayNarrativeLeaseService:
                     "in_flight",
                     stored_lease,
                 )
+            if row.attempt_count >= max_attempts:
+                row.status = "unavailable"
+                row.lease_until = None
+                row.next_retry_at = None
+                row.last_error_code = row.last_error_code or "attempts_exhausted"
+                row.updated_at = now
+                return NarrativeLeaseSkip(
+                    row.id,
+                    row.snapshot_id,
+                    row.prompt_version,
+                    "unavailable",
+                    "exhausted",
+                    None,
+                )
             row.attempt_count += 1
             row.lease_until = lease_until
             row.next_retry_at = None
             row.last_error_code = None
+            row.updated_at = now
             return NarrativeLeaseClaim(
                 row.id,
                 row.snapshot_id,
@@ -433,7 +505,10 @@ class TodayNarrativeLeaseService:
         if row.status == "unavailable" and row.content_json is not None:
             raise TodayNarrativeLeasePersistenceError("today_narrative_lease:unavailable_content")
         if row.status == "unavailable":
-            if stored_retry is None:
+            if stored_retry is None or row.attempt_count >= max_attempts:
+                if row.next_retry_at is not None:
+                    row.next_retry_at = None
+                    row.updated_at = now
                 return NarrativeLeaseSkip(
                     row.id,
                     row.snapshot_id,
@@ -443,20 +518,34 @@ class TodayNarrativeLeaseService:
                     None,
                 )
             if stored_retry > now:
-                return NarrativeLeaseSkip(
-                    row.id,
-                    row.snapshot_id,
-                    row.prompt_version,
-                    "unavailable",
-                    "cooldown",
-                    stored_retry,
-                )
+                if not force_retry:
+                    return NarrativeLeaseSkip(
+                        row.id,
+                        row.snapshot_id,
+                        row.prompt_version,
+                        "unavailable",
+                        "cooldown",
+                        stored_retry,
+                    )
+                stored_updated = _stored_utc(row.updated_at, "updated_at")
+                if stored_updated is not None and manual_retry_min_interval > timedelta(0):
+                    manual_retry_at = stored_updated + manual_retry_min_interval
+                    if manual_retry_at > now:
+                        return NarrativeLeaseSkip(
+                            row.id,
+                            row.snapshot_id,
+                            row.prompt_version,
+                            "unavailable",
+                            "cooldown",
+                            min(stored_retry, manual_retry_at),
+                        )
             row.status = "pending"
             row.attempt_count += 1
             row.content_json = None
             row.lease_until = lease_until
             row.next_retry_at = None
             row.last_error_code = None
+            row.updated_at = now
             return NarrativeLeaseClaim(
                 row.id,
                 row.snapshot_id,
@@ -491,6 +580,7 @@ class TodayNarrativeLeaseService:
                 "lease_until": None,
                 "next_retry_at": None,
                 "last_error_code": None,
+                "updated_at": _aware_utc(self._clock(), "clock"),
             },
             event="day.narrative_lease_completed",
             payload={"outcome": "ready"},
@@ -515,10 +605,9 @@ class TodayNarrativeLeaseService:
         _validate_claim(claim)
         normalized_error = _validate_error_code(error_code)
         normalized_retry = None if next_retry_at is None else _aware_utc(next_retry_at, "next_retry_at")
-        if normalized_retry is not None:
-            current_utc = _aware_utc(self._clock(), "clock")
-            if normalized_retry <= current_utc:
-                raise ValueError("next_retry_at must be in the future")
+        current_utc = _aware_utc(self._clock(), "clock")
+        if normalized_retry is not None and normalized_retry <= current_utc:
+            raise ValueError("next_retry_at must be in the future")
         return await self._complete(
             claim,
             values={
@@ -527,6 +616,7 @@ class TodayNarrativeLeaseService:
                 "lease_until": None,
                 "next_retry_at": normalized_retry,
                 "last_error_code": normalized_error,
+                "updated_at": current_utc,
             },
             event="day.narrative_lease_failed",
             payload={"retry_scheduled": normalized_retry is not None},

@@ -236,9 +236,28 @@ describe("Today Convergence screen fixture matrix", () => {
     renderToday(contentPending);
     expect(screen.getByTestId("convergence-unified-list")).toBeTruthy();
     expect(screen.getByTestId("today-narrative").getAttribute("data-state")).toBe("pending");
+    expect(screen.getByTestId("today-narrative").hasAttribute("data-timed-out")).toBe(false);
     expect(screen.getByTestId("today-narrative").getAttribute("role")).toBeNull();
     expect(screen.getByRole("status").getAttribute("aria-label")).toBe("Готовим персональный разбор");
     expect(screen.queryByTestId("cosmic-loader")).toBeNull();
+  });
+
+  it("shows a narrative retry action when pending polling hits the 2-minute timeout", () => {
+    const onNarrativeRetry = vi.fn();
+    renderToday(contentPending, { narrativeTimedOut: true, onNarrativeRetry });
+    const narrative = screen.getByTestId("today-narrative");
+    expect(narrative.getAttribute("data-state")).toBe("pending");
+    expect(narrative.getAttribute("data-timed-out")).toBe("true");
+    expect(screen.getByTestId("today-narrative-pending-timeout").getAttribute("role")).toBe("status");
+    fireEvent.click(screen.getByTestId("today-narrative-retry"));
+    expect(onNarrativeRetry).toHaveBeenCalledTimes(1);
+
+    cleanup();
+    const quietPending: TodayConvergencePayload = { ...quietSteady, contentState: "pending" };
+    renderToday(quietPending, { narrativeTimedOut: true, onNarrativeRetry });
+    expect(screen.getByTestId("today-narrative-pending-timeout")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
+    expect(onNarrativeRetry).toHaveBeenCalledTimes(2);
   });
 
   it("shows content-unavailable retry only inside the narrative zone", () => {
@@ -250,11 +269,18 @@ describe("Today Convergence screen fixture matrix", () => {
     expect(narrative.getAttribute("aria-live")).toBe("polite");
     expect(narrative.querySelector('[role="alert"]')).toBeNull();
     expect(screen.getByTestId("today-narrative-unavailable").getAttribute("role")).toBe("status");
-    expect(narrative.textContent).toContain("Дополнительный разбор пока недоступен");
-    expect(narrative.textContent).toContain("Основные факты и события уже доступны на экране. Можно повторить попытку.");
+    expect(narrative.textContent).toContain("Персональный текст пока недоступен — основные факты уже на экране.");
     expect(narrative.textContent).not.toContain("готовится");
-    fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
+    fireEvent.click(screen.getByTestId("today-narrative-retry"));
     expect(onRetry).toHaveBeenCalledTimes(1);
+
+    cleanup();
+    const onNarrativeRetry = vi.fn();
+    const onFallbackRetry = vi.fn();
+    renderToday(contentUnavailable, { onRetry: onFallbackRetry, onNarrativeRetry });
+    fireEvent.click(screen.getByRole("button", { name: "Обновить" }));
+    expect(onNarrativeRetry).toHaveBeenCalledTimes(1);
+    expect(onFallbackRetry).not.toHaveBeenCalled();
   });
 
   it("keeps calculation-unavailable free of hero and impulse blocks", () => {

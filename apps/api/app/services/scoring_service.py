@@ -40,7 +40,6 @@
 # owned_tests:
 #   - apps/api/tests/test_scoring.py
 #   - apps/api/tests/test_normalization_scoring_split.py
-#   - apps/api/tests/test_pipeline_invariants.py
 # END_MODULE_MAP: M-SCORING-SERVICE
 
 from pathlib import Path
@@ -123,31 +122,48 @@ def _base_planet_name(name: str | None) -> str:
 
 class ScoringService:
 
-    def score_natal(self, signals: list[AstroSignal]) -> dict:
+    def score_natal(
+        self,
+        signals: list[AstroSignal],
+        *,
+        chart_ruler: str | None = None,
+    ) -> dict:
         # START_FUNCTION_CONTRACT: F-M-SCORING-SERVICE.score_natal
-        # purpose: Score natal-only signals, return sphere_scores, top_signals, planet_scores.
-        # inputs: signals (list[AstroSignal])
+        # purpose: Score natal-only signals cleanly without transit heuristics, return sphere_scores, top_signals, planet_scores.
+        # inputs: signals (list[AstroSignal]), optional chart_ruler (str | None)
         # returns: dict with sphere_scores, top_signals, planet_scores, natal_signals
         # side_effects: none (pure computation)
         # emitted_logs: none
         # error_behavior: returns empty scores on empty input
         # END_FUNCTION_CONTRACT: F-M-SCORING-SERVICE.score_natal
-        """Score natal-only signals. No day_status (that's a day concept).
+        """Score natal-only signals without transit heuristics or day_status.
 
-        Returns sphere_scores, top_signals, planet_scores, and the original
-        natal_signals for context building.
+        Removes velocity_factor, fictitious strength=1.0 inflation, and dead
+        transit convergence from natal evaluation.
         """
-        sphere_scores = self._calculate_sphere_scores(signals)
-        convergence = self._compute_convergence(signals)
-        sphere_scores = self._apply_convergence(sphere_scores, convergence)
-        top_signals = self._get_top_signals(signals, limit=5)
-        planet_scores = self._calculate_planet_scores(signals)
+        natal_signals = [
+            s
+            for s in signals
+            if not (
+                (s.planet and s.planet.upper().startswith("TRANSIT_"))
+                or (s.target_planet and s.target_planet.upper().startswith("TRANSIT_"))
+            )
+        ]
+        # START_BLOCK: SCORE_NATAL
+        sphere_scores = self._calculate_sphere_scores(natal_signals)
+        sphere_scores = self._apply_dominance_cap(sphere_scores)
+        top_signals = self._get_natal_top_signals(natal_signals, limit=5)
+        planet_scores = self._calculate_natal_planet_scores(
+            natal_signals,
+            chart_ruler=chart_ruler,
+        )
         return {
             "sphere_scores": sphere_scores,
             "top_signals": top_signals,
             "planet_scores": planet_scores,
-            "natal_signals": signals,
+            "natal_signals": natal_signals,
         }
+        # END_BLOCK: SCORE_NATAL
 
     def score_day(self, signals: list[AstroSignal]) -> dict:
         # START_FUNCTION_CONTRACT: F-M-SCORING-SERVICE.score_day
@@ -256,12 +272,15 @@ class ScoringService:
             result[key] = round(result.get(key, 0) + bonus, 2)
 
         # Anti-dominance cap
+        return self._apply_dominance_cap(result)
+
+    def _apply_dominance_cap(self, sphere_scores: dict[str, float]) -> dict[str, float]:
+        result = dict(sphere_scores)
         total = sum(v for v in result.values() if v > 0)
         cap_pct = float(_ASPECTS.get("dominance_cap", {}).get("threshold", 0.65))
         for key in result:
             if total > 0 and result[key] > cap_pct * total:
                 result[key] = round(cap_pct * total, 2)
-
         return result
 
     def _calculate_sphere_scores(self, signals: list[AstroSignal]) -> dict:
@@ -437,6 +456,135 @@ class ScoringService:
                 ranked[-1] = max(moon_signals, key=lambda s: s.strength)
 
         return ranked
+
+    def _build_natal_condition_lookup(
+        self,
+        signals: list[AstroSignal],
+    ) -> dict[str, float]:
+        """Compute dignity/retrograde condition_factor per base natal planet name."""
+        sign_by_planet: dict[str, str] = {}
+        retrograde_by_planet: dict[str, bool] = {}
+        for s in signals:
+            if not s.planet or s.planet.upper().startswith("TRANSIT_"):
+                continue
+            name = _base_planet_name(s.planet)
+            if not name:
+                continue
+            if s.sign and (s.type == "planet_in_sign" or name not in sign_by_planet):
+                sign_by_planet[name] = s.sign
+            if getattr(s, "retrograde", False):
+                retrograde_by_planet[name] = True
+
+        conditions: dict[str, float] = {}
+        all_names = set(sign_by_planet) | set(retrograde_by_planet)
+        for name in all_names:
+            sign = sign_by_planet.get(name)
+            retro = retrograde_by_planet.get(name, False)
+            if not sign and not retro:
+                conditions[name] = 1.0
+            else:
+                conditions[name] = _condition_factor(name, sign, retrograde=retro)
+        return conditions
+
+    @staticmethod
+    def _natal_house_salience_weight(house: int | None) -> float:
+        """Angular houses stand out most; cadent houses rank below tight natal aspects."""
+        if house in {1, 4, 7, 10}:
+            return 0.65
+        if house in {2, 5, 8, 11}:
+            return 0.40
+        if house in {3, 6, 9, 12}:
+            return 0.25
+        return 0.25
+
+    @staticmethod
+    def _natal_house_dominance_weight(house: int | None) -> float:
+        """Prominence multiplier for natal planet-in-house in dominants."""
+        if house in {1, 4, 7, 10}:
+            return 0.80
+        if house in {2, 5, 8, 11}:
+            return 0.35
+        if house in {3, 6, 9, 12}:
+            return 0.15
+        return 0.15
+
+    def _get_natal_top_signals(
+        self,
+        signals: list[AstroSignal],
+        limit: int = 5,
+    ) -> list[AstroSignal]:
+        """Rank pure natal signals without transit velocity_factor or fake strength=1.0 bias."""
+        if limit <= 0 or not signals:
+            return []
+        conditions = self._build_natal_condition_lookup(signals)
+
+        def _natal_salience(s: AstroSignal) -> tuple[float, float, str, str]:
+            name = _base_planet_name(s.planet)
+            cf = conditions.get(name, 1.0)
+            if s.type == "aspect":
+                aw = _aspect_weight(s.aspect_type or "")
+                score = float(s.strength) * aw
+            elif s.type == "planet_in_house":
+                score = float(s.strength) * self._natal_house_salience_weight(s.house) * cf
+            elif s.type == "planet_in_sign":
+                # Peregrine sign placement (cf == 1.0) gets modest weight; strong dignity/debility stands out
+                score = float(s.strength) * (0.20 + abs(cf - 1.0))
+            else:
+                score = float(s.strength) * 0.25
+            return (score, float(s.strength), s.type or "", name)
+
+        return sorted(signals, key=_natal_salience, reverse=True)[:limit]
+
+    def _calculate_natal_planet_scores(
+        self,
+        signals: list[AstroSignal],
+        *,
+        chart_ruler: str | None = None,
+    ) -> dict[str, float]:
+        """Score natal planets for dominants using symmetric aspects, angular houses, and chart_ruler."""
+        if not signals:
+            return {}
+        conditions = self._build_natal_condition_lookup(signals)
+        planet_scores: dict[str, float] = {}
+
+        for s in signals:
+            if (s.planet and s.planet.upper().startswith("TRANSIT_")) or (
+                s.target_planet and s.target_planet.upper().startswith("TRANSIT_")
+            ):
+                continue
+
+            if s.type == "aspect":
+                aw = _aspect_weight(s.aspect_type or "")
+                pts = float(s.strength) * aw
+                src = _base_planet_name(s.planet)
+                dst = _base_planet_name(s.target_planet)
+                if src:
+                    planet_scores[src] = planet_scores.get(src, 0.0) + pts
+                if dst and dst != src:
+                    planet_scores[dst] = planet_scores.get(dst, 0.0) + pts
+            elif s.type == "planet_in_house" and s.planet:
+                name = _base_planet_name(s.planet)
+                if not name:
+                    continue
+                cf = conditions.get(name, 1.0)
+                hw = self._natal_house_dominance_weight(s.house)
+                planet_scores[name] = planet_scores.get(name, 0.0) + float(s.strength) * hw * cf
+            elif s.type == "planet_in_sign" and s.planet:
+                name = _base_planet_name(s.planet)
+                if not name:
+                    continue
+                cf = conditions.get(name, 1.0)
+                planet_scores[name] = planet_scores.get(name, 0.0) + float(s.strength) * 0.30 * cf
+            elif s.planet:
+                name = _base_planet_name(s.planet)
+                if name:
+                    planet_scores[name] = planet_scores.get(name, 0.0) + float(s.strength) * 0.25
+
+        ruler = _base_planet_name(chart_ruler)
+        if ruler:
+            planet_scores[ruler] = planet_scores.get(ruler, 0.0) + 0.85
+
+        return {k: round(v, 4) for k, v in sorted(planet_scores.items(), key=lambda x: (-x[1], x[0]))}
 
     def _calculate_planet_scores(self, signals: list[AstroSignal]) -> dict[str, float]:
         """Calculate per-planet score from natal signals.

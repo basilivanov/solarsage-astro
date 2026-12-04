@@ -47,17 +47,25 @@ const mocks = vi.hoisted(() => ({
       payload,
       screenState,
       onRetry,
+      onNarrativeRetry,
+      narrativeRetrying,
+      narrativeTimedOut,
       onDateRollover,
     }: {
       payload: TodayConvergencePayload;
       screenState: "loading" | "ready" | "error";
       onRetry?: () => void;
+      onNarrativeRetry?: () => void;
+      narrativeRetrying?: boolean;
+      narrativeTimedOut?: boolean;
       onDateRollover?: () => void;
     }) => (
       <section
         data-testid="today-screen"
         data-screen-state={screenState}
         data-state={screenState === "ready" ? payload.state ?? undefined : undefined}
+        data-narrative-retrying={narrativeRetrying ? "true" : "false"}
+        data-narrative-timed-out={narrativeTimedOut ? "true" : "false"}
         role={screenState === "error" ? "alert" : undefined}
       >
         {screenState === "loading" ? <div role="status">loading</div> : null}
@@ -67,6 +75,11 @@ const mocks = vi.hoisted(() => ({
           </button>
         ) : null}
         {screenState === "ready" ? <span>{payload.targetDate}</span> : null}
+        {onNarrativeRetry ? (
+          <button type="button" onClick={onNarrativeRetry}>
+            Обновить разбор
+          </button>
+        ) : null}
         <div role="dialog" data-testid="mock-dialog">
           <span>Внутри диалога</span>
         </div>
@@ -112,6 +125,7 @@ beforeEach(() => {
     payload: undefined,
     retryAfterSeconds: 0,
     retrying: false,
+    pendingTimedOut: false,
     refetch: vi.fn(),
   });
 });
@@ -131,6 +145,7 @@ describe("DayPage Today Convergence wiring", () => {
       payload: quietSteady,
       retryAfterSeconds: 0,
       retrying: false,
+      pendingTimedOut: false,
       refetch: vi.fn(),
     });
 
@@ -147,6 +162,7 @@ describe("DayPage Today Convergence wiring", () => {
       payload: undefined,
       retryAfterSeconds: 0,
       retrying: false,
+      pendingTimedOut: false,
       refetch,
     });
 
@@ -154,6 +170,25 @@ describe("DayPage Today Convergence wiring", () => {
     expect(screen.getByTestId("today-screen").getAttribute("data-screen-state")).toBe("error");
     fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
     expect(refetch).toHaveBeenCalledTimes(1);
+    expect(refetch).toHaveBeenCalledWith();
+  });
+
+  it("routes narrative refresh to refetch({ force: true }) and forwards retrying and timedOut", () => {
+    const refetch = vi.fn();
+    mocks.useTodayConvergence.mockReturnValue({
+      screenState: "ready",
+      payload: quietSteady,
+      retryAfterSeconds: 0,
+      retrying: true,
+      pendingTimedOut: true,
+      refetch,
+    });
+
+    render(<DayPage />);
+    expect(screen.getByTestId("today-screen").getAttribute("data-narrative-retrying")).toBe("true");
+    expect(screen.getByTestId("today-screen").getAttribute("data-narrative-timed-out")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "Обновить разбор" }));
+    expect(refetch).toHaveBeenCalledWith({ force: true });
   });
 });
 // END_BLOCK: SCREEN_WIRING
@@ -177,6 +212,7 @@ describe("DayPage route date handling", () => {
       payload: quietSteady,
       retryAfterSeconds: 0,
       retrying: false,
+      pendingTimedOut: false,
       refetch,
     });
     render(<DayPage />);
@@ -238,6 +274,7 @@ describe("DayPage route date handling", () => {
         payload: quietSteady,
         retryAfterSeconds: 0,
         retrying: false,
+        pendingTimedOut: false,
         refetch,
       });
       render(<DayPage />);

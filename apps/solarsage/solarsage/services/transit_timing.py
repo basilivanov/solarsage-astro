@@ -31,6 +31,7 @@
 #   - TransitPositionCache
 #   - TransitPosition
 #   - signed_delta
+#   - find_exact_roots_in_window
 # semantic_blocks:
 #   - MATH_HELPERS: signed delta calculations.
 #   - CACHING: caching of planetary positions and search grids.
@@ -41,6 +42,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
@@ -177,6 +179,154 @@ PLANET_POLICIES = {
 COARSE_SAMPLES_CAP = 25000
 
 # START_BLOCK: SOLVER_LOGIC
+def find_exact_roots_in_window(
+    *,
+    samples_in_window: list[float],
+    get_position: Callable[[float], tuple[float, float]],
+    selected_lon: float,
+    subdivide_step_days: float | None = None,
+    subdivide_max_orb: float = 0.5,
+) -> list[float]:
+    # START_FUNCTION_CONTRACT: F-M-SIDECAR-TRANSIT-TIMING.find_exact_roots_in_window
+    # purpose: Enumerate sorted, deduplicated exact crossing JDs inside an active window,
+    #   splitting brackets at speed sign reversals (speed == 0) into monotonic sub-segments.
+    # inputs: samples_in_window - Julian Days inside [active_from_jd, active_until_jd];
+    #   get_position - callable(jd) -> (longitude, speed_longitude);
+    #   selected_lon - canonical target longitude in [0, 360);
+    #   subdivide_step_days - optional coarse-step cap for rapid reversals (e.g. True Node);
+    #   subdivide_max_orb - orb threshold triggering adaptive subdivision.
+    # returns: sorted list of deduplicated (>120s) exact crossing Julian Days.
+    # side_effects: invokes get_position provider.
+    # emitted_logs: none.
+    # error_behavior: propagates provider errors.
+    # END_FUNCTION_CONTRACT: F-M-SIDECAR-TRANSIT-TIMING.find_exact_roots_in_window
+    if not samples_in_window:
+        return []
+
+    def residual_of(lon: float) -> float:
+        return signed_delta(lon, selected_lon)
+
+    grid = sorted(set(samples_in_window))
+    if subdivide_step_days is not None and subdivide_step_days > 0.0 and len(grid) >= 2:
+        refined: list[float] = [grid[0]]
+        for idx in range(len(grid) - 1):
+            a = grid[idx]
+            b = grid[idx + 1]
+            if b - a > subdivide_step_days + 1e-9:
+                lon_a, _ = get_position(a)
+                lon_b, _ = get_position(b)
+                res_a = residual_of(lon_a)
+                res_b = residual_of(lon_b)
+                if (
+                    min(abs(res_a), abs(res_b)) <= subdivide_max_orb
+                    or (res_a * res_b < 0.0 and abs(res_a - res_b) < 180.0)
+                ):
+                    n_sub = math.ceil((b - a) / subdivide_step_days)
+                    for k in range(1, n_sub):
+                        refined.append(a + k * (b - a) / n_sub)
+            refined.append(b)
+        grid = refined
+
+    # Split coarse steps at speed sign reversals (speed == 0) so every sub-segment
+    # is monotonic in ecliptic longitude before root bracketing.
+    monotonic_pts: list[tuple[float, float, float, bool]] = []
+    mark_next_station = False
+    for idx, jd1 in enumerate(grid):
+        lon1, sp1 = get_position(jd1)
+        res1 = residual_of(lon1)
+        monotonic_pts.append((jd1, res1, sp1, mark_next_station))
+        mark_next_station = False
+
+        if idx < len(grid) - 1:
+            jd2 = grid[idx + 1]
+            _, sp2 = get_position(jd2)
+            if sp1 * sp2 < 0.0:
+                lo, hi = jd1, jd2
+                sp_lo = sp1
+                for _ in range(64):
+                    if abs(hi - lo) * 86400.0 <= 1.0:
+                        break
+                    mid = 0.5 * (lo + hi)
+                    _, sp_mid = get_position(mid)
+                    if sp_mid == 0.0:
+                        lo = hi = mid
+                        break
+                    if sp_lo * sp_mid < 0.0:
+                        hi = mid
+                    else:
+                        lo = mid
+                        sp_lo = sp_mid
+                station_jd = 0.5 * (lo + hi)
+                if jd1 < station_jd < jd2:
+                    lon_st, sp_st = get_position(station_jd)
+                    monotonic_pts.append((station_jd, residual_of(lon_st), sp_st, True))
+                elif abs(station_jd - jd1) <= abs(jd2 - station_jd):
+                    prev_jd, prev_res, prev_sp, _ = monotonic_pts[-1]
+                    monotonic_pts[-1] = (prev_jd, prev_res, prev_sp, True)
+                else:
+                    mark_next_station = True
+
+    # Flag sample points that landed directly on a station (speed == 0).
+    n_pts = len(monotonic_pts)
+    for idx, (jd_k, res_k, sp_k, is_st) in enumerate(monotonic_pts):
+        if is_st:
+            continue
+        if abs(sp_k) <= 1e-12:
+            monotonic_pts[idx] = (jd_k, res_k, sp_k, True)
+        elif 0 < idx < n_pts - 1 and abs(sp_k) <= 1e-9:
+            if monotonic_pts[idx - 1][2] * monotonic_pts[idx + 1][2] < 0.0:
+                monotonic_pts[idx] = (jd_k, res_k, sp_k, True)
+
+    roots_jd: list[float] = []
+    for idx, (jd_k, res_k, _sp_k, is_st) in enumerate(monotonic_pts):
+        if res_k == 0.0:
+            roots_jd.append(jd_k)
+            continue
+        left_cross = (
+            idx > 0
+            and monotonic_pts[idx - 1][1] * res_k < 0.0
+            and abs(monotonic_pts[idx - 1][1] - res_k) < 180.0
+        )
+        right_cross = (
+            idx < n_pts - 1
+            and res_k * monotonic_pts[idx + 1][1] < 0.0
+            and abs(res_k - monotonic_pts[idx + 1][1]) < 180.0
+        )
+        if not left_cross and not right_cross:
+            if abs(res_k) <= 1e-9:
+                roots_jd.append(jd_k)
+
+    # Bisect every monotonic sub-segment whose endpoints have opposite residual signs.
+    for idx in range(n_pts - 1):
+        a, res_a, _, _ = monotonic_pts[idx]
+        b, res_b, _, _ = monotonic_pts[idx + 1]
+        if res_a * res_b < 0.0 and abs(res_a - res_b) < 180.0:
+            lo, hi = a, b
+            res_lo = res_a
+            for _ in range(64):
+                if abs(hi - lo) * 86400.0 <= 1.0:
+                    break
+                mid = 0.5 * (lo + hi)
+                lon_mid, _ = get_position(mid)
+                res_mid = residual_of(lon_mid)
+                if res_mid == 0.0:
+                    lo = hi = mid
+                    break
+                if res_lo * res_mid < 0.0:
+                    hi = mid
+                else:
+                    lo = mid
+                    res_lo = res_mid
+            roots_jd.append(0.5 * (lo + hi))
+
+    roots_jd.sort()
+    deduped_roots: list[float] = []
+    for root in roots_jd:
+        if not deduped_roots or (root - deduped_roots[-1]) * 86400.0 > 120.0:
+            deduped_roots.append(root)
+    return deduped_roots
+
+
 class TransitTimingSolver:
     def __init__(
         self,
@@ -371,10 +521,6 @@ class TransitTimingSolver:
             pos = self.cache.get(planet_id, jd)
             return abs(signed_delta(pos.longitude, selected_lon)) <= max_orb + 1e-9
 
-        def residual(jd: float) -> float:
-            pos = self.cache.get(planet_id, jd)
-            return signed_delta(pos.longitude, selected_lon)
-
         # 2. Scan boundaries (backward and forward)
         # Backward boundary
         backward_grid = self._get_grid(planet_id, source_planet, -1)
@@ -435,59 +581,17 @@ class TransitTimingSolver:
             if active_from_jd <= pos.jd <= active_until_jd:
                 samples_in_window_set.add(pos.jd)
 
-        samples_in_window = sorted(list(samples_in_window_set))
-        roots_jd: list[float] = []
+        samples_in_window = sorted(samples_in_window_set)
 
-        # Find exact zeros directly on the sample grid points
-        for jd in samples_in_window:
-            if abs(residual(jd)) <= 1e-5:
-                roots_jd.append(jd)
+        def get_pos(jd: float) -> tuple[float, float]:
+            pos = self.cache.get(planet_id, jd)
+            return pos.longitude, pos.speed_longitude
 
-        # Find roots between sample points
-        for idx in range(len(samples_in_window) - 1):
-            jd1 = samples_in_window[idx]
-            jd2 = samples_in_window[idx + 1]
-            res1 = residual(jd1)
-            res2 = residual(jd2)
-
-            # 1. residual sign change
-            if res1 * res2 < 0:
-                left, right = jd1, jd2
-                for _ in range(64):
-                    if abs(right - left) * 86400.0 <= 1.0:
-                        break
-                    mid = 0.5 * (left + right)
-                    if residual(mid) * res1 < 0:
-                        right = mid
-                    else:
-                        left = mid
-                roots_jd.append(0.5 * (left + right))
-            else:
-                # check for speed sign change (station / tangent point)
-                pos1 = self.cache.get(planet_id, jd1)
-                pos2 = self.cache.get(planet_id, jd2)
-                if pos1.speed_longitude * pos2.speed_longitude < 0:
-                    # Find station time
-                    left, right = jd1, jd2
-                    for _ in range(64):
-                        if abs(right - left) * 86400.0 <= 1.0:
-                            break
-                        mid = 0.5 * (left + right)
-                        pm = self.cache.get(planet_id, mid)
-                        if pm.speed_longitude * pos1.speed_longitude < 0:
-                            right = mid
-                        else:
-                            left = mid
-                    station_jd = 0.5 * (left + right)
-                    if abs(residual(station_jd)) <= 1e-5:
-                        roots_jd.append(station_jd)
-
-        # Sort and deduplicate roots (<= 120 seconds)
-        roots_jd.sort()
-        deduped_roots: list[float] = []
-        for r in roots_jd:
-            if not deduped_roots or (r - deduped_roots[-1]) * 86400.0 > 120.0:
-                deduped_roots.append(r)
+        deduped_roots = find_exact_roots_in_window(
+            samples_in_window=samples_in_window,
+            get_position=get_pos,
+            selected_lon=selected_lon,
+        )
 
         exact_hits_in_window = tuple(julian_day_to_utc_iso(r) for r in deduped_roots)
 

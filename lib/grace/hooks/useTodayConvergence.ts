@@ -76,7 +76,8 @@ export type UseTodayConvergenceResult = {
   payload?: TodayConvergencePayload;
   retryAfterSeconds: number;
   retrying: boolean;
-  refetch: () => Promise<void>;
+  pendingTimedOut: boolean;
+  refetch: (options?: { force?: boolean }) => Promise<void>;
 };
 
 type DayLoadResult =
@@ -348,6 +349,7 @@ export function useTodayConvergence(dateParam: string): UseTodayConvergenceResul
   const [payload, setPayload] = useState<Awaited<ReturnType<typeof fetchTodayConvergence>> | undefined>();
   const [retryAfterSeconds, setRetryAfterSeconds] = useState(0);
   const [retrying, setRetrying] = useState(false);
+  const [pendingTimedOut, setPendingTimedOut] = useState(false);
 
   const mountedRef = useRef(true);
   const generationRef = useRef(0);
@@ -356,16 +358,57 @@ export function useTodayConvergence(dateParam: string): UseTodayConvergenceResul
   const retryControllerRef = useRef<AbortController | null>(null);
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cooldownTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadTimeoutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingStartedAtRef = useRef<number | null>(null);
   const impressionSnapshotsRef = useRef(new Set<string>());
   const retryingRef = useRef(false);
+  const forcedRetryingRef = useRef(false);
   const retryAfterRef = useRef(0);
+  const retryCountdownResolveRef = useRef<(() => void) | null>(null);
   const reauthenticatedRef = useRef(false);
   const wasAuthenticatedRef = useRef(false);
   const payloadRef = useRef<TodayConvergencePayload | undefined>(undefined);
   const initialLoadInFlightRef = useRef(false);
+
+  const clearCooldownTimer = useCallback(() => {
+    if (cooldownTimerRef.current) {
+      clearTimeout(cooldownTimerRef.current);
+      cooldownTimerRef.current = null;
+    }
+  }, []);
+
+  const startCooldown = useCallback(
+    (seconds: number, generation: number) => {
+      clearCooldownTimer();
+      const total = Math.max(0, Math.ceil(seconds));
+      retryAfterRef.current = total;
+      setRetryAfterSeconds(total);
+      if (total <= 0) return;
+
+      const tick = (remaining: number) => {
+        if (!mountedRef.current || generation !== generationRef.current || remaining <= 0) {
+          cooldownTimerRef.current = null;
+          if (mountedRef.current && generation === generationRef.current) {
+            retryAfterRef.current = 0;
+            setRetryAfterSeconds(0);
+          }
+          return;
+        }
+        cooldownTimerRef.current = setTimeout(() => {
+          cooldownTimerRef.current = null;
+          if (!mountedRef.current || generation !== generationRef.current) return;
+          const next = remaining - 1;
+          retryAfterRef.current = next;
+          setRetryAfterSeconds(next);
+          if (next > 0) tick(next);
+        }, 1_000);
+      };
+      tick(total);
+    },
+    [clearCooldownTimer],
+  );
 
   const clearPayloadState = useCallback(() => {
     payloadRef.current = undefined;
@@ -391,13 +434,19 @@ export function useTodayConvergence(dateParam: string): UseTodayConvergenceResul
         removeTodaySwrCache(dateParam);
       }
 
+      if (next.contentState !== "pending") {
+        clearCooldownTimer();
+        retryAfterRef.current = 0;
+        setRetryAfterSeconds(0);
+      }
+
       payloadRef.current = next;
       setPayload(next);
       setScreenState("ready");
       prefetchPaywallIfNeeded(next);
       return true;
     },
-    [dateParam],
+    [dateParam, clearCooldownTimer],
   );
 
   useEffect(() => {
@@ -410,8 +459,13 @@ export function useTodayConvergence(dateParam: string): UseTodayConvergenceResul
       retryControllerRef.current?.abort();
       if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
       if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+      if (cooldownTimerRef.current) clearTimeout(cooldownTimerRef.current);
       if (loadTimeoutTimerRef.current) clearTimeout(loadTimeoutTimerRef.current);
       if (loadRetryTimerRef.current) clearTimeout(loadRetryTimerRef.current);
+      retryCountdownResolveRef.current?.();
+      retryCountdownResolveRef.current = null;
+      retryTimerRef.current = null;
+      cooldownTimerRef.current = null;
       loadTimeoutTimerRef.current = null;
       loadRetryTimerRef.current = null;
     };
@@ -491,15 +545,21 @@ export function useTodayConvergence(dateParam: string): UseTodayConvergenceResul
     retryControllerRef.current?.abort();
     if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
     if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+    clearCooldownTimer();
     if (loadTimeoutTimerRef.current) clearTimeout(loadTimeoutTimerRef.current);
     if (loadRetryTimerRef.current) clearTimeout(loadRetryTimerRef.current);
+    retryCountdownResolveRef.current?.();
+    retryCountdownResolveRef.current = null;
+    retryTimerRef.current = null;
     loadTimeoutTimerRef.current = null;
     loadRetryTimerRef.current = null;
     pendingStartedAtRef.current = null;
     retryAfterRef.current = 0;
     retryingRef.current = false;
+    forcedRetryingRef.current = false;
     setRetrying(false);
     setRetryAfterSeconds(0);
+    setPendingTimedOut(false);
 
     if (authLoading) {
       clearPayloadState();
@@ -593,7 +653,7 @@ export function useTodayConvergence(dateParam: string): UseTodayConvergenceResul
       loadTimeoutTimerRef.current = null;
       loadRetryTimerRef.current = null;
     };
-  }, [authLoading, isAuthenticated, authError, dateParam, router, retryAuth, fetchDayWithDayDeadline, clearPayloadState, commitPayload]);
+  }, [authLoading, isAuthenticated, authError, dateParam, router, retryAuth, fetchDayWithDayDeadline, clearPayloadState, commitPayload, clearCooldownTimer]);
   // END_BLOCK: INITIAL_LOAD
 
   // START_BLOCK: IMPRESSION
@@ -631,6 +691,10 @@ export function useTodayConvergence(dateParam: string): UseTodayConvergenceResul
       !initialLoadInFlightRef.current;
     if (!isPending) {
       pendingStartedAtRef.current = null;
+      setPendingTimedOut(false);
+      return undefined;
+    }
+    if (pendingTimedOut) {
       return undefined;
     }
 
@@ -644,6 +708,7 @@ export function useTodayConvergence(dateParam: string): UseTodayConvergenceResul
       const elapsed = Date.now() - startedAt;
       if (elapsed >= PENDING_POLL_MAX_MS) {
         pendingStartedAtRef.current = null;
+        setPendingTimedOut(true);
         return;
       }
 
@@ -672,42 +737,77 @@ export function useTodayConvergence(dateParam: string): UseTodayConvergenceResul
       if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
       pollControllerRef.current?.abort();
     };
-  }, [dateParam, payload?.contentState, screenState, commitPayload]);
+  }, [dateParam, payload?.contentState, screenState, pendingTimedOut, commitPayload]);
   // END_BLOCK: PENDING_POLLING
 
   // START_BLOCK: RETRY
-  const refetch = useCallback(async () => {
+  const refetch = useCallback(async (options?: { force?: boolean }) => {
     // START_FUNCTION_CONTRACT: F-M-HOOK-TODAY-CONVERGENCE.refetch
     // purpose: Request a server retry, enforce a single-flight cooldown, and refresh the envelope.
-    // inputs: none; dateParam and route context come from the hook instance.
+    // inputs: optional { force?: boolean } — force sends POST /retry?retry=1, interrupts any active Retry-After cooldown, and keeps existing ready facts visible on transient failure.
     // returns: Promise<void> after the retry request and any Retry-After follow-up.
-    // side_effects: POST retry, optional countdown/deadline timers, follow-up GET, and state updates.
+    // side_effects: POST retry via retryTodayConvergence, optional countdown/deadline timers, follow-up GET, and state updates.
     // emitted_logs: delegated API lifecycle plus beacon day.load_start/day.load_ok/day.load_timeout milestones.
-    // error_behavior: ignores duplicate/cooldown calls; active failures become screenState=error.
+    // error_behavior: ignores duplicate calls; cold-load failures become screenState=error while forced refresh with loaded payload stays ready.
     // END_FUNCTION_CONTRACT: F-M-HOOK-TODAY-CONVERGENCE.refetch
-    if (
-      !mountedRef.current ||
-      retryingRef.current ||
-      retryAfterRef.current > 0
-    ) return;
+    const force = options?.force === true;
+    if (!mountedRef.current) return;
+    if (force) {
+      if (forcedRetryingRef.current) return;
+      if (retryingRef.current || retryAfterRef.current > 0) {
+        retryControllerRef.current?.abort();
+        if (!initialLoadInFlightRef.current) {
+          loadControllerRef.current?.abort();
+        }
+        clearCooldownTimer();
+        if (retryTimerRef.current) {
+          clearTimeout(retryTimerRef.current);
+          retryTimerRef.current = null;
+        }
+        retryCountdownResolveRef.current?.();
+        retryCountdownResolveRef.current = null;
+        retryAfterRef.current = 0;
+        setRetryAfterSeconds(0);
+      }
+    } else if (retryingRef.current || retryAfterRef.current > 0) {
+      return;
+    }
 
     const generation = generationRef.current;
     const retryStartedAt = Date.now();
     const controller = new AbortController();
     retryControllerRef.current = controller;
     retryingRef.current = true;
+    forcedRetryingRef.current = force;
+    let handoffCooldown = false;
     setRetrying(true);
     removeTodaySwrCache(dateParam);
 
     const active = () => isCurrent(mountedRef.current, generation, generationRef.current, controller.signal);
 
     try {
-      const result = await retryTodayConvergence(dateParam, controller.signal);
+      const result = force
+        ? await retryTodayConvergence(dateParam, controller.signal, { force: true })
+        : await retryTodayConvergence(dateParam, controller.signal);
       if (!active()) return;
 
       if (result.payload) {
         beaconDayLoadOk("refetch", 1, retryStartedAt);
-        commitPayload(result.payload);
+        if (result.payload.contentState === "pending") {
+          pendingStartedAtRef.current = null;
+          setPendingTimedOut(false);
+        }
+        const committed = commitPayload(result.payload);
+        if (
+          committed &&
+          result.payload.contentState === "pending" &&
+          typeof result.retryAfterSeconds === "number" &&
+          Number.isFinite(result.retryAfterSeconds) &&
+          result.retryAfterSeconds > 0
+        ) {
+          handoffCooldown = true;
+          startCooldown(result.retryAfterSeconds, generation);
+        }
         return;
       }
 
@@ -716,8 +816,21 @@ export function useTodayConvergence(dateParam: string): UseTodayConvergenceResul
         retryAfterRef.current = remaining;
         setRetryAfterSeconds(remaining);
         await new Promise<void>((resolve) => {
-          retryTimerRef.current = setTimeout(resolve, 1_000);
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            controller.signal.removeEventListener("abort", finish);
+            if (retryCountdownResolveRef.current === finish) {
+              retryCountdownResolveRef.current = null;
+            }
+            resolve();
+          };
+          retryCountdownResolveRef.current = finish;
+          controller.signal.addEventListener("abort", finish, { once: true });
+          retryTimerRef.current = setTimeout(finish, 1_000);
         });
+        retryTimerRef.current = null;
         if (!active()) return;
       }
       retryAfterRef.current = 0;
@@ -726,12 +839,16 @@ export function useTodayConvergence(dateParam: string): UseTodayConvergenceResul
       const loadResult = await fetchDayWithDayDeadline(generation, "refetch");
       if (loadResult.kind === "cancelled" || !active()) return;
       if (loadResult.kind === "ok") {
+        if (loadResult.payload.contentState === "pending") {
+          pendingStartedAtRef.current = null;
+          setPendingTimedOut(false);
+        }
         commitPayload(loadResult.payload);
         return;
       }
       if (loadResult.kind === "timeout") {
         logDayLoadTimeout("refetch");
-        setScreenState("error");
+        if (!(force && payloadRef.current)) setScreenState("error");
         return;
       }
 
@@ -755,7 +872,7 @@ export function useTodayConvergence(dateParam: string): UseTodayConvergenceResul
         return;
       }
       if (loadResult.afterTimeout) logDayLoadTimeout("refetch");
-      setScreenState("error");
+      if (!(force && payloadRef.current)) setScreenState("error");
     } catch (error) {
       if (!active()) return;
       // Stale session on retry: re-auth once per mount and stay in loading so the
@@ -777,19 +894,24 @@ export function useTodayConvergence(dateParam: string): UseTodayConvergenceResul
         router.replace("/onboarding");
         return;
       }
-      setScreenState("error");
+      if (!(force && payloadRef.current)) setScreenState("error");
     } finally {
-      if (mountedRef.current && generation === generationRef.current) {
-        retryingRef.current = false;
-        retryAfterRef.current = 0;
-        setRetrying(false);
-        setRetryAfterSeconds(0);
+      if (retryControllerRef.current === controller) {
+        if (mountedRef.current && generation === generationRef.current) {
+          retryingRef.current = false;
+          forcedRetryingRef.current = false;
+          if (!handoffCooldown) {
+            retryAfterRef.current = 0;
+            setRetryAfterSeconds(0);
+          }
+          setRetrying(false);
+        }
+        retryControllerRef.current = null;
       }
-      if (retryControllerRef.current === controller) retryControllerRef.current = null;
     }
-  }, [dateParam, router, retryAuth, fetchDayWithDayDeadline, clearPayloadState, commitPayload]);
+  }, [dateParam, router, retryAuth, fetchDayWithDayDeadline, clearPayloadState, commitPayload, clearCooldownTimer, startCooldown]);
   // END_BLOCK: RETRY
 
-  return { screenState, payload, retryAfterSeconds, retrying, refetch };
+  return { screenState, payload, retryAfterSeconds, retrying, pendingTimedOut, refetch };
 }
 // END_BLOCK: LIFECYCLE

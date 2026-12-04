@@ -29,6 +29,7 @@
 //   - IMPRESSION: best-effort day impression.
 // owned_tests:
 //   - __tests__/hooks/useTodayConvergence.test.ts
+//   - __tests__/lib/today-convergence-api.test.ts
 // END_MODULE_MAP: M-API-CLIENT-TODAY-CONVERGENCE
 
 import {
@@ -204,25 +205,41 @@ export async function fetchTodayConvergence(
 export async function retryTodayConvergence(
   dateParam: string,
   signal?: AbortSignal,
+  options?: { force?: boolean },
 ): Promise<{ payload?: TodayConvergencePayload; retryAfterSeconds?: number }> {
   // START_FUNCTION_CONTRACT: F-M-API-CLIENT-TODAY-CONVERGENCE.retryTodayConvergence
-  // purpose: Request an idempotent day retry and normalize 200/202 responses.
-  // inputs: dateParam — today or ISO route parameter; signal — optional cancellation signal.
-  // returns: payload for an immediate 200 or retryAfterSeconds for 202 acceptance.
-  // side_effects: credentialed POST /api/day/{dateParam}/retry.
+  // purpose: Request an idempotent day retry (or forced ?retry=1 refresh) and normalize 200/202 responses with Zod validation.
+  // inputs: dateParam — today or ISO route parameter; signal — optional cancellation signal; options — optional { force?: boolean }.
+  // returns: payload for an immediate 200, validated ready/pending 202 payload (preserving retryAfterSeconds when sent), or retryAfterSeconds for 202 acceptance.
+  // side_effects: credentialed POST /api/day/{dateParam}/retry (with ?retry=1 when force is true).
   // emitted_logs: ui.fetch_started, ui.fetch_succeeded, ui.fetch_failed.
   // error_behavior: throws typed network, HTTP, or invalid-payload error.
   // END_FUNCTION_CONTRACT: F-M-API-CLIENT-TODAY-CONVERGENCE.retryTodayConvergence
+  const force = options?.force === true;
   const safeDateParam = encodeURIComponent(dateParam);
-  const response = await request("POST", `/api/day/${safeDateParam}/retry`, {
+  const query = force ? "?retry=1" : "";
+  const response = await request("POST", `/api/day/${safeDateParam}/retry${query}`, {
     signal,
-    routeTemplate: "POST /api/day/{date}/retry",
+    routeTemplate: force ? "POST /api/day/{date}/retry?retry=1" : "POST /api/day/{date}/retry",
   });
   if (!response.ok && response.status !== 202) {
     return throwHttpError(response, "Не удалось повторить расчёт дня");
   }
   if (response.status === 202) {
-    return { retryAfterSeconds: parseRetryAfter(response.headers.get("Retry-After")) };
+    const retryAfterSeconds = parseRetryAfter(response.headers.get("Retry-After"));
+    const raw = (await response.json().catch(() => null)) as unknown;
+    if (raw !== null) {
+      const parsed = TodayConvergencePayloadWireSchema.safeParse(raw);
+      if (
+        parsed.success &&
+        (parsed.data.contentState === "pending" || parsed.data.contentState === "ready")
+      ) {
+        return retryAfterSeconds !== undefined
+          ? { payload: parsed.data, retryAfterSeconds }
+          : { payload: parsed.data };
+      }
+    }
+    return { retryAfterSeconds };
   }
   return { payload: await parsePayload(response) };
 }

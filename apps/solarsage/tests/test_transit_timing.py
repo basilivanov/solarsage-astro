@@ -30,13 +30,17 @@
 # START_BLOCK: SOLVER_TESTS
 from datetime import datetime, timezone
 import pytest
+import swisseph as swe
+
+from solarsage.core.ephemeris_runtime import calc_ut_checked
 from solarsage.services.transit_timing import (
     TransitTimingSolver,
     TransitPositionCache,
     TransitTimingError,
+    find_exact_roots_in_window,
     signed_delta,
 )
-from solarsage.utils.ephemeris import julian_day_to_utc_iso
+from solarsage.utils.ephemeris import PLANETS, calculate_julian_day, julian_day_to_utc_iso
 
 
 def parse_utc_z(value: str) -> datetime:
@@ -457,4 +461,220 @@ def test_solve_with_anchor_jd_preserves_phase_reference_and_reuses_cache():
         anchor_jd=noon_jd,
     )
     assert direct_res.phase == "exact"
+
+
+def test_station_double_pass_inside_single_coarse_step():
+    """Station double pass with same-sign bracket endpoints splits at speed==0 and recovers both roots."""
+    target_jd = 2461230.0  # 2026-07-08T12:00:00Z
+
+    # Pluto policy max_step=14.0d: at x=0 speed=+0.01 deg/day -> first forward step is 12.0d.
+    # Target 100.0°: res(0) = -0.021 < 0 and res(12) = -0.045 < 0 (same sign),
+    # while station peak at x=5.0 reaches +0.004 > 0, crossing 100.0° at x=3.0 and x=7.0.
+    def mock_calc(jd: float, planet_id: int):
+        x = jd - target_jd
+        lon = (100.0 + 0.004 - 0.001 * (x - 5.0) ** 2) % 360.0
+        speed = -0.002 * (x - 5.0)
+        return lon, speed
+
+    cache = TransitPositionCache(calc_func=mock_calc)
+    solver = TransitTimingSolver(target_jd=target_jd, position_cache=cache)
+    result = solver.solve(
+        source_planet="Pluto",
+        target_longitude=100.0,
+        aspect_angle=0.0,
+        max_orb=1.0,
+    )
+
+    assert result.warning_code is None
+    assert len(result.exact_hits_in_window) == 2
+    assert seconds_between(result.exact_hits_in_window[0], julian_day_to_utc_iso(target_jd + 3.0)) <= 1.0
+    assert seconds_between(result.exact_hits_in_window[1], julian_day_to_utc_iso(target_jd + 7.0)) <= 1.0
+    assert result.occurrence_index == 0
+    assert result.exact_at_utc == result.exact_hits_in_window[0]
+    assert result.phase == "applying"
+    assert result.applying is True
+    for hit_utc in result.exact_hits_in_window:
+        hit_lon, _ = mock_calc(utc_z_to_jd(hit_utc), 9)
+        assert abs(signed_delta(hit_lon, 100.0)) <= 1e-5
+
+
+def test_station_double_pass_wrap_and_grid_point_station():
+    """Double pass straddling 0°/360° and direct-to-retrograde grid sample speed==0 recover expected hits."""
+    target_jd = 2461230.0
+
+    # Saturn policy max_step=4.0d: at x=0 speed=-0.008 -> steps directly to x=4.0.
+    # At x=0: lon=0.006 (+0.006); at x=2 (station): lon=359.998 (-0.002); at x=4: lon=0.006 (+0.006).
+    # Exact crossings at x=1.0 and x=3.0.
+    def mock_wrap(jd: float, planet_id: int):
+        x = jd - target_jd
+        lon = (359.998 + 0.002 * (x - 2.0) ** 2) % 360.0
+        speed = 0.004 * (x - 2.0)
+        return lon, speed
+
+    res_wrap = TransitTimingSolver(
+        target_jd=target_jd,
+        position_cache=TransitPositionCache(calc_func=mock_wrap),
+    ).solve(source_planet="Saturn", target_longitude=0.0, aspect_angle=0.0, max_orb=1.0)
+
+    assert res_wrap.warning_code is None
+    assert len(res_wrap.exact_hits_in_window) == 2
+    assert seconds_between(res_wrap.exact_hits_in_window[0], julian_day_to_utc_iso(target_jd + 1.0)) <= 1.0
+    assert seconds_between(res_wrap.exact_hits_in_window[1], julian_day_to_utc_iso(target_jd + 3.0)) <= 1.0
+
+    # Grid point landing directly on station tangent (x=0 has speed=0, res=0 -> 1 tangent root).
+    def mock_on_grid_tangent(jd: float, planet_id: int):
+        x = jd - target_jd
+        lon = (10.0 + 0.002 * x ** 2) % 360.0
+        speed = 0.004 * x
+        return lon, speed
+
+    res_tan = TransitTimingSolver(
+        target_jd=target_jd,
+        position_cache=TransitPositionCache(calc_func=mock_on_grid_tangent),
+    ).solve(source_planet="Saturn", target_longitude=10.0, aspect_angle=0.0, max_orb=1.0)
+
+    assert res_tan.warning_code is None
+    assert len(res_tan.exact_hits_in_window) == 1
+    assert seconds_between(res_tan.exact_at_utc, julian_day_to_utc_iso(target_jd)) <= 1.0
+    assert res_tan.phase == "exact"
+
+
+def test_station_shallow_overshoot_avoids_spurious_third_hit():
+    """Shallow slow-planet overshoot (|res(station)| <= 1e-5) yields 2 crossings, not a 3rd hit at station."""
+    target_jd = 2461230.0
+
+    # Pluto step [0, 14]: peak at x=5 has res = +5e-6 (> 0), crossings at x=4.9 and x=5.1 (4.8h apart).
+    def mock_shallow(jd: float, planet_id: int):
+        x = jd - target_jd
+        lon = (100.0 + 5e-6 - 5e-4 * (x - 5.0) ** 2) % 360.0
+        speed = -1e-3 * (x - 5.0)
+        return lon, speed
+
+    res = TransitTimingSolver(
+        target_jd=target_jd,
+        position_cache=TransitPositionCache(calc_func=mock_shallow),
+    ).solve(source_planet="Pluto", target_longitude=100.0, aspect_angle=0.0, max_orb=1.0)
+
+    assert len(res.exact_hits_in_window) == 2
+    assert seconds_between(res.exact_hits_in_window[0], julian_day_to_utc_iso(target_jd + 4.9)) <= 1.0
+    assert seconds_between(res.exact_hits_in_window[1], julian_day_to_utc_iso(target_jd + 5.1)) <= 1.0
+
+
+@pytest.mark.usefixtures("moshier_mode")
+def test_real_planetary_station_double_passes_saturn_and_pluto():
+    """Real ephemeris Saturn & Pluto retrograde stations recover both crossings across single coarse steps."""
+    flags = swe.FLG_SWIEPH | swe.FLG_SPEED
+
+    def solve_real_station_double_pass(
+        planet_name: str,
+        search_start_date: str,
+        search_days: int,
+        offset_deg: float,
+        max_orb: float,
+    ) -> None:
+        planet_id = PLANETS[planet_name]
+        jd0 = calculate_julian_day(search_start_date, "00:00", "UTC")
+
+        # Locate real station turnaround (speed sign flip) dynamically so test works on SWIEPH and MOSEPH.
+        prev_jd = jd0
+        prev_sp = calc_ut_checked(prev_jd, planet_id, flags)[0][3]
+        station_bracket: tuple[float, float] | None = None
+        for step_idx in range(1, search_days * 4 + 1):
+            cur_jd = jd0 + step_idx * 0.25
+            cur_sp = calc_ut_checked(cur_jd, planet_id, flags)[0][3]
+            if prev_sp * cur_sp <= 0.0:
+                station_bracket = (prev_jd, cur_jd)
+                break
+            prev_jd, prev_sp = cur_jd, cur_sp
+        assert station_bracket is not None, f"Station not found for {planet_name}"
+
+        lo, hi = station_bracket
+        sp_lo = calc_ut_checked(lo, planet_id, flags)[0][3]
+        for _ in range(48):
+            if (hi - lo) * 86400.0 <= 1.0:
+                break
+            mid = 0.5 * (lo + hi)
+            sp_mid = calc_ut_checked(mid, planet_id, flags)[0][3]
+            if sp_lo * sp_mid <= 0.0:
+                hi = mid
+            else:
+                lo, sp_lo = mid, sp_mid
+        station_jd = 0.5 * (lo + hi)
+        station_lon = calc_ut_checked(station_jd, planet_id, flags)[0][0] % 360.0
+
+        # Place target slightly on the retrograde-turning side so planet crosses twice close to station_jd.
+        target_lon = (station_lon - offset_deg) % 360.0
+        solver = TransitTimingSolver(target_jd=float(int(station_jd) + 0.5))
+        res = solver.solve(
+            source_planet=planet_name,
+            target_longitude=target_lon,
+            aspect_angle=0.0,
+            max_orb=max_orb,
+        )
+
+        # Independent ground truth over +-15 days around station_jd (15-min scan) within active window.
+        active_from_jd = utc_z_to_jd(res.active_from_utc)
+        active_until_jd = utc_z_to_jd(res.active_until_utc)
+        gt_roots: list[float] = []
+        scan_step = 15.0 / 1440.0
+        scan_jd = max(active_from_jd, station_jd - 15.0)
+        end_scan_jd = min(active_until_jd, station_jd + 15.0)
+        prev_r = signed_delta(calc_ut_checked(scan_jd, planet_id, flags)[0][0] % 360.0, target_lon)
+        prev_t = scan_jd
+        t = scan_jd + scan_step
+        while t <= end_scan_jd + 1e-9:
+            cur_r = signed_delta(calc_ut_checked(t, planet_id, flags)[0][0] % 360.0, target_lon)
+            if prev_r * cur_r <= 0.0 and abs(prev_r - cur_r) < 180.0:
+                a, b, ra = prev_t, t, prev_r
+                for _ in range(32):
+                    m = 0.5 * (a + b)
+                    rm = signed_delta(calc_ut_checked(m, planet_id, flags)[0][0] % 360.0, target_lon)
+                    if ra * rm <= 0.0:
+                        b = m
+                    else:
+                        a, ra = m, rm
+                gt_roots.append(0.5 * (a + b))
+            prev_t, prev_r = t, cur_r
+            t += scan_step
+
+        assert res.warning_code is None
+        assert len(gt_roots) == 2
+        assert len(res.exact_hits_in_window) >= 2
+        for gt_jd in gt_roots:
+            assert any(
+                abs(utc_z_to_jd(hit_utc) - gt_jd) * 86400.0 <= 60.0
+                for hit_utc in res.exact_hits_in_window
+            ), f"{planet_name}: missed ground-truth hit {julian_day_to_utc_iso(gt_jd)} in {res.exact_hits_in_window}"
+        for hit_utc in res.exact_hits_in_window:
+            hit_lon = calc_ut_checked(utc_z_to_jd(hit_utc), planet_id, flags)[0][0] % 360.0
+            assert abs(signed_delta(hit_lon, res.selected_exact_longitude)) <= 1e-3
+
+    # Saturn 2026-07-26 retrograde station (~2d apart, inside single 4d max_step).
+    solve_real_station_double_pass("Saturn", "2026-07-24", 6, 0.001, 1.0)
+    # Pluto 2026-05-06 retrograde station (~7d apart, inside single 14d max_step).
+    solve_real_station_double_pass("Pluto", "2026-05-01", 10, 0.003, 2.0)
+
+
+def test_subdivide_step_shallow_turnaround_recovers_three_hits_without_station_ghosts():
+    """Subdividing coarse steps at 1h recovers a <2.5h direct loop without emitting station residuals <=1e-5 as extra roots."""
+    t0 = 2459279.0
+
+    def pos(jd: float) -> tuple[float, float]:
+        # Cubic crossings at x=0.55, 0.60, 0.65 (72 min apart) inside [t0, t0+2],
+        # with local station extrema of magnitude ~4.8e-7° (<= 1e-5).
+        x = jd - t0
+        lon = 10.0 - 0.01 * (x - 0.55) * (x - 0.60) * (x - 0.65)
+        speed = -0.01 * (3.0 * x * x - 3.60 * x + 1.0775)
+        return lon, speed
+
+    roots = find_exact_roots_in_window(
+        samples_in_window=[t0, t0 + 2.0],
+        get_position=pos,
+        selected_lon=10.0,
+        subdivide_step_days=1.0 / 24.0,
+        subdivide_max_orb=0.5,
+    )
+    assert len(roots) == 3
+    for actual, expected_offset in zip(roots, (0.55, 0.60, 0.65), strict=True):
+        assert abs((actual - (t0 + expected_offset)) * 86400.0) <= 2.0
 # END_BLOCK: SOLVER_TESTS

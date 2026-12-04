@@ -450,11 +450,17 @@ def test_full_hero_ready_projection_matches_frozen_fixture() -> None:
 
     actual = payload.model_dump(mode="json", by_alias=True)
     # The committed fixture intentionally remains a legacy payload: optional
-    # date-aware fields are covered by the dedicated cross-date assertion below.
+    # additive fields are covered by dedicated assertions below.
+    actual.pop("dailyRhythm", None)
+    actual.pop("sphereVerdicts", None)
+    for convergence in actual["convergences"]:
+        convergence.pop("sphereVerdict", None)
     for event in actual["events"]:
         for field in ("peakAt", "startAt", "endAt"):
             event["time"].pop(field, None)
         event.pop("timescale", None)
+        event.pop("intensity", None)
+        event.pop("sphereVerdict", None)
 
     assert actual == expected
 
@@ -963,6 +969,262 @@ def test_projection_exposes_timescale_on_events_main_event_and_impulses() -> Non
     assert [ev["timescale"] for ev in wire["events"]] == ["slow_months", "fast_hours", "medium_days"]
 
 
+def test_projection_populates_intensity_1_to_5_deterministically_from_effective_score() -> None:
+    result = {
+        "schema_version": "today-deterministic-result.v1",
+        "state": "quiet_day",
+        "day_tone": "mixed",
+        "selected": {
+            "convergences": [],
+            "main_event": {
+                "event_id": "evt-pluto-peak",
+                "sphere": "work",
+                "polarity": "tense",
+                "evidence_level": "high",
+            },
+            "impulses": [
+                {
+                    "event_id": "evt-saturn-strong",
+                    "sphere": "finance",
+                    "polarity": "tense",
+                    "evidence_level": "medium",
+                },
+                {
+                    "event_id": "evt-mars-mid",
+                    "sphere": "sport",
+                    "polarity": "supportive",
+                    "evidence_level": "medium",
+                },
+                {
+                    "event_id": "evt-moon-faint",
+                    "sphere": "home_family",
+                    "polarity": "supportive",
+                    "evidence_level": "medium",
+                },
+            ],
+            "selected_unit_ids": ["evt-pluto-peak", "evt-saturn-strong", "evt-mars-mid", "evt-moon-faint"],
+            "selected_spheres": ["work", "finance", "sport", "home_family"],
+        },
+    }
+    factors = [
+        _factor(
+            "evt-pluto-peak",
+            source_key="PLUTO",
+            target_key="SUN",
+            target_type="natal_planet",
+            aspect_type="CONJUNCTION",
+            polarity="tense",
+            exact_at="2026-07-31T15:00:00+03:00",
+        )
+        | {"orb_ratio": 0.05, "target_salience": 0.95},
+        _factor(
+            "evt-saturn-strong",
+            source_key="SATURN",
+            target_key="VENUS",
+            target_type="natal_planet",
+            aspect_type="SQUARE",
+            polarity="tense",
+            exact_at="2026-08-01T10:00:00+03:00",
+            active_from="2026-07-25T00:00:00+03:00",
+            active_until="2026-08-05T00:00:00+03:00",
+        )
+        | {"orb_ratio": 0.12, "target_salience": 0.90, "applying": True},
+        _factor(
+            "evt-mars-mid",
+            source_key="MARS",
+            target_key="MERCURY",
+            target_type="natal_planet",
+            aspect_type="TRINE",
+            polarity="supportive",
+            exact_at="2026-07-31T12:00:00+03:00",
+            active_from="2026-07-31T08:00:00+03:00",
+            active_until="2026-07-31T20:00:00+03:00",
+        )
+        | {"orb_ratio": 0.22, "target_salience": 0.70},
+        _factor(
+            "evt-moon-faint",
+            source_key="MOON",
+            target_key="SATURN",
+            target_type="natal_planet",
+            aspect_type="SEXTILE",
+            polarity="supportive",
+            exact_at="2026-07-30T22:00:00+03:00",
+            active_from="2026-07-30T19:00:00+03:00",
+            active_until="2026-07-31T02:00:00+03:00",
+        )
+        | {"orb_ratio": 0.85, "target_salience": 0.60, "applying": False},
+    ]
+
+    payload = project_snapshot_payload(
+        _snapshot(result, factors, snapshot_id="snap-intensity-2026-07-31"),
+        None,
+        _access("full"),
+    )
+    assert payload.main_event is not None
+    assert payload.main_event.intensity == 5
+    assert [imp.intensity for imp in payload.impulses] == [4, 3, 1]
+    assert [ev.intensity for ev in payload.events] == [5, 4, 3, 1]
+    assert all(1 <= ev.intensity <= 5 for ev in payload.events if ev.intensity is not None)
+
+    # Also verify tier 2 intensity bucket deterministically (0.18 <= score < 0.40).
+    factors[2] = dict(factors[2]) | {"orb_ratio": 0.50}
+    tier2_payload = project_snapshot_payload(
+        _snapshot(result, factors, snapshot_id="snap-intensity-tier2-2026-07-31"),
+        None,
+        _access("full"),
+    )
+    assert tier2_payload.impulses[1].intensity == 2
+
+
+def test_projection_computes_honest_sphere_verdicts_and_dual_threshold() -> None:
+    # Work has closely matched support and tension (|plus - minus| < 25%) -> "dual",
+    # even though convergence group polarity is "tense".
+    # Finance has dominant support -> "supportive".
+    result = {
+        "schema_version": "today-deterministic-result.v1",
+        "state": "convergence_today",
+        "day_tone": "mixed",
+        "selected": {
+            "convergences": [
+                {
+                    "group_id": "cvg-work",
+                    "anchor_event_id": "evt-work-tense",
+                    "member_event_ids": ["evt-work-tense", "evt-work-support"],
+                    "evidence_event_ids": ["evt-work-tense", "evt-work-support"],
+                    "sphere": "work",
+                    "facet": "daily_work",
+                    "polarity": "tense",
+                    "evidence_level": "high",
+                },
+                {
+                    "group_id": "cvg-finance",
+                    "anchor_event_id": "evt-fin-strong",
+                    "member_event_ids": ["evt-fin-strong", "evt-fin-mild"],
+                    "evidence_event_ids": ["evt-fin-strong", "evt-fin-mild"],
+                    "sphere": "finance",
+                    "facet": "personal_money",
+                    "polarity": "supportive",
+                    "evidence_level": "medium",
+                },
+            ],
+            "main_event": None,
+            "impulses": [],
+            "selected_unit_ids": ["evt-work-tense", "evt-work-support", "evt-fin-strong", "evt-fin-mild"],
+            "selected_spheres": ["work", "finance"],
+        },
+    }
+    factors = [
+        _factor(
+            "evt-work-tense",
+            source_key="MARS",
+            target_key="SATURN",
+            target_type="natal_planet",
+            aspect_type="SQUARE",
+            polarity="tense",
+        )
+        | {"strength": 0.85, "product_spheres": ["work"]},
+        _factor(
+            "evt-work-support",
+            source_key="VENUS",
+            target_key="SUN",
+            target_type="natal_planet",
+            aspect_type="TRINE",
+            polarity="supportive",
+        )
+        | {"strength": 0.82, "product_spheres": ["work"]},
+        _factor(
+            "evt-fin-strong",
+            source_key="JUPITER",
+            target_key="VENUS",
+            target_type="natal_planet",
+            aspect_type="TRINE",
+            polarity="supportive",
+        )
+        | {"strength": 0.90, "product_spheres": ["finance"]},
+        _factor(
+            "evt-fin-mild",
+            source_key="MOON",
+            target_key="MARS",
+            target_type="natal_planet",
+            aspect_type="SQUARE",
+            polarity="tense",
+        )
+        | {"strength": 0.30, "product_spheres": ["finance"]},
+    ]
+    payload = project_snapshot_payload(
+        _snapshot(result, factors, snapshot_id="snap-verdicts-2026-07-31"),
+        None,
+        _access("full"),
+    )
+    assert payload.sphere_verdicts == {"finance": "supportive", "work": "dual"}
+    assert payload.convergences[0].polarity == "tense"
+    assert payload.convergences[0].sphere_verdict == "dual"
+    assert payload.convergences[1].sphere_verdict == "supportive"
+    assert [ev.sphere_verdict for ev in payload.events] == ["dual", "dual", "supportive", "supportive"]
+
+    # An unselected active factor on "work" can also make a presented supportive sphere "dual".
+    work_sup_only = {
+        "schema_version": "today-deterministic-result.v1",
+        "state": "quiet_day",
+        "day_tone": "mixed",
+        "selected": {
+            "convergences": [],
+            "main_event": {
+                "event_id": "evt-main-sup",
+                "sphere": "work",
+                "polarity": "supportive",
+                "evidence_level": "medium",
+            },
+            "impulses": [],
+            "selected_unit_ids": ["evt-main-sup"],
+            "selected_spheres": ["work"],
+        },
+    }
+    unselected_payload = project_snapshot_payload(
+        _snapshot(
+            work_sup_only,
+            [
+                _factor("evt-main-sup", source_key="JUPITER", aspect_type="TRINE", polarity="supportive")
+                | {"strength": 0.80, "product_spheres": ["work"]},
+                _factor("evt-unselected-tense", source_key="SATURN", aspect_type="SQUARE", polarity="tense")
+                | {"strength": 0.78, "product_spheres": ["work"]},
+            ],
+            snapshot_id="snap-verdict-unselected-2026-07-31",
+        ),
+        None,
+        _access("full"),
+    )
+    assert unselected_payload.sphere_verdicts == {"work": "dual"}
+    assert unselected_payload.main_event is not None
+    assert unselected_payload.main_event.sphere_verdict == "dual"
+
+
+def test_projection_threads_daily_rhythm_on_full_and_keeps_none_when_empty() -> None:
+    snapshot = _snapshot(_hero_result(), [_factor("evt-1"), _factor("evt-2", event_class="structural")])
+    rhythm = {
+        "moonSign": "Taurus",
+        "moonSignRu": "Телец",
+        "phaseName": "Растущая Луна",
+        "illuminationPct": 62.0,
+        "isVocNoon": False,
+        "natalHouse": 10,
+    }
+    full = project_snapshot_payload(snapshot, None, _access("full"), daily_rhythm=rhythm)
+    assert full.daily_rhythm is not None
+    assert full.daily_rhythm.moon_sign == "Taurus"
+    assert full.daily_rhythm.natal_house == 10
+
+    empty_locked = project_empty_payload(
+        target_date=TARGET_DATE,
+        timezone_name="Europe/Moscow",
+        birth_time=_empty_birth_time(),
+        access_state=_access("locked"),
+        unavailable=False,
+    )
+    assert empty_locked.daily_rhythm is None
+    assert empty_locked.sphere_verdicts is None
+
+
 # END_BLOCK: MATRIX
 
 
@@ -1167,6 +1429,148 @@ def test_dst_rollback_window_in_america_new_york_preserves_offsets_and_utc_order
     assert wire_time["endAt"] == "2026-11-01T01:10:00-05:00"
     assert event_time.start_at is not None and event_time.peak_at is not None and event_time.end_at is not None
     assert event_time.start_at < event_time.peak_at < event_time.end_at
+
+
+def test_sphere_verdicts_exclude_unrelated_and_do_not_use_planet_fallback() -> None:
+    """Regression (M2): unselected unrelated units and fallback-only planet names must not poison sphere verdicts."""
+    result = _quiet_result(with_main_and_impulses=False) | {
+        "selected": {
+            "convergences": [],
+            "main_event": {
+                "event_id": "evt-work-main",
+                "sphere": "work",
+                "polarity": "supportive",
+                "evidence_level": "high",
+            },
+            "impulses": [],
+            "selected_unit_ids": ["evt-work-main"],
+            "selected_spheres": ["work"],
+        }
+    }
+    selected_unit = _factor(
+        "evt-work-main",
+        source_key="TRANSIT_JUPITER",
+        target_key="NATAL_MC",
+        polarity="supportive",
+    ) | {"temporal_role": "anchor_today", "strength": 0.9}
+    unrelated_tense = _factor(
+        "evt-unrelated-work",
+        source_key="TRANSIT_MARS",
+        target_key="NATAL_SUN",
+        polarity="tense",
+    ) | {"temporal_role": "unrelated", "strength": 0.95}
+    planet_fallback_only = {
+        "canonical_event_id": "evt-fallback-saturn",
+        "event_class": "aspect",
+        "technique_horizon": "today",
+        "source_key": "TRANSIT_SATURN",
+        "target_key": "NATAL_MERCURY",
+        "target_type": "natal_planet",
+        "aspect_type": "square",
+        "semantic_key": "semantic-evt-fallback-saturn",
+        "driver_key": "driver-evt-fallback-saturn",
+        "technical_spheres": [],
+        "polarity": "tense",
+        "temporal_role": "supporting",
+        "strength": 0.95,
+        "exact_at": "2026-07-31T15:40:00+03:00",
+        "active_from": "2026-07-31T13:00:00+03:00",
+        "active_until": "2026-07-31T18:00:00+03:00",
+    }
+    snapshot = _snapshot(result, [selected_unit, unrelated_tense, planet_fallback_only])
+
+    payload = project_snapshot_payload(snapshot, None, _access("full"))
+
+    assert payload.sphere_verdicts == {"work": "supportive"}
+    assert payload.main_event is not None
+    assert payload.main_event.sphere_verdict == "supportive"
+
+
+def test_projection_active_slow_targets_matches_canonical_orb_and_eligibility_predicate() -> None:
+    """Medium: projection slow-target moon boost requires <= 1.2 deg orb and evidence_eligible=True,
+    matching today_convergence_groups.extract_active_slow_targets."""
+    result = _quiet_result(with_main_and_impulses=False) | {
+        "selected": {
+            "convergences": [],
+            "main_event": {
+                "event_id": "evt-moon-sun",
+                "sphere": "creativity",
+                "polarity": "supportive",
+                "evidence_level": "medium",
+            },
+            "impulses": [],
+            "selected_unit_ids": ["evt-moon-sun"],
+            "selected_spheres": ["creativity"],
+        }
+    }
+    moon_sun = _factor(
+        "evt-moon-sun",
+        source_key="TRANSIT_MOON",
+        target_key="NATAL_SUN",
+        target_type="natal_planet",
+        aspect_type="CONJUNCTION",
+        polarity="supportive",
+        exact_at=None,
+        active_from="2026-07-31T08:00:00+03:00",
+        active_until="2026-07-31T14:00:00+03:00",
+    ) | {"orb_ratio": 0.45, "target_salience": 0.70, "applying": True}
+
+    def _saturn_slow(**overrides: Any) -> dict[str, Any]:
+        unit = _factor(
+            "evt-saturn-slow",
+            event_class="aspect",
+            source_key="TRANSIT_SATURN",
+            target_key="NATAL_SUN",
+            target_type="natal_planet",
+            aspect_type="SQUARE",
+            polarity="tense",
+            exact_at="2026-08-03T12:00:00+03:00",
+            active_from="2026-07-20T00:00:00+03:00",
+            active_until="2026-08-15T00:00:00+03:00",
+        ) | {"temporal_role": "supporting_context", "evidence_eligible": True, "orb": 1.2}
+        return unit | overrides
+
+    wide_payload = project_snapshot_payload(
+        _snapshot(result, [moon_sun, _saturn_slow(orb=1.5)], snapshot_id="snap-slow-wide"),
+        None,
+        _access("full"),
+    )
+    ineligible_payload = project_snapshot_payload(
+        _snapshot(
+            result,
+            [moon_sun, _saturn_slow(orb=0.8, evidence_eligible=False)],
+            snapshot_id="snap-slow-ineligible",
+        ),
+        None,
+        _access("full"),
+    )
+    tight_payload = project_snapshot_payload(
+        _snapshot(result, [moon_sun, _saturn_slow(orb=1.2)], snapshot_id="snap-slow-tight"),
+        None,
+        _access("full"),
+    )
+    eclipse_payload = project_snapshot_payload(
+        _snapshot(
+            result,
+            [
+                moon_sun,
+                _saturn_slow(
+                    canonical_event_id="evt-eclipse-slow",
+                    event_class="eclipse_window",
+                    source_key="ECLIPSE",
+                    orb=0.6,
+                ),
+            ],
+            snapshot_id="snap-slow-eclipse",
+        ),
+        None,
+        _access("full"),
+    )
+
+    assert wide_payload.main_event is not None and wide_payload.main_event.intensity == 2
+    assert ineligible_payload.main_event is not None and ineligible_payload.main_event.intensity == 2
+    assert tight_payload.main_event is not None and tight_payload.main_event.intensity == 3
+    assert eclipse_payload.main_event is not None and eclipse_payload.main_event.intensity == 3
 
 
 # END_BLOCK: FAIL_CLOSED

@@ -825,4 +825,93 @@ async def test_facts_for_window_rejects_out_of_chunk_conflicting_duplicates_and_
         "chunk_start": "2026-02-10",
         "chunk_end": "2026-02-11",
     }
+
+
+@pytest.mark.asyncio
+async def test_moon_lon_for_date_uses_unified_validated_cache_and_rejects_conflicting_duplicates() -> None:
+    """Medium: moon_lon_for_date coalesces via facts_for_window and never bypasses duplicate validation."""
+    LunarFactsService.clear_cache()
+    service = LunarFactsService()
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def _coalesced_window(*, from_date: str, to_date: str) -> dict:
+        started.set()
+        await release.wait()
+        return {
+            "days": [
+                {
+                    "date": "2026-09-01",
+                    "moon_sign": "taurus",
+                    "moon_sign_ru": "Телец",
+                    "phase_angle": 90.0,
+                    "illumination": 0.5,
+                    "is_voc_noon": False,
+                    "moon_lon_noon": 405.5,
+                },
+                {
+                    "date": "2026-09-02",
+                    "moon_sign": "gemini",
+                    "moon_sign_ru": "Близнецы",
+                    "phase_angle": 102.0,
+                    "illumination": 0.55,
+                    "is_voc_noon": False,
+                },
+            ]
+        }
+
+    sidecar = Mock()
+    sidecar.get_lunar_window = AsyncMock(side_effect=_coalesced_window)
+    with patch("app.clients.solarsage_client.get_solarsage_client", return_value=sidecar):
+        t1 = asyncio.create_task(service.moon_lon_for_date(Date(2026, 9, 1)))
+        await started.wait()
+        t2 = asyncio.create_task(service.moon_lon_for_date(Date(2026, 9, 1)))
+        await asyncio.sleep(0.01)
+        release.set()
+        lon1, lon2 = await asyncio.gather(t1, t2)
+        await service.facts_for_window(Date(2026, 9, 2), Date(2026, 9, 2))
+        lon_missing = await service.moon_lon_for_date(Date(2026, 9, 2))
+
+    assert sidecar.get_lunar_window.await_count == 2  # 1 for 09-01 coalesced pair + 1 for 09-02
+    assert lon1 == pytest.approx(45.5)
+    assert lon2 == pytest.approx(45.5)
+    assert lon_missing is None
+    assert Date(2026, 9, 1) in lunar_module._LUNAR_FACTS_CACHE
+    assert Date(2026, 9, 2) in lunar_module._LUNAR_FACTS_CACHE
+
+    # Conflicting duplicate moon_lon_noon rows must reject the day and never populate cache.
+    LunarFactsService.clear_cache()
+    conflict_sidecar = Mock()
+    conflict_sidecar.get_lunar_window = AsyncMock(
+        return_value={
+            "days": [
+                {
+                    "date": "2026-09-05",
+                    "moon_sign": "cancer",
+                    "phase_angle": 120.0,
+                    "illumination": 0.75,
+                    "is_voc_noon": False,
+                    "moon_lon_noon": 92.0,
+                },
+                {
+                    "date": "2026-09-05",
+                    "moon_sign": "cancer",
+                    "phase_angle": 120.0,
+                    "illumination": 0.75,
+                    "is_voc_noon": False,
+                    "moon_lon_noon": 94.0,
+                },
+            ]
+        }
+    )
+    with (
+        patch("app.clients.solarsage_client.get_solarsage_client", return_value=conflict_sidecar),
+        patch.object(lunar_module, "log_event") as conflict_log_event,
+    ):
+        conflicted_lon = await service.moon_lon_for_date(Date(2026, 9, 5))
+
+    assert conflict_sidecar.get_lunar_window.await_count == 1
+    assert conflicted_lon is None
+    assert Date(2026, 9, 5) not in lunar_module._LUNAR_FACTS_CACHE
+    assert conflict_log_event.call_args.kwargs["payload"]["error_type"] == "MalformedLunarDays"
 # END_BLOCK: CACHE_AND_SINGLE_FLIGHT

@@ -33,6 +33,7 @@ import type { components } from "./_generated";
 // START_BLOCK: GENERATED_TYPE_ALIASES
 export type TodayConvergenceBirthCapabilities = components["schemas"]["TodayConvergenceBirthCapabilities"];
 export type TodayConvergenceBirthTime = components["schemas"]["TodayConvergenceBirthTime"];
+export type TodayConvergenceDailyRhythm = components["schemas"]["TodayConvergenceDailyRhythm"];
 export type TodayConvergenceNarrativeClaim = components["schemas"]["TodayConvergenceNarrativeClaim"];
 export type TodayConvergenceSummary = components["schemas"]["TodayConvergenceSummary"];
 export type TodayConvergenceGroup = components["schemas"]["TodayConvergenceGroup"];
@@ -50,6 +51,7 @@ export type TodayConvergencePayload = components["schemas"]["TodayConvergencePay
 export {
   TodayConvergenceBirthCapabilities as TodayConvergenceBirthCapabilitiesWireSchema,
   TodayConvergenceBirthTime as TodayConvergenceBirthTimeWireSchema,
+  TodayConvergenceDailyRhythm as TodayConvergenceDailyRhythmWireSchema,
   TodayConvergenceNarrativeClaim as TodayConvergenceNarrativeClaimWireSchema,
   TodayConvergenceSummary as TodayConvergenceSummaryWireSchema,
   TodayConvergenceGroup as TodayConvergenceGroupWireSchema,

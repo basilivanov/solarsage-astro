@@ -25,27 +25,36 @@
 //   - __tests__/components/today-convergence/today-screen.test.tsx
 // END_MODULE_MAP: M-TODAY-CONVERGENCE-MAIN-EVENT
 
-import type { TodayConvergenceEvent, TodayConvergenceMainEvent } from "@/packages/contracts/today-convergence";
+import type {
+  TodayConvergenceEvent,
+  TodayConvergenceMainEvent,
+  TodayConvergencePayload,
+} from "@/packages/contracts/today-convergence";
 import {
   formatEventTimeParts,
+  formatPeakTimelineData,
   getPolarityLabel,
   getPolarityToneClasses,
   getTimescaleLabel,
   getTodaySphereLabel,
+  readSignalIntensity,
+  resolveSphereVerdict,
 } from "./today-formatters";
+import { IntensityIndicator, PeakTimelineBar, SphereDualBadge } from "./signal-indicators";
 
 type Props = {
   event: TodayConvergenceMainEvent;
   events?: TodayConvergenceEvent[];
+  payload?: TodayConvergencePayload;
   timezone?: string | null;
   onOpenDrilldown?: (sphere: string) => void;
 };
 
 // START_BLOCK: MAIN_EVENT
-export function MainEvent({ event, events = [], timezone, onOpenDrilldown }: Props) {
+export function MainEvent({ event, events = [], payload, timezone, onOpenDrilldown }: Props) {
   // START_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-MAIN-EVENT.MainEvent
   // purpose: Render the deterministic main event block.
-  // inputs: event — generated main event payload; events — optional event ledger for timescale fallback; timezone — payload timezone for absolute event time.
+  // inputs: event — generated main event payload; events — optional event ledger for timescale fallback; payload — optional Today envelope for sphereVerdict; timezone — payload timezone for absolute event time.
   // returns: accessible main-event article.
   // side_effects: none.
   // emitted_logs: none.
@@ -56,6 +65,15 @@ export function MainEvent({ event, events = [], timezone, onOpenDrilldown }: Pro
   const timescale = event.timescale !== undefined ? event.timescale : ledgerEvent?.timescale;
   const timescaleLabel = getTimescaleLabel(timescale);
   const timescaleAttr = timescaleLabel && timescale ? timescale : undefined;
+  const intensity = readSignalIntensity(event, ledgerEvent);
+  const timeline = formatPeakTimelineData(event.time, timezone);
+  const sphereEvents = events.filter((item) => item.sphere === event.sphere);
+  const verdict = resolveSphereVerdict(
+    event.sphere,
+    [event as unknown as { polarity: TodayConvergenceMainEvent["polarity"] } & Record<string, unknown>],
+    sphereEvents,
+    payload,
+  );
   const content = (
     <>
       <p className="text-[11px] font-medium uppercase leading-[18px] tracking-[0.18em] text-muted-foreground/80">
@@ -77,7 +95,11 @@ export function MainEvent({ event, events = [], timezone, onOpenDrilldown }: Pro
             {timescaleLabel}
           </span>
         ) : null}
+        <IntensityIndicator intensity={intensity} testId="main-event-intensity" />
       </div>
+      {verdict === "dual" ? (
+        <SphereDualBadge testId="main-event-verdict" className="mt-2" />
+      ) : null}
       <div className="mt-3 flex flex-col gap-0.5">
         {timeParts.peak ? (
           <time className="text-[13px] font-medium leading-[18px] tabular-nums text-foreground/80" dateTime={timeParts.peakDateTime}>
@@ -95,6 +117,9 @@ export function MainEvent({ event, events = [], timezone, onOpenDrilldown }: Pro
           </span>
         ) : null}
       </div>
+      {timeline ? (
+        <PeakTimelineBar timeline={timeline} testId="main-event-timeline" />
+      ) : null}
       {event.summary ? (
         <p className="mt-2 text-[15px] leading-[23px] text-pretty text-foreground/90">{event.summary.text}</p>
       ) : null}
@@ -106,6 +131,8 @@ export function MainEvent({ event, events = [], timezone, onOpenDrilldown }: Pro
       data-testid="main-event"
       data-polarity={event.polarity}
       data-timescale={timescaleAttr}
+      data-intensity={intensity ?? undefined}
+      data-sphere-verdict={verdict ?? undefined}
       data-has-summary={event.summary ? "true" : "false"}
       className="rounded-[24px] border border-border/40 bg-card p-5 shadow-(--shadow-card)"
     >
@@ -114,7 +141,7 @@ export function MainEvent({ event, events = [], timezone, onOpenDrilldown }: Pro
         aria-haspopup="dialog"
         aria-label={`Открыть разбор сферы «${getTodaySphereLabel(event.sphere)}»`}
         onClick={() => onOpenDrilldown?.(event.sphere)}
-        className="block rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+        className="block w-full rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
       >
         {content}
       </button>

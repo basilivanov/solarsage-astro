@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1033,4 +1034,286 @@ def test_fast_fictional_body_local_day_peak_detection(monkeypatch: pytest.Monkey
     assert hit.debug["sampled_from_local_day"] is True
     assert hit.exact_at is not None
     assert hit.phase == "applying" and hit.applying is True
+
+
+@pytest.mark.usefixtures("moshier_mode")
+def test_fictional_timing_north_node_double_flip_inside_single_coarse_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """_FictionalTimingSolver recovers all crossings when True Node flips - -> + -> - inside one 2d step."""
+    target_jd = eph.calculate_julian_day("2026-06-07", "12:00", "UTC")  # x = 0.0
+
+    # Smooth C1 curve: mean retrograde -0.04°/day plus a direct bump strictly inside [0.25, 1.75].
+    # At x=0 and x=2, speed=-0.04 (NORTH_NODE policy steps 2.0d straight from x=0 to x=2),
+    # both endpoint residuals vs 100.02° are negative (-0.02° and -0.10°), while inside (0.25, 1.75)
+    # speed flips positive and longitude crosses 100.02° twice (plus once at x=-0.5).
+    def fake_fictional_points(jd: float):
+        x = jd - target_jd
+        if 0.25 < x < 1.75:
+            u = (x - 1.0) / 0.75
+            bump = 0.08 * 0.5 * (1.0 + math.cos(math.pi * u))
+            bump_deriv = -0.08 * 0.5 * (math.pi / 0.75) * math.sin(math.pi * u)
+        else:
+            bump = 0.0
+            bump_deriv = 0.0
+        nn_lon = (100.0 - 0.04 * x + bump) % 360.0
+        nn_speed = -0.04 + bump_deriv
+        return [
+            {"name": "Lilith", "longitude": 10.0, "latitude": 0.0, "speed": 0.11, "sign": eph.get_sign(10.0), "retrograde": False},
+            {"name": "Selena", "longitude": 70.0, "latitude": 0.0, "speed": 0.14, "sign": eph.get_sign(70.0), "retrograde": False},
+            {"name": "NorthNode", "longitude": nn_lon, "latitude": 0.0, "speed": nn_speed, "sign": eph.get_sign(nn_lon), "retrograde": nn_speed < 0},
+            {"name": "SouthNode", "longitude": (nn_lon + 180.0) % 360.0, "latitude": 0.0, "speed": nn_speed, "sign": eph.get_sign((nn_lon + 180.0) % 360.0), "retrograde": nn_speed < 0},
+        ]
+
+    monkeypatch.setattr(ab, "calculate_fictional_points", fake_fictional_points)
+
+    # Scan independent dense 5-minute ground truth inside [-5d, +5d] and bisect each bracket.
+    gt_roots: list[float] = []
+    step = 5.0 / 1440.0
+    prev_t = target_jd - 5.0
+    prev_r = signed_delta(fake_fictional_points(prev_t)[2]["longitude"], 100.02)
+    cur_t = prev_t + step
+    while cur_t <= target_jd + 5.0:
+        cur_r = signed_delta(fake_fictional_points(cur_t)[2]["longitude"], 100.02)
+        if prev_r * cur_r <= 0.0:
+            a, b, ra = prev_t, cur_t, prev_r
+            for _ in range(32):
+                m = 0.5 * (a + b)
+                rm = signed_delta(fake_fictional_points(m)[2]["longitude"], 100.02)
+                if ra * rm <= 0.0:
+                    b = m
+                else:
+                    a, ra = m, rm
+            gt_roots.append(0.5 * (a + b))
+        prev_t, prev_r = cur_t, cur_r
+        cur_t += step
+    assert len(gt_roots) == 3
+
+    res = ab._FictionalTimingSolver(target_jd=target_jd).solve(
+        source_name="NorthNode",
+        target_longitude=100.02,
+        aspect_angle=0.0,
+        max_orb=1.0,
+    )
+
+    assert res.warning_code is None
+    assert len(res.exact_hits_in_window) == 3
+    for gt_jd, actual_utc in zip(gt_roots, res.exact_hits_in_window, strict=True):
+        assert abs(_utc_z_to_jd(actual_utc) - gt_jd) * 86400.0 <= 2.0
+        actual_lon = fake_fictional_points(_utc_z_to_jd(actual_utc))[2]["longitude"]
+        assert abs(signed_delta(actual_lon, 100.02)) <= 1e-4
+
+
+@pytest.mark.usefixtures("moshier_mode")
+def test_real_north_node_station_multi_pass_solver_and_activation_layer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Real ephemeris True Node direct-loop station recovers all hits in solver & activation layer."""
+    # Check both June 2026 (~1.1d short direct loop inside 2d coarse step) and May 2026 station.
+    for start_date, target_time, window_days in (
+        ("2026-06-06", "12:00", 4.0),
+        ("2026-05-08", "12:00", 5.0),
+    ):
+        scan_start_jd = eph.calculate_julian_day(start_date, "00:00", "UTC")
+        direct_lons: list[float] = []
+        jd = scan_start_jd
+        while jd <= scan_start_jd + window_days:
+            nnode = next(p for p in eph.calculate_fictional_points(jd) if p["name"] == "NorthNode")
+            if nnode["speed"] > 0.0:
+                direct_lons.append(float(nnode["longitude"]))
+            jd += 1.0 / 24.0
+        assert len(direct_lons) >= 12, f"Expected direct True Node loop starting {start_date}"
+
+        target_lon = (min(direct_lons) + max(direct_lons)) / 2.0
+
+        # Dense 15-min ground-truth crossings inside [scan_start_jd - 2, scan_start_jd + window_days + 2].
+        gt_roots: list[float] = []
+        step = 15.0 / 1440.0
+        prev_t = scan_start_jd - 2.0
+        prev_lon = next(p["longitude"] for p in eph.calculate_fictional_points(prev_t) if p["name"] == "NorthNode")
+        prev_r = signed_delta(prev_lon, target_lon)
+        t = prev_t + step
+        while t <= scan_start_jd + window_days + 2.0:
+            cur_lon = next(p["longitude"] for p in eph.calculate_fictional_points(t) if p["name"] == "NorthNode")
+            cur_r = signed_delta(cur_lon, target_lon)
+            if prev_r * cur_r <= 0.0 and abs(prev_r - cur_r) < 180.0:
+                a, b, ra = prev_t, t, prev_r
+                for _ in range(32):
+                    m = 0.5 * (a + b)
+                    mlon = next(p["longitude"] for p in eph.calculate_fictional_points(m) if p["name"] == "NorthNode")
+                    rm = signed_delta(mlon, target_lon)
+                    if ra * rm <= 0.0:
+                        b = m
+                    else:
+                        a, ra = m, rm
+                gt_roots.append(0.5 * (a + b))
+            prev_t, prev_r = t, cur_r
+            t += step
+        assert len(gt_roots) >= 3
+
+        # Start from start_date UTC: for June 6, forward 2d step lands on June 8 AFTER the loop!
+        solve_jd = eph.calculate_julian_day(start_date, target_time, "UTC")
+        res = ab._FictionalTimingSolver(target_jd=solve_jd).solve(
+            source_name="NorthNode",
+            target_longitude=target_lon,
+            aspect_angle=0.0,
+            max_orb=2.0,
+        )
+        assert res.warning_code is None
+        assert len(res.exact_hits_in_window) >= len(gt_roots)
+        for gt_jd in gt_roots:
+            assert any(
+                abs(_utc_z_to_jd(hit_utc) - gt_jd) * 86400.0 <= 60.0
+                for hit_utc in res.exact_hits_in_window
+            ), f"Missed True Node hit {eph.julian_day_to_utc_iso(gt_jd)} in {res.exact_hits_in_window}"
+        for hit_utc in res.exact_hits_in_window:
+            hit_lon = next(
+                p["longitude"]
+                for p in eph.calculate_fictional_points(_utc_z_to_jd(hit_utc))
+                if p["name"] == "NorthNode"
+            )
+            assert abs(signed_delta(hit_lon, res.selected_exact_longitude)) <= 1e-3
+
+        # Verify integration in build_activation_layer and day_min_orb == 0.0 when a hit falls on target_date.
+        rules = deepcopy(ab._load_aspect_rules())
+        rules["orb_profile_default"].update({"NORTH_NODE": 2.0})
+        monkeypatch.setattr(ab, "_load_aspect_rules", lambda r=rules: deepcopy(r))
+
+        hit_day_utc = _parse_utc_z(res.exact_hits_in_window[1]).date().isoformat()
+        natal_ctx, _ = _synthetic_contexts(
+            natal_planets={"Sun": target_lon},
+            natal_fictional={"NorthNode": 200.0},
+            transit_planets={"Mars": 20.0},
+            transit_fictional={"NorthNode": 100.0},
+        )
+        target_ctx = ab.prepare_target_context(
+            target_date=hit_day_utc,
+            target_time="12:00",
+            target_tz="UTC",
+        )
+        layer = ab.build_activation_layer(
+            birth_date="1980-10-30",
+            birth_time="19:50",
+            birth_lat=67.9394,
+            birth_lon=32.8144,
+            birth_tz="Europe/Moscow",
+            target_date=hit_day_utc,
+            target_time="12:00",
+            target_tz="UTC",
+            house_system="PLACIDUS",
+            techniques=["transit_to_natal"],
+            natal_context=natal_ctx,
+            target_context=target_ctx,
+            timing_scope="all",
+        )
+        act = next(a for a in layer.activations if a.id == "t2n__NORTH_NODE__CONJUNCTION__SUN")
+        assert act.debug["day_min_orb"] == 0.0
+        assert len(act.debug["timing"]["exact_hits_in_window"]) >= len(gt_roots)
+
+
+def test_day_min_orb_checks_all_exact_hits_in_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    """day_min_orb drops to 0.0 when any exact hit in window (not only exact_at_utc) hits target_local_date."""
+    from dataclasses import replace
+    from solarsage.services.transit_timing import TransitTimingResult
+
+    rules = deepcopy(ab._load_aspect_rules())
+    rules["orb_profile_default"].update({"NORTH_NODE": 2.0})
+    monkeypatch.setattr(ab, "_load_aspect_rules", lambda r=rules: deepcopy(r))
+
+    # On 2026-07-08 UTC: exact_at_utc is closest (2026-07-07T23:55Z), while second hit falls on 2026-07-08T18:00Z.
+    def fake_fict_solve(self, **kwargs):
+        return TransitTimingResult(
+            active_from_utc="2026-07-05T00:00:00Z",
+            exact_at_utc="2026-07-07T23:55:00Z",
+            active_until_utc="2026-07-12T00:00:00Z",
+            occurrence_index=0,
+            exact_hits_in_window=("2026-07-07T23:55:00Z", "2026-07-08T18:00:00Z"),
+            phase="separating",
+            applying=False,
+            selected_branch="plus",
+            selected_exact_longitude=100.0,
+            warning_code=None,
+        )
+
+    monkeypatch.setattr(ab._FictionalTimingSolver, "solve", fake_fict_solve)
+
+    base_natal, _ = _synthetic_contexts(
+        natal_planets={"Sun": 100.0},
+        natal_fictional={"NorthNode": 200.0},
+        transit_planets={"Mars": 20.0},
+        transit_fictional={"NorthNode": 100.05},
+    )
+    target_jd = eph.calculate_julian_day("2026-07-08", "00:05", "UTC")
+    target_ctx = ab.TargetCalculationContext(
+        target_date="2026-07-08",
+        target_time="00:05",
+        target_tz="UTC",
+        target_jd=target_jd,
+        transit_positions=base_natal.natal_positions,
+        transit_by_name=base_natal.natal_by_name,
+        transit_fictional_points=(
+            {"name": "NorthNode", "longitude": 100.05, "speed": 0.01, "sign": "Cancer", "retrograde": False},
+        ),
+        transit_fictional_by_key={
+            "NORTH_NODE": {"name": "NorthNode", "longitude": 100.05, "speed": 0.01, "sign": "Cancer", "retrograde": False},
+        },
+    )
+    layer = ab.build_activation_layer(
+        birth_date="1980-10-30",
+        birth_time="19:50",
+        birth_lat=67.9394,
+        birth_lon=32.8144,
+        birth_tz="Europe/Moscow",
+        target_date="2026-07-08",
+        target_time="00:05",
+        target_tz="UTC",
+        house_system="PLACIDUS",
+        techniques=["transit_to_natal"],
+        natal_context=replace(base_natal),
+        target_context=target_ctx,
+        timing_scope="all",
+    )
+    act = next(a for a in layer.activations if a.id == "t2n__NORTH_NODE__CONJUNCTION__SUN")
+    assert act.debug["day_min_orb"] == 0.0
+
+
+@pytest.mark.usefixtures("moshier_mode")
+def test_north_node_moshier_short_direct_loop_2021_03_05_06(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """High #1 regression: 1h turnaround step recovers all 3 MOSEPH hits on 2021-03-05..06 (75.358926°) across phase offsets without spurious station roots."""
+    flags = swe.FLG_MOSEPH | swe.FLG_SPEED
+
+    def fake_moseph_fictional_points(jd: float):
+        (nn_lon, _, _, nn_sp, _, _), _ = swe.calc_ut(jd, swe.TRUE_NODE, flags)
+        nn_lon = nn_lon % 360.0
+        sn_lon = (nn_lon + 180.0) % 360.0
+        return [
+            {"name": "Lilith", "longitude": 10.0, "latitude": 0.0, "speed": 0.11, "sign": eph.get_sign(10.0), "retrograde": False},
+            {"name": "Selena", "longitude": 70.0, "latitude": 0.0, "speed": 0.14, "sign": eph.get_sign(70.0), "retrograde": False},
+            {"name": "NorthNode", "longitude": nn_lon, "latitude": 0.0, "speed": nn_sp, "sign": eph.get_sign(nn_lon), "retrograde": nn_sp < 0},
+            {"name": "SouthNode", "longitude": sn_lon, "latitude": 0.0, "speed": nn_sp, "sign": eph.get_sign(sn_lon), "retrograde": nn_sp < 0},
+        ]
+
+    monkeypatch.setattr(ab, "calculate_fictional_points", fake_moseph_fictional_points)
+
+    expected_hits = (
+        "2021-03-05T21:51:46Z",
+        "2021-03-06T00:28:34Z",
+        "2021-03-06T03:37:21Z",
+    )
+    for start_hour in ("02:00", "09:00", "14:00"):
+        solve_jd = eph.calculate_julian_day("2021-03-05", start_hour, "UTC")
+        res = ab._FictionalTimingSolver(target_jd=solve_jd).solve(
+            source_name="NorthNode",
+            target_longitude=75.358926,
+            aspect_angle=0.0,
+            max_orb=2.0,
+        )
+        assert res.warning_code is None
+        assert len(res.exact_hits_in_window) == 3, f"{start_hour}: {res.exact_hits_in_window}"
+        for expected_utc, actual_utc in zip(expected_hits, res.exact_hits_in_window, strict=True):
+            assert abs(_utc_z_to_jd(actual_utc) - _utc_z_to_jd(expected_utc)) * 86400.0 <= 60.0
+            actual_lon = fake_moseph_fictional_points(_utc_z_to_jd(actual_utc))[2]["longitude"]
+            assert abs(signed_delta(actual_lon, 75.358926)) <= 1e-4
 # END_BLOCK: TRANSITS_AND_ACTIVATIONS

@@ -328,6 +328,40 @@ def _is_fresh(unit: CanonicalUnit, target_date: date, local_zone: ZoneInfo) -> b
 
 _FICTIONAL_TONE_POINTS = frozenset({"LILITH", "SELENA", "NORTH_NODE", "SOUTH_NODE"})
 _SPECIAL_TONE_CLASSES = frozenset({"figure_completion", "eclipse_window", "planetary_station"})
+_MOON_TONE_MAX_ORB = 1.0
+_MOON_TONE_WEIGHT_FACTOR = 0.55
+_MIXED_BALANCE_RATIO = 0.25
+
+
+def _is_exact_moon_trigger(unit: CanonicalUnit) -> bool:
+    if unit.event_class in {"figure_completion", "eclipse_window"}:
+        return True
+    return unit.orb is not None and unit.orb <= _MOON_TONE_MAX_ORB
+
+
+def _day_tone_weight(row: _ToneUnit) -> float:
+    if row.unit.source_key == "MOON" and row.unit.event_class not in _SPECIAL_TONE_CLASSES:
+        return row.weight * _MOON_TONE_WEIGHT_FACTOR
+    return row.weight
+
+
+def _deduplicate_day_tone_drivers(rows: Sequence[_ToneUnit]) -> tuple[_ToneUnit, ...]:
+    best: dict[tuple[str, str], _ToneUnit] = {}
+    for row in rows:
+        if row.unit.temporal_role == "background" or row.weight <= 0.0:
+            continue
+        driver = row.unit.driver_key.strip()
+        target = row.unit.target_key.strip().upper() if row.unit.source_key == "MOON" else ""
+        dedup_key = (driver, target)
+        previous = best.get(dedup_key)
+        row_weight = _day_tone_weight(row)
+        prev_weight = _day_tone_weight(previous) if previous is not None else -1.0
+        if previous is None or row_weight > prev_weight or (
+            row_weight == prev_weight
+            and row.unit.canonical_event_id < previous.unit.canonical_event_id
+        ):
+            best[dedup_key] = row
+    return tuple(sorted(best.values(), key=lambda row: row.unit.canonical_event_id))
 
 
 def _is_tone_medium_trigger(unit: CanonicalUnit) -> bool:
@@ -407,17 +441,20 @@ def _day_tone(
 ) -> tuple[DayTone, CanonicalToneScores, tuple[str, ...], tuple[str, ...], tuple[tuple[str, int], ...]]:
     policy = canon.tone_policy
     rows = _tone_units(public_units, canon)
-    fresh = _deduplicate_drivers(
-        tuple(row for row in rows if _is_fresh(row.unit, target_date, local_zone))
-    )
+    fresh_rows = tuple(row for row in rows if _is_fresh(row.unit, target_date, local_zone))
     context = tuple(row for row in rows if not _is_fresh(row.unit, target_date, local_zone))
     context_ids = tuple(sorted(row.unit.canonical_event_id for row in context))
     context_polarities = _counts(tuple(row.polarity for row in context))
-    day_units = tuple(
-        row
-        for row in fresh
-        if (row.unit.source_key != "MOON" or row.unit.event_class in {"figure_completion", "eclipse_window"})
-        and _is_tone_medium_trigger(row.unit)
+    day_units = _deduplicate_day_tone_drivers(
+        tuple(
+            row
+            for row in fresh_rows
+            if (
+                _is_exact_moon_trigger(row.unit)
+                if row.unit.source_key == "MOON"
+                else _is_tone_medium_trigger(row.unit)
+            )
+        )
     )
     supportive_units = tuple(row for row in day_units if row.polarity == "supportive")
     tense_units = tuple(row for row in day_units if row.polarity == "tense")
@@ -438,11 +475,11 @@ def _day_tone(
     meaningful_supportive = high_conf_supportive or supportive_count >= policy.min_independent_supportive_units
     meaningful_tense = high_conf_tense or tense_count >= policy.min_independent_tense_units
     split = policy.role_weights["mixed_split"]
-    supportive_weight = sum(row.weight for row in supportive_units) + (
-        sum(row.weight * split for row in mixed_units) if len(day_units) > 1 else 0.0
+    supportive_weight = sum(_day_tone_weight(row) for row in supportive_units) + (
+        sum(_day_tone_weight(row) * split for row in mixed_units) if len(day_units) > 1 else 0.0
     )
-    tense_weight = sum(row.weight for row in tense_units) + (
-        sum(row.weight * split for row in mixed_units) if len(day_units) > 1 else 0.0
+    tense_weight = sum(_day_tone_weight(row) for row in tense_units) + (
+        sum(_day_tone_weight(row) * split for row in mixed_units) if len(day_units) > 1 else 0.0
     )
     total_weight = supportive_weight + tense_weight
     both_active = (
@@ -452,11 +489,11 @@ def _day_tone(
     )
     fresh_pair_is_mixed = (
         both_active
-        and abs(supportive_weight - tense_weight) <= max(policy.mixed_margin, total_weight * 0.40)
+        and abs(supportive_weight - tense_weight) <= max(policy.mixed_margin, total_weight * _MIXED_BALANCE_RATIO)
     )
     if fresh_pair_is_mixed:
         day_tone: DayTone = "mixed"
-    elif both_active and (meaningful_supportive or meaningful_tense):
+    elif both_active:
         day_tone = "supportive" if supportive_weight > tense_weight else "tense"
     elif meaningful_tense:
         day_tone = "tense"

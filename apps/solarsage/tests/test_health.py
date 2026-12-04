@@ -47,7 +47,7 @@ async def test_health_endpoint():
         assert "ephemeris_path" in data
         assert "calculation_version" in data
         assert data["calculation_version"] == CALCULATION_VERSION
-        assert data["calculation_version"] == "ss-calc-2.3.0"
+        assert data["calculation_version"] == "ss-calc-2.4.0"
         assert "release_sha" in data
         assert isinstance(data["release_sha"], str) and data["release_sha"]
 

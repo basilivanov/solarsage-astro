@@ -316,3 +316,16 @@ class TestNormalizationScoringIntegration:
         assert "planet_scores" in natal_result
         assert "day_status" not in natal_result
         assert "day_status" in day_result
+
+    def test_score_natal_supports_chart_ruler_and_strips_transit_signals(self):
+        service = ScoringService()
+        signals = [
+            AstroSignal(type="planet_in_house", planet="Jupiter", house=1, strength=1.0),
+            AstroSignal(type="planet_in_house", planet="Mars", house=9, strength=1.0),
+            AstroSignal(type="aspect", planet="Transit_Moon", target_planet="Mars", aspect_type="square", orb=0.5, strength=0.95),
+        ]
+        res = service.score_natal(signals, chart_ruler="Mars")
+        assert all(not (s.planet or "").startswith("Transit_") for s in res["natal_signals"])
+        assert "JUPITER" in res["planet_scores"]
+        assert "MARS" in res["planet_scores"]
+        assert res["planet_scores"]["MARS"] > 0.15

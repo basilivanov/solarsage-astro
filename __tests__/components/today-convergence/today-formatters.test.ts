@@ -24,14 +24,17 @@
 //   - LABELS: sphere/timescale labels and Russian pluralization/period-synthesis helpers.
 //   - EVENT_TIME_ABSOLUTE: absolute instant/window rendering and degradation.
 //   - EVENT_TIME_PARTS: peak/window/fallback ladder of formatEventTimeParts.
+//   - DEFENSIVE_ADDITIVES: Wave 5 dailyRhythm, heroPhrase, practicalFocus, intensity, timeline, dual verdict, and cycle progress helpers.
 // owned_tests: none (this file is the test).
 // END_MODULE_MAP: M-TEST-TODAY-CONVERGENCE-FORMATTERS
 
 import { describe, expect, it } from "vitest";
-
+import type { TodayConvergencePayload } from "@/packages/contracts/today-convergence";
 import {
+  calculateCycleProgress,
   formatEventTime,
   formatEventTimeParts,
+  formatPeakTimelineData,
   formatPeriodCountRu,
   formatSignalCountTodayRu,
   formatTargetDateRu,
@@ -40,7 +43,18 @@ import {
   getTodaySphereLabel,
   normalizePeriodSynthesisCopy,
   pluralizeRu,
+  readDailyRhythm,
+  readDayHeroPhrase,
+  readPracticalFocus,
+  readSignalIntensity,
+  resolveSphereVerdict,
 } from "@/components/today-convergence/today-formatters";
+import {
+  contentPending,
+  heroSupportive,
+  quietMainMax,
+  quietSteady,
+} from "../../fixtures/today_convergence_v2";
 
 // START_BLOCK: TARGET_DATE
 describe("formatTargetDateRu", () => {
@@ -277,3 +291,357 @@ describe("formatEventTimeParts", () => {
   });
 });
 // END_BLOCK: EVENT_TIME_PARTS
+
+// START_BLOCK: DEFENSIVE_ADDITIVES
+describe("Wave 5 Today defensive formatters", () => {
+  it("normalizes dailyRhythm and daily_rhythm with bounded optional fields", () => {
+    expect(readDailyRhythm(heroSupportive)).toBeNull();
+
+    const parsed = readDailyRhythm({
+      ...heroSupportive,
+      daily_rhythm: {
+        moon_sign: "Leo",
+        phase: "waxing_gibbous",
+        phase_index: 3,
+        illumination_pct: 74,
+        lunar_day: 11,
+        is_voc_noon: true,
+        natal_house: 10,
+      },
+    } as unknown as TodayConvergencePayload);
+
+    expect(parsed).toEqual({
+      moonSign: "Лев",
+      phaseName: "растущая Луна",
+      phaseIndex: 3,
+      illumination: 74,
+      lunarDay: 11,
+      isVocNoon: true,
+      natalHouse: 10,
+    });
+
+    const outOfRange = readDailyRhythm({
+      ...heroSupportive,
+      dailyRhythm: {
+        moonSign: "",
+        phaseIndex: 12,
+        illuminationPct: 140,
+        natalHouse: 99,
+      },
+    } as unknown as TodayConvergencePayload);
+    expect(outOfRange).toBeNull();
+
+    expect(
+      readDailyRhythm({
+        ...heroSupportive,
+        dailyRhythm: {
+          moonSignRu: "Рыбы",
+          phaseName: "Полнолуние",
+          illuminationPct: 100,
+        },
+      } as unknown as TodayConvergencePayload),
+    ).toMatchObject({
+      moonSign: "Рыбы",
+      phaseName: "Полнолуние",
+      phaseIndex: 4,
+      illumination: 100,
+    });
+
+    expect(
+      readDailyRhythm({
+        ...heroSupportive,
+        dailyRhythm: {
+          moonSignRu: "Овен",
+          phase: "waning_crescent",
+        },
+      } as unknown as TodayConvergencePayload),
+    ).toMatchObject({
+      moonSign: "Овен",
+      phaseName: "убывающий серп",
+      phaseIndex: 7,
+    });
+
+    expect(
+      readDailyRhythm({
+        ...heroSupportive,
+        dailyRhythm: {
+          moonSignRu: "Рак",
+          phaseName: "раст. Луна",
+        },
+      } as unknown as TodayConvergencePayload),
+    ).toMatchObject({
+      phaseIndex: 3,
+    });
+  });
+
+  it("extracts additive day hero phrases and rejects whitespace-only values", () => {
+    expect(readDayHeroPhrase(heroSupportive)).toBe(
+      heroSupportive.convergences[0].summary?.text ?? null,
+    );
+    expect(readDayHeroPhrase(quietMainMax)).toBe(
+      quietMainMax.mainEvent?.summary?.text ?? null,
+    );
+    expect(readDayHeroPhrase(quietSteady)).toBe(
+      quietSteady.impulses[0].summary?.text ?? null,
+    );
+    expect(
+      readDayHeroPhrase({
+        ...contentPending,
+        convergences: [
+          {
+            ...contentPending.convergences[0],
+            summary: { text: "Не должно показываться до ready", sourceEventIds: ["evt_1"] },
+          },
+        ],
+      } as unknown as TodayConvergencePayload),
+    ).toBeNull();
+    expect(
+      readDayHeroPhrase({
+        ...heroSupportive,
+        heroPhrase: "  День собирает фокус вокруг одной цели. ",
+      } as unknown as TodayConvergencePayload),
+    ).toBe("День собирает фокус вокруг одной цели.");
+    expect(
+      readDayHeroPhrase({
+        ...heroSupportive,
+        narrative: { headline: "Ясный вектор без лишней суеты" },
+      } as unknown as TodayConvergencePayload),
+    ).toBe("Ясный вектор без лишней суеты");
+    expect(
+      readDayHeroPhrase({
+        ...heroSupportive,
+        heroPhrase: "   ",
+        convergences: [{ ...heroSupportive.convergences[0], summary: null }],
+      } as unknown as TodayConvergencePayload),
+    ).toBeNull();
+  });
+
+  it("reads 2-column practical focus recommendations safely", () => {
+    expect(readPracticalFocus(heroSupportive)).toBeNull();
+    expect(
+      readPracticalFocus({
+        ...heroSupportive,
+        practical_focus: {
+          today_better: ["Закрыть старую задачу", { text: "Сверить цифры" }],
+          better_not: ["Спорить на эмоциях", ""],
+        },
+      } as unknown as TodayConvergencePayload),
+    ).toEqual({
+      better: ["Закрыть старую задачу", "Сверить цифры"],
+      avoid: ["Спорить на эмоциях"],
+    });
+
+    expect(
+      readPracticalFocus({
+        ...heroSupportive,
+        convergences: [
+          {
+            ...heroSupportive.convergences[0],
+            action: {
+              text: "Сегодня лучше: назвать чувства простыми словами, выбрать один спокойный разговор. Лучше не: копить обиду в тишине, проверять намёками и переходить на упрёки.",
+              sourceEventIds: heroSupportive.convergences[0].eventIds,
+            },
+          },
+        ],
+      } as unknown as TodayConvergencePayload),
+    ).toEqual({
+      better: [
+        "Назвать чувства простыми словами",
+        "Выбрать один спокойный разговор",
+      ],
+      avoid: [
+        "Копить обиду в тишине",
+        "Проверять намёками и переходить на упрёки",
+      ],
+    });
+
+    expect(
+      readPracticalFocus({
+        ...quietSteady,
+        impulses: [
+          {
+            ...quietSteady.impulses[0],
+            action: {
+              text: "Сегодня лучше: сверить смету; выдержать паузу. Лучше не: спешить с рассрочкой.",
+              sourceEventIds: [quietSteady.impulses[0].eventId],
+            },
+          },
+          {
+            ...quietSteady.impulses[1],
+            action: {
+              text: "Сегодня лучше: выдержать паузу, закрыть мелкий хвост. Лучше не: спорить в переписке",
+              sourceEventIds: [quietSteady.impulses[1].eventId],
+            },
+          },
+        ],
+      } as unknown as TodayConvergencePayload),
+    ).toEqual({
+      better: ["Сверить смету", "Выдержать паузу", "Закрыть мелкий хвост"],
+      avoid: ["Спешить с рассрочкой", "Спорить в переписке"],
+    });
+
+    expect(
+      readPracticalFocus({
+        ...contentPending,
+        convergences: [
+          {
+            ...contentPending.convergences[0],
+            action: {
+              text: "Сегодня лучше: действие. Лучше не: спешка.",
+              sourceEventIds: ["evt_1"],
+            },
+          },
+        ],
+      } as unknown as TodayConvergencePayload),
+    ).toBeNull();
+  });
+
+  it("resolves bounded signal intensity and respects explicit null", () => {
+    expect(readSignalIntensity({ id: "a" }, { intensity: 4 })).toBe(4);
+    expect(readSignalIntensity({ intensity: 2.6 }, { intensity: 5 })).toBe(3);
+    expect(readSignalIntensity({ intensity: null }, { intensity: 5 })).toBeNull();
+    expect(readSignalIntensity({ intensity: 0 })).toBeNull();
+    expect(readSignalIntensity({ intensity: 6 })).toBeNull();
+  });
+
+  it("builds bounded PeakTimelineData for exact events and hides soft modes", () => {
+    expect(
+      formatPeakTimelineData({
+        mode: "exact",
+        start: "08:00",
+        peak: "09:30",
+        end: "12:00",
+      }),
+    ).toEqual({
+      startLabel: "08:00",
+      endLabel: "12:00",
+      peakLabel: "09:30",
+      peakPercent: 38,
+    });
+
+    expect(
+      formatPeakTimelineData({
+        mode: "exact",
+        start: "22:00",
+        peak: "02:00",
+        end: "06:00",
+      }),
+    ).toEqual({
+      startLabel: "22:00",
+      endLabel: "06:00",
+      peakLabel: "02:00",
+      peakPercent: 50,
+    });
+
+    expect(
+      formatPeakTimelineData(
+        {
+          mode: "exact",
+          startAt: "2026-08-01T05:00:00Z",
+          peakAt: "2026-08-01T08:00:00Z",
+          endAt: "2026-08-01T15:00:00Z",
+        },
+        "Europe/Moscow",
+      ),
+    ).toEqual({
+      startLabel: "08:00",
+      endLabel: "18:00",
+      peakLabel: "11:00",
+      peakPercent: 30,
+    });
+
+    expect(formatPeakTimelineData({ mode: "partofday", partOfDay: "day" })).toBeNull();
+    expect(formatPeakTimelineData({ mode: "exact", start: "10:00", end: "10:00" })).toBeNull();
+
+    // Multi-day spans preserve the peak date in peakLabel and omit fake 50% when peak is absent.
+    expect(
+      formatPeakTimelineData(
+        {
+          mode: "exact",
+          startAt: "2026-07-31T17:00:00Z",
+          peakAt: "2026-08-01T05:00:00Z",
+          endAt: "2026-08-02T17:00:00Z",
+        },
+        "Europe/Moscow",
+      ),
+    ).toEqual({
+      startLabel: "31 июля",
+      endLabel: "2 августа",
+      peakLabel: "1 августа, 08:00",
+      peakPercent: 25,
+    });
+
+    expect(
+      formatPeakTimelineData(
+        {
+          mode: "exact",
+          startAt: "2026-07-31T17:00:00Z",
+          peakAt: null,
+          endAt: "2026-08-02T17:00:00Z",
+        },
+        "Europe/Moscow",
+      ),
+    ).toEqual({
+      startLabel: "31 июля",
+      endLabel: "2 августа",
+      peakLabel: null,
+      peakPercent: null,
+    });
+
+    expect(
+      formatPeakTimelineData({
+        mode: "exact",
+        start: "09:00",
+        peak: null,
+        end: "18:00",
+      }),
+    ).toEqual({
+      startLabel: "09:00",
+      endLabel: "18:00",
+      peakLabel: null,
+      peakPercent: null,
+    });
+  });
+
+  it("resolves dual sphere verdict from mixed polarities or explicit payload overrides", () => {
+    expect(
+      resolveSphereVerdict(
+        "work",
+        [
+          { polarity: "supportive" },
+          { polarity: "tense" },
+        ],
+        [],
+      ),
+    ).toBe("dual");
+
+    expect(
+      resolveSphereVerdict(
+        "finance",
+        [{ polarity: "supportive" }],
+        [],
+        {
+          ...quietSteady,
+          sphereVerdicts: { finance: "dual" },
+        } as unknown as TodayConvergencePayload,
+      ),
+    ).toBe("dual");
+
+    expect(resolveSphereVerdict("health", [{ polarity: "supportive" }], [])).toBe("supportive");
+    expect(resolveSphereVerdict("empty", [], [])).toBeNull();
+  });
+
+  it("calculates bounded cycle progress percentages cleanly", () => {
+    expect(calculateCycleProgress("2026-01-01", "2026-12-31", "2026-07-02")).toEqual({
+      percent: 50,
+      activeFrom: "2026-01-01",
+      activeUntil: "2026-12-31",
+      untilLabel: "31 декабря 2026",
+    });
+    expect(calculateCycleProgress("2026-07-01", "2026-08-01", "2026-09-01")?.percent).toBe(100);
+    expect(calculateCycleProgress("2026-07-01", "2026-08-01", "2026-06-15")?.percent).toBe(0);
+    expect(calculateCycleProgress("2026-08-01", "2026-07-01", "2026-07-15")).toBeNull();
+    expect(calculateCycleProgress(null, "2026-08-01", "2026-07-15")).toBeNull();
+  });
+});
+// END_BLOCK: DEFENSIVE_ADDITIVES

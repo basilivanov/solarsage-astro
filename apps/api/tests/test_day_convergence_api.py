@@ -25,7 +25,8 @@
 #   - FULL_PATH: cold publish, pending, ready cache hit, and warm no-call behavior.
 #   - ACCESS_MATRIX: preview teaser and locked empty envelope.
 #   - FAILURE_PATH: unavailable calculation and background exception completion.
-#   - RETRY_SINGLE_FLIGHT: retry-after, due retry, ready no-op, and concurrent claims.
+#   - RETRY_SINGLE_FLIGHT: retry-after, due retry, force retry, ready no-op, and concurrent claims.
+#   - DAILY_RHYTHM: Moon background and optional natal house visibility per birth-time/access mode.
 #   - VALIDATION: auth, date, timezone, and onboarding boundaries.
 # owned_tests:
 #   - self
@@ -1129,7 +1130,313 @@ async def test_two_parallel_retries_have_one_claim_and_one_provider_call(
     assert sorted(response.status_code for response in responses) == [200, 202]
     assert acquire_calls == 2
     assert generate.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_manual_retry_query_param_bypasses_cooldown_only_on_post_retry(
+    async_client, db_session, make_initdata, monkeypatch
+) -> None:
+    user = await _login_onboarded_user(async_client, db_session, make_initdata, user_id=60130)
+    snapshot = _snapshot(user.id)
+    _install_access(monkeypatch, "full")
+    _install_profile_hash(monkeypatch)
+    _install_current_snapshot(monkeypatch, snapshot)
+
+    future_retry = datetime.now(UTC) + timedelta(minutes=5)
+    state: dict[str, object] = {"status": "unavailable", "force_retry_args": [], "claim": _claim(snapshot)}
+
+    async def acquire(_self, _snapshot_id, _prompt_version, now, lease_duration, *, force_retry: bool = False):
+        state["force_retry_args"].append(force_retry)
+        if state["status"] == "unavailable" and not force_retry and future_retry > now:
+            return NarrativeLeaseSkip(
+                state["claim"].narrative_id,
+                snapshot.id,
+                PROMPT_VERSION,
+                "unavailable",
+                "cooldown",
+                future_retry,
+            )
+        state["status"] = "pending"
+        return state["claim"]
+
+    monkeypatch.setattr("app.api.day.TodayNarrativeLeaseService.acquire", acquire)
+    monkeypatch.setattr(
+        "app.api.day.TodayNarrativeLeaseService.load",
+        AsyncMock(side_effect=lambda *_args: _narrative(snapshot, str(state["status"]))),
+    )
+    monkeypatch.setattr(
+        "app.api.day.TodayNarrativeLeaseService.complete_ready",
+        AsyncMock(return_value=NarrativeLeaseCompletion(outcome="completed")),
+    )
+    generate = AsyncMock(
+        return_value=TodayNarrativeSuccess(content_json={}, output_tokens=1, latency_ms=1)
+    )
+    monkeypatch.setattr("app.api.day.generate_today_narrative", generate)
+
+    # GET ?retry=1 must NOT trigger force_retry or enqueue an extra LLM attempt.
+    get_response = await async_client.get(f"/api/day/{TARGET_DATE.isoformat()}?retry=1")
+    assert get_response.status_code == 200, get_response.text
+    assert get_response.json()["contentState"] == "unavailable"
+    assert state["force_retry_args"] == [False]
+    assert generate.await_count == 0
+
+    # POST /retry?retry=1 triggers force_retry=True with single-flight claim.
+    post_response = await async_client.post(f"/api/day/{TARGET_DATE.isoformat()}/retry?retry=1")
+    assert post_response.status_code == 200, post_response.text
+    assert post_response.json()["contentState"] == "pending"
+    assert state["force_retry_args"] == [False, True]
+    assert generate.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["get", "post"])
+async def test_manual_retry_query_param_keeps_in_flight_concurrency_guard(
+    async_client, db_session, make_initdata, monkeypatch, method: str
+) -> None:
+    user = await _login_onboarded_user(async_client, db_session, make_initdata, user_id=60132 if method == "get" else 60133)
+    snapshot = _snapshot(user.id)
+    _install_access(monkeypatch, "full")
+    _install_profile_hash(monkeypatch)
+    _install_current_snapshot(monkeypatch, snapshot)
+
+    lease_until = datetime.now(UTC) + timedelta(seconds=30)
+    pending = NarrativeLeaseSkip(uuid4(), snapshot.id, PROMPT_VERSION, "pending", "in_flight", lease_until)
+    acquire = AsyncMock(return_value=pending)
+    load = AsyncMock(return_value=_narrative(snapshot, "pending"))
+    generate = AsyncMock()
+    monkeypatch.setattr("app.api.day.TodayNarrativeLeaseService.acquire", acquire)
+    monkeypatch.setattr("app.api.day.TodayNarrativeLeaseService.load", load)
+    monkeypatch.setattr("app.api.day.generate_today_narrative", generate)
+
+    if method == "get":
+        response = await async_client.get(f"/api/day/{TARGET_DATE.isoformat()}?retry=1")
+        assert response.status_code == 200, response.text
+        assert acquire.await_args.kwargs["force_retry"] is False
+    else:
+        response = await async_client.post(f"/api/day/{TARGET_DATE.isoformat()}/retry?retry=1")
+        assert response.status_code == 202, response.text
+        assert int(response.headers["retry-after"]) >= 1
+        assert acquire.await_args.kwargs["force_retry"] is True
+
+    assert response.json()["contentState"] == "pending"
+    generate.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_post_retry_rate_limits_rapid_force_retry_and_respects_max_attempts(
+    async_client, db_session, make_initdata, monkeypatch
+) -> None:
+    user = await _login_onboarded_user(async_client, db_session, make_initdata, user_id=60135)
+    snapshot = _snapshot(user.id)
+    _install_access(monkeypatch, "full")
+    _install_profile_hash(monkeypatch)
+    _install_current_snapshot(monkeypatch, snapshot)
+
+    recent_failure = datetime.now(UTC)
+    cooldown_retry = recent_failure + timedelta(seconds=12)
+    acquire = AsyncMock(
+        side_effect=[
+            NarrativeLeaseSkip(uuid4(), snapshot.id, PROMPT_VERSION, "unavailable", "cooldown", cooldown_retry),
+            NarrativeLeaseSkip(uuid4(), snapshot.id, PROMPT_VERSION, "unavailable", "exhausted", None),
+        ]
+    )
+    load = AsyncMock(return_value=_narrative(snapshot, "unavailable"))
+    generate = AsyncMock()
+    monkeypatch.setattr("app.api.day.TodayNarrativeLeaseService.acquire", acquire)
+    monkeypatch.setattr("app.api.day.TodayNarrativeLeaseService.load", load)
+    monkeypatch.setattr("app.api.day.generate_today_narrative", generate)
+
+    throttled = await async_client.post(f"/api/day/{TARGET_DATE.isoformat()}/retry?retry=1")
+    assert throttled.status_code == 202, throttled.text
+    assert 1 <= int(throttled.headers["retry-after"]) <= 15
+    assert throttled.json()["contentState"] == "unavailable"
+
+    exhausted = await async_client.post(f"/api/day/{TARGET_DATE.isoformat()}/retry?retry=1")
+    assert exhausted.status_code == 200, exhausted.text
+    assert exhausted.json()["contentState"] == "unavailable"
+    generate.assert_not_awaited()
 # END_BLOCK: RETRY_SINGLE_FLIGHT
+
+
+# START_BLOCK: DAILY_RHYTHM
+@pytest.mark.asyncio
+async def test_full_day_populates_daily_rhythm_with_natal_house_only_for_exact_birth_time(
+    async_client, db_session, make_initdata, monkeypatch
+) -> None:
+    user = await _login_onboarded_user(async_client, db_session, make_initdata, user_id=60134)
+    await db_session.execute(
+        update(UserProfile).where(UserProfile.user_id == user.id).values(gender="female")
+    )
+    await db_session.commit()
+    profile = (
+        await db_session.execute(select(UserProfile).where(UserProfile.user_id == user.id))
+    ).scalar_one()
+    natal_ctx = NatalContextData(
+        angles=[NatalChartAngle(name="ASC", sign="Aries", degree=0.0, longitude=0.0)],
+        planets=[],
+        houses=[
+            NatalChartHouse(number=1, sign="Aries", degree=0.0, longitude=0.0),
+            NatalChartHouse(number=2, sign="Taurus", degree=0.0, longitude=30.0),
+            NatalChartHouse(number=3, sign="Gemini", degree=0.0, longitude=60.0),
+        ],
+        chart_ruler="MARS",
+    )
+    db_session.add(
+        NatalChartCache(
+            user_id=user.id,
+            profile_hash=NatalContextService.compute_profile_hash(profile),
+            engine_version=ENGINE_VERSION,
+            calculation_version=CALCULATION_VERSION,
+            house_system=HOUSE_SYSTEM_DEFAULT,
+            raw_chart_json="{}",
+            normalized_context_json=natal_ctx.model_dump_json(),
+            summary_json="{}",
+        )
+    )
+    await db_session.commit()
+
+    lunar_day_payload = {
+        "days": [
+            {
+                "date": TARGET_DATE.isoformat(),
+                "moon_sign": "taurus",
+                "moon_sign_ru": "Телец",
+                "moon_lon_noon": 45.0,
+                "phase_angle": 120.0,
+                "waxing": True,
+                "illumination": 0.75,
+                "is_voc_noon": False,
+                "voc_intervals": [],
+                "voc_fraction": 0.0,
+                "mercury_retro": False,
+            }
+        ]
+    }
+    get_lunar_window_mock = AsyncMock(return_value=lunar_day_payload)
+    monkeypatch.setattr(
+        "app.clients.solarsage_client.get_solarsage_client",
+        lambda: SimpleNamespace(get_lunar_window=get_lunar_window_mock),
+    )
+
+    snapshot = _snapshot(user.id)
+    snapshot.calculation_version = day_api.CALCULATION_VERSION
+    _install_access(monkeypatch, "full")
+    _install_profile_hash(monkeypatch)
+    _install_local_today(monkeypatch)
+    _install_current_snapshot(monkeypatch, snapshot)
+    _install_lease(monkeypatch, snapshot, initial_status="ready")
+
+    exact_res = await async_client.get(f"/api/day/{TARGET_DATE.isoformat()}")
+    assert exact_res.status_code == 200, exact_res.text
+    rhythm = exact_res.json()["dailyRhythm"]
+    assert rhythm == {
+        "moonSign": "Taurus",
+        "moonSignRu": "Телец",
+        "phaseName": "Растущая Луна",
+        "phaseIndex": 3,
+        "illuminationPct": 75.0,
+        "isVocNoon": False,
+        "natalHouse": 2,
+    }
+    assert get_lunar_window_mock.await_count == 1
+
+    # Repeated GET (e.g. pending polling) must reuse cached lunar facts and noon longitude
+    # without hitting sidecar /v1/lunar-window again.
+    repeated_res = await async_client.get(f"/api/day/{TARGET_DATE.isoformat()}")
+    assert repeated_res.status_code == 200, repeated_res.text
+    assert repeated_res.json()["dailyRhythm"] == rhythm
+    assert get_lunar_window_mock.await_count == 1
+
+    # Bucket birth time must suppress natalHouse while still returning lunar rhythm.
+    await db_session.execute(
+        update(UserProfile)
+        .where(UserProfile.user_id == user.id)
+        .values(birth_time=None, birth_time_mode="bucket", birth_time_bucket="morning")
+    )
+    await db_session.commit()
+    bucket_snapshot = _snapshot(user.id)
+    bucket_snapshot.calculation_version = day_api.CALCULATION_VERSION
+    bucket_snapshot.birth_time_mode = "bucket"
+    bucket_snapshot.birth_time_range = {"start": "06:00", "end": "12:00"}
+    bucket_snapshot.canonical_input_json["birth_time"] = {
+        "mode": "bucket",
+        "bucket": "morning",
+        "range": {"start": "06:00", "end": "12:00"},
+        "capabilities": {
+            "houses": False,
+            "angles": False,
+            "lots": False,
+            "exact_timing": False,
+        },
+    }
+    bucket_snapshot.canonical_input_json["factor_units"][0]["exact_at"] = "2026-07-31T15:40:00+03:00"
+    _install_current_snapshot(monkeypatch, bucket_snapshot)
+    _install_lease(monkeypatch, bucket_snapshot, initial_status="ready")
+
+    bucket_res = await async_client.get(f"/api/day/{TARGET_DATE.isoformat()}")
+    assert bucket_res.status_code == 200, bucket_res.text
+    bucket_rhythm = bucket_res.json()["dailyRhythm"]
+    assert bucket_rhythm is not None
+    assert bucket_rhythm["moonSign"] == "Taurus"
+    assert bucket_rhythm["phaseIndex"] == 3
+    assert bucket_rhythm["natalHouse"] is None
+    assert get_lunar_window_mock.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_full_day_degrades_lunar_to_synodic_fallback_when_sidecar_fails(
+    async_client, db_session, make_initdata, monkeypatch
+) -> None:
+    user = await _login_onboarded_user(async_client, db_session, make_initdata, user_id=60136)
+    monkeypatch.setattr(
+        "app.clients.solarsage_client.get_solarsage_client",
+        lambda: SimpleNamespace(
+            get_lunar_window=AsyncMock(side_effect=RuntimeError("sidecar offline"))
+        ),
+    )
+
+    snapshot = _snapshot(user.id)
+    snapshot.calculation_version = day_api.CALCULATION_VERSION
+    _install_access(monkeypatch, "full")
+    _install_profile_hash(monkeypatch)
+    _install_local_today(monkeypatch)
+    _install_current_snapshot(monkeypatch, snapshot)
+    _install_lease(monkeypatch, snapshot, initial_status="ready")
+
+    response = await async_client.get(f"/api/day/{TARGET_DATE.isoformat()}")
+    assert response.status_code == 200, response.text
+    rhythm = response.json()["dailyRhythm"]
+    assert rhythm is not None
+    assert rhythm["moonSign"]
+    assert rhythm["moonSignRu"]
+    assert rhythm["phaseName"]
+    assert 0.0 <= rhythm["illuminationPct"] <= 100.0
+    assert rhythm["isVocNoon"] is None
+    assert rhythm["natalHouse"] is None
+
+
+@pytest.mark.asyncio
+async def test_preview_and_locked_do_not_call_lunar_sidecar_and_keep_daily_rhythm_none(
+    async_client, db_session, make_initdata, monkeypatch
+) -> None:
+    user = await _login_onboarded_user(async_client, db_session, make_initdata, user_id=60135)
+    snapshot = _snapshot(user.id)
+    _install_profile_hash(monkeypatch)
+    _install_current_snapshot(monkeypatch, snapshot)
+    lunar_mock = AsyncMock(side_effect=AssertionError("lunar service called on restricted state"))
+    monkeypatch.setattr("app.api.day.LunarFactsService.facts_for_window", lunar_mock)
+
+    _install_access(monkeypatch, "preview")
+    preview_res = await async_client.get(f"/api/day/{TARGET_DATE.isoformat()}")
+    assert preview_res.status_code == 200, preview_res.text
+    assert preview_res.json()["dailyRhythm"] is None
+
+    _install_access(monkeypatch, "locked")
+    locked_res = await async_client.get(f"/api/day/{TARGET_DATE.isoformat()}")
+    assert locked_res.status_code == 200, locked_res.text
+    assert locked_res.json()["dailyRhythm"] is None
+    lunar_mock.assert_not_awaited()
+# END_BLOCK: DAILY_RHYTHM
 
 
 # START_BLOCK: VALIDATION

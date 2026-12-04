@@ -47,6 +47,7 @@
 # public_entrypoints:
 #   - LunarFactsService.facts_for_window
 #   - LunarFactsService.facts_for_date
+#   - LunarFactsService.moon_lon_for_date
 #   - LunarFactsService.clear_cache
 #   - clear_lunar_facts_cache
 # semantic_blocks:
@@ -82,7 +83,7 @@ LUNAR_SIDECAR_TIMEOUT_SECONDS = 5.0
 NEW_MOON_EPOCH = datetime(2000, 1, 6, 18, 14, tzinfo=UTC)
 SYNODIC_MONTH_DAYS = 29.530588853
 
-_LUNAR_FACTS_CACHE: OrderedDict[Date, CalendarLunarFields] = OrderedDict()
+_LUNAR_FACTS_CACHE: OrderedDict[Date, _CachedLunarDay] = OrderedDict()
 _LUNAR_IN_FLIGHT: WeakKeyDictionary[
     asyncio.AbstractEventLoop,
     dict[tuple[Date, Date], asyncio.Future[_ChunkFlightOutcome]],
@@ -127,6 +128,12 @@ class LunarPosition:
     phase_index: int
     sign_index: int
     moon_longitude_in_sign: float
+
+
+@dataclass(frozen=True)
+class _CachedLunarDay:
+    fields: CalendarLunarFields
+    moon_lon: float | None = None
 
 
 @dataclass(frozen=True)
@@ -179,15 +186,20 @@ def _release_in_flight_future(
     _prune_closed_in_flight_loops()
 
 
-def _cache_get(target_date: Date) -> CalendarLunarFields | None:
+def _cache_entry_get(target_date: Date) -> _CachedLunarDay | None:
     cached = _LUNAR_FACTS_CACHE.get(target_date)
     if cached is not None:
         _LUNAR_FACTS_CACHE.move_to_end(target_date)
     return cached
 
 
-def _cache_put(target_date: Date, fields: CalendarLunarFields) -> None:
-    _LUNAR_FACTS_CACHE[target_date] = fields
+def _cache_get(target_date: Date) -> CalendarLunarFields | None:
+    cached = _cache_entry_get(target_date)
+    return cached.fields if cached is not None else None
+
+
+def _cache_put(target_date: Date, fields: CalendarLunarFields, moon_lon: float | None = None) -> None:
+    _LUNAR_FACTS_CACHE[target_date] = _CachedLunarDay(fields=fields, moon_lon=moon_lon)
     _LUNAR_FACTS_CACHE.move_to_end(target_date)
     while len(_LUNAR_FACTS_CACHE) > LUNAR_FACTS_CACHE_MAX_SIZE:
         _LUNAR_FACTS_CACHE.popitem(last=False)
@@ -425,13 +437,13 @@ class LunarFactsService:
                             aborted = True
                             break
 
-                        chunk_days, missing_days, rejected_count = self._parse_sidecar_chunk_days(
+                        chunk_days, chunk_moon_lons, missing_days, rejected_count = self._parse_sidecar_chunk_days(
                             raw_days,
                             chunk_start=chunk_start,
                             chunk_end=chunk_end,
                         )
                         for day_date, fields in chunk_days.items():
-                            _cache_put(day_date, fields)
+                            _cache_put(day_date, fields, chunk_moon_lons.get(day_date))
                             if start_date <= day_date <= end_date:
                                 results[day_date] = fields
 
@@ -466,14 +478,32 @@ class LunarFactsService:
 
         return results
 
+    async def moon_lon_for_date(self, target_date: Date) -> float | None:
+        # START_FUNCTION_CONTRACT: F-M-LUNAR-FACTS-SERVICE.moon_lon_for_date
+        # purpose: Return cached noon lunar longitude (0..360 deg) for target_date,
+        #   populating from /v1/lunar-window via facts_for_window only on cache miss.
+        # inputs: target_date (Date).
+        # returns: normalized float in [0, 360) or None when unavailable.
+        # side_effects: reads/populates unified _LUNAR_FACTS_CACHE via facts_for_window.
+        # emitted_logs: emits facts_for_window structured warnings when sidecar degrades.
+        # error_behavior: delegates to fail-safe facts_for_window and returns None when unavailable.
+        # END_FUNCTION_CONTRACT: F-M-LUNAR-FACTS-SERVICE.moon_lon_for_date
+        entry = _cache_entry_get(target_date)
+        if entry is not None:
+            return entry.moon_lon
+        await self.facts_for_window(target_date, target_date)
+        entry = _cache_entry_get(target_date)
+        return entry.moon_lon if entry is not None else None
+
     def _parse_sidecar_chunk_days(
         self,
         raw_days: Sequence[Any],
         *,
         chunk_start: Date,
         chunk_end: Date,
-    ) -> tuple[dict[Date, CalendarLunarFields], int, int]:
+    ) -> tuple[dict[Date, CalendarLunarFields], dict[Date, float | None], int, int]:
         chunk_days: dict[Date, CalendarLunarFields] = {}
+        chunk_moon_lons: dict[Date, float | None] = {}
         conflicted_dates: set[Date] = set()
         rejected_count = 0
 
@@ -497,23 +527,47 @@ class LunarFactsService:
             parsed = self._fields_from_sidecar_day(entry)
             if parsed is None:
                 chunk_days.pop(day_date, None)
+                chunk_moon_lons.pop(day_date, None)
                 conflicted_dates.add(day_date)
                 rejected_count += 1
                 continue
 
             _parsed_date, fields = parsed
+            moon_lon = self._moon_lon_from_sidecar_day(entry)
             existing = chunk_days.get(day_date)
-            if existing is not None and existing != fields:
+            if existing is not None and (
+                existing != fields or chunk_moon_lons.get(day_date) != moon_lon
+            ):
                 chunk_days.pop(day_date, None)
+                chunk_moon_lons.pop(day_date, None)
                 conflicted_dates.add(day_date)
                 rejected_count += 1
                 continue
 
             chunk_days[day_date] = fields
+            chunk_moon_lons[day_date] = moon_lon
 
         expected_days = (chunk_end - chunk_start).days + 1
         missing_days = expected_days - len(chunk_days)
-        return chunk_days, missing_days, rejected_count
+        return chunk_days, chunk_moon_lons, missing_days, rejected_count
+
+    @staticmethod
+    def _moon_lon_from_sidecar_day(entry: Any) -> float | None:
+        if not isinstance(entry, Mapping):
+            return None
+        raw_lon = entry.get("moon_lon_noon")
+        if isinstance(raw_lon, bool) or not isinstance(raw_lon, (int, float)):
+            return None
+        try:
+            moon_lon = float(raw_lon)
+        except (OverflowError, TypeError, ValueError):
+            return None
+        if not isfinite(moon_lon):
+            return None
+        norm_lon = moon_lon % 360.0
+        if norm_lon >= 360.0:
+            norm_lon = 0.0
+        return norm_lon
 
     def _fields_from_sidecar_day(self, entry: Any) -> tuple[Date, CalendarLunarFields] | None:
         if not isinstance(entry, Mapping):

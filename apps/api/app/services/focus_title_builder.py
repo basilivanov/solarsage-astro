@@ -5,7 +5,7 @@
 # ############################################################################
 
 # START_MODULE_CONTRACT: M-FOCUS-TITLE-BUILDER
-# purpose: Build deterministic human titles ("Марс напротив твоего Нептуна") and technical titles without raw prefixes or machine keys (§2 of C2 TZ), including correctly declined angles and lots.
+# purpose: Build deterministic human titles ("Марс напротив твоего Нептуна", "Солнце усиливает твой Марс") and technical titles without raw prefixes or machine keys (§2 of C2 TZ), including polarity-aware conjunctions and correctly declined angles and lots.
 # owns:
 #   - apps/api/app/services/focus_title_builder.py
 # inputs: factor (TodayFactor | dict | Any)
@@ -83,6 +83,23 @@ PLANET_GENITIVE_RU: dict[str, str] = {
     "SOUTH_NODE": "Южного узла",
 }
 
+PLANET_ACCUSATIVE_RU: dict[str, str] = {
+    "SUN": "Солнце",
+    "MOON": "Луну",
+    "MERCURY": "Меркурий",
+    "VENUS": "Венеру",
+    "MARS": "Марс",
+    "JUPITER": "Юпитер",
+    "SATURN": "Сатурн",
+    "URANUS": "Уран",
+    "NEPTUNE": "Нептун",
+    "PLUTO": "Плутон",
+    "LILITH": "Лилит",
+    "SELENA": "Селену",
+    "NORTH_NODE": "Северный узел",
+    "SOUTH_NODE": "Южный узел",
+}
+
 _POINT_ALIASES: dict[str, str] = {
     "NORTHNODE": "NORTH_NODE",
     "NORTH NODE": "NORTH_NODE",
@@ -97,12 +114,12 @@ _FEMININE_TARGET_POINTS: frozenset[str] = frozenset({
     "VENUS",
 })
 
-_FEMININE_SOURCE_POINTS: frozenset[str] = frozenset({
-    "MOON",
-    "VENUS",
-    "LILITH",
-    "SELENA",
-})
+_CONJUNCTION_VERBS_BY_POLARITY: dict[str, str] = {
+    "supportive": "усиливает",
+    "tense": "обостряет",
+    "mixed": "активирует",
+    "neutral": "активирует",
+}
 
 
 def _normalize_point_key(raw: object) -> str:
@@ -138,6 +155,14 @@ ANGLE_INSTRUMENTAL_RU: dict[str, str] = {
     "DSC": "Десцендентом",
 }
 
+ANGLE_ACCUSATIVE_RU: dict[str, str] = {
+    "ASC": "Асцендент",
+    "MC": "Меридиан",
+    "IC": "Надир",
+    "DESC": "Десцендент",
+    "DSC": "Десцендент",
+}
+
 LOT_LABELS_RU: dict[str, str] = {
     "FORTUNE": "Фортуны",
     "SPIRIT": "Духа",
@@ -159,6 +184,10 @@ LOT_INSTRUMENTAL_RU: dict[str, str] = {
 
 LOT_GENITIVE_RU: dict[str, str] = {
     key: f"жребия {label}" for key, label in LOT_LABELS_RU.items()
+}
+
+LOT_ACCUSATIVE_RU: dict[str, str] = {
+    key: f"жребий {label}" for key, label in LOT_LABELS_RU.items()
 }
 
 HOUSE_ORDINAL_RU: dict[int, str] = {
@@ -200,9 +229,11 @@ def build_event_title(factor: Any) -> tuple[str, str | None]:
         tgt_nom = LOT_NOMINATIVE_RU.get(tgt_clean, "жребий")
         tgt_inst = LOT_INSTRUMENTAL_RU.get(tgt_clean, "жребием")
         tgt_gen = LOT_GENITIVE_RU.get(tgt_clean, "жребия")
+        tgt_acc = LOT_ACCUSATIVE_RU.get(tgt_clean, "жребий")
     else:
         tgt_inst = ANGLE_INSTRUMENTAL_RU.get(tgt_clean) or PLANET_INSTRUMENTAL_RU.get(tgt_clean, tgt_clean)
         tgt_gen = ANGLE_LABELS_RU.get(tgt_clean) or PLANET_GENITIVE_RU.get(tgt_clean, tgt_clean)
+        tgt_acc = ANGLE_ACCUSATIVE_RU.get(tgt_clean) or PLANET_ACCUSATIVE_RU.get(tgt_clean, tgt_nom)
 
     # 1. Slow layers (firdar / profection / return)
     semantic_lower = str(_get_field(factor, "semantic_key") or "").lower()
@@ -253,13 +284,15 @@ def build_event_title(factor: Any) -> tuple[str, str | None]:
         elif asp_raw in ("trine", "sextile", "semi_sextile"):
             human = f"{src_nom} в гармонии с {poss_inst} {tgt_inst}"
         elif asp_raw == "conjunction":
-            if src_clean in _FEMININE_SOURCE_POINTS:
-                conj_verb = "сошлась"
-            elif src_clean == "SUN":
-                conj_verb = "сошлось"
+            polarity = str(_get_field(factor, "polarity") or "").strip().casefold()
+            conj_verb = _CONJUNCTION_VERBS_BY_POLARITY.get(polarity, "активирует")
+            if is_fem_target:
+                poss_acc = "твою"
+            elif tgt_clean == "SUN" and target_type != "lot":
+                poss_acc = "твоё"
             else:
-                conj_verb = "сошёлся"
-            human = f"{src_nom} {conj_verb} с {poss_inst} {tgt_inst}"
+                poss_acc = "твой"
+            human = f"{src_nom} {conj_verb} {poss_acc} {tgt_acc}"
         else:
             human = f"{src_nom} {asp_ru} {tgt_nom}"
 

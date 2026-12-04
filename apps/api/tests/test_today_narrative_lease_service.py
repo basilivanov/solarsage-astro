@@ -106,6 +106,7 @@ def narrative(
     lease_until: datetime | None = NOW + DURATION,
     next_retry_at: datetime | None = None,
     last_error_code: str | None = None,
+    updated_at: datetime | None = None,
 ) -> TodaySnapshotNarrative:
     return TodaySnapshotNarrative(
         id=NARRATIVE_ID,
@@ -117,6 +118,7 @@ def narrative(
         lease_until=lease_until,
         next_retry_at=next_retry_at,
         last_error_code=last_error_code,
+        updated_at=updated_at,
     )
 
 
@@ -297,6 +299,76 @@ async def test_due_unavailable_corrupted_content_fails_closed_without_mutation_o
 
 
 @pytest.mark.asyncio
+async def test_force_retry_bypasses_unavailable_cooldown_and_clears_error_fields() -> None:
+    stored = narrative(
+        "unavailable",
+        attempt_count=1,
+        lease_until=None,
+        next_retry_at=NOW + DURATION,
+        last_error_code="provider.timeout",
+    )
+    session = FakeSession(responses=[scalar(snapshot()), scalar(None), scalar(stored)])
+
+    result = await TodayNarrativeLeaseService(session).acquire(
+        SNAPSHOT_ID, PROMPT_VERSION, NOW, DURATION, force_retry=True
+    )
+
+    assert isinstance(result, NarrativeLeaseClaim)
+    assert result.outcome == "retry"
+    assert result.attempt_count == 2
+    assert result.lease_until == NOW + DURATION
+    assert stored.status == "pending"
+    assert stored.content_json is None
+    assert stored.lease_until == NOW + DURATION
+    assert stored.next_retry_at is None
+    assert stored.last_error_code is None
+    assert session.commit_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored", "expected_status", "expected_reason", "expected_retry_at"),
+    [
+        (narrative("pending", lease_until=NOW + DURATION), "pending", "in_flight", NOW + DURATION),
+        (narrative("ready", content_json={"summary": "ok"}, lease_until=None), "ready", "ready", None),
+        (narrative("unavailable", lease_until=None, next_retry_at=None, last_error_code="provider.timeout"), "unavailable", "exhausted", None),
+    ],
+)
+async def test_force_retry_still_preserves_in_flight_ready_and_exhausted_guards(
+    stored, expected_status, expected_reason, expected_retry_at
+) -> None:
+    session = FakeSession(responses=[scalar(snapshot()), scalar(None), scalar(stored)])
+
+    result = await TodayNarrativeLeaseService(session).acquire(
+        SNAPSHOT_ID, PROMPT_VERSION, NOW, DURATION, force_retry=True
+    )
+
+    assert result == NarrativeLeaseSkip(
+        narrative_id=NARRATIVE_ID,
+        snapshot_id=SNAPSHOT_ID,
+        prompt_version=PROMPT_VERSION,
+        status=expected_status,
+        reason=expected_reason,
+        retry_at=expected_retry_at,
+    )
+    assert session.commit_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_force_retry", ["1", 1, None])
+async def test_acquire_rejects_non_bool_force_retry_before_sql(bad_force_retry) -> None:
+    session = FakeSession()
+
+    with pytest.raises(TypeError, match="force_retry"):
+        await TodayNarrativeLeaseService(session).acquire(
+            SNAPSHOT_ID, PROMPT_VERSION, NOW, DURATION, force_retry=bad_force_retry
+        )
+
+    assert session.statements == []
+    assert session.commit_count == 0
+
+
+@pytest.mark.asyncio
 async def test_ready_completion_is_cas_and_stores_a_deep_copy(monkeypatch) -> None:
     events = []
     monkeypatch.setattr(
@@ -457,3 +529,94 @@ async def test_sqlalchemy_failure_rolls_back_with_stable_reason_and_no_raw_error
     assert events[0][1]["error"] == {"type": "OperationalError"}
     assert "secret" not in json.dumps(events)
     assert "raw provider body" not in json.dumps(events)
+
+
+@pytest.mark.asyncio
+async def test_force_retry_enforces_manual_cooldown_interval_then_allows_retry() -> None:
+    stored = narrative(
+        "unavailable",
+        attempt_count=1,
+        lease_until=None,
+        next_retry_at=NOW + DURATION,
+        last_error_code="provider.timeout",
+        updated_at=NOW,
+    )
+    too_soon = FakeSession(responses=[scalar(snapshot()), scalar(None), scalar(stored)])
+    blocked = await TodayNarrativeLeaseService(too_soon).acquire(
+        SNAPSHOT_ID,
+        PROMPT_VERSION,
+        NOW + timedelta(seconds=5),
+        DURATION,
+        force_retry=True,
+    )
+    assert blocked == NarrativeLeaseSkip(
+        narrative_id=NARRATIVE_ID,
+        snapshot_id=SNAPSHOT_ID,
+        prompt_version=PROMPT_VERSION,
+        status="unavailable",
+        reason="cooldown",
+        retry_at=NOW + timedelta(seconds=15),
+    )
+    assert stored.attempt_count == 1
+    assert stored.status == "unavailable"
+
+    eligible = FakeSession(responses=[scalar(snapshot()), scalar(None), scalar(stored)])
+    claimed = await TodayNarrativeLeaseService(eligible).acquire(
+        SNAPSHOT_ID,
+        PROMPT_VERSION,
+        NOW + timedelta(seconds=15),
+        DURATION,
+        force_retry=True,
+    )
+    assert isinstance(claimed, NarrativeLeaseClaim)
+    assert claimed.outcome == "retry"
+    assert claimed.attempt_count == 2
+
+
+@pytest.mark.asyncio
+async def test_acquire_stops_at_max_attempts_for_unavailable_and_expired_pending() -> None:
+    unavailable_max = narrative(
+        "unavailable",
+        attempt_count=5,
+        lease_until=None,
+        next_retry_at=NOW + DURATION,
+        last_error_code="provider.timeout",
+        updated_at=NOW - timedelta(minutes=1),
+    )
+    s1 = FakeSession(responses=[scalar(snapshot()), scalar(None), scalar(unavailable_max)])
+    res1 = await TodayNarrativeLeaseService(s1).acquire(
+        SNAPSHOT_ID, PROMPT_VERSION, NOW, DURATION, force_retry=True
+    )
+    assert res1 == NarrativeLeaseSkip(
+        narrative_id=NARRATIVE_ID,
+        snapshot_id=SNAPSHOT_ID,
+        prompt_version=PROMPT_VERSION,
+        status="unavailable",
+        reason="exhausted",
+        retry_at=None,
+    )
+    assert unavailable_max.attempt_count == 5
+    assert unavailable_max.next_retry_at is None
+
+    pending_max = narrative(
+        "pending",
+        attempt_count=5,
+        lease_until=NOW - timedelta(seconds=1),
+        updated_at=NOW - timedelta(minutes=6),
+    )
+    s2 = FakeSession(responses=[scalar(snapshot()), scalar(None), scalar(pending_max)])
+    res2 = await TodayNarrativeLeaseService(s2).acquire(
+        SNAPSHOT_ID, PROMPT_VERSION, NOW, DURATION
+    )
+    assert res2 == NarrativeLeaseSkip(
+        narrative_id=NARRATIVE_ID,
+        snapshot_id=SNAPSHOT_ID,
+        prompt_version=PROMPT_VERSION,
+        status="unavailable",
+        reason="exhausted",
+        retry_at=None,
+    )
+    assert pending_max.status == "unavailable"
+    assert pending_max.lease_until is None
+    assert pending_max.next_retry_at is None
+    assert pending_max.attempt_count == 5

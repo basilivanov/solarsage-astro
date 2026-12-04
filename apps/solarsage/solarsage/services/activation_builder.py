@@ -1,7 +1,7 @@
 # ############################################################################
 # AI_HEADER: MODULE_SIDECAR_ACTIVATION_BUILDER — sidecar activation layer builder.
 # ROLE: High-precision transit (aspects + stations), profection, firdar, return,
-#       and eclipse activation extraction (al-2.0 / ss-calc-2.3.0).
+#       and eclipse activation extraction (al-2.0 / ss-calc-2.4.0).
 #       Supports transit_to_natal, transit_to_angle, planetary_station,
 #       annual_profection, firdar_major, firdar_minor, solar_return, and
 #       eclipse_window.
@@ -88,6 +88,7 @@ from solarsage.services.transit_timing import (
     TransitTimingError,
     TransitTimingResult,
     TransitTimingSolver,
+    find_exact_roots_in_window,
     signed_delta,
 )
 from solarsage.schemas.activation import ActivationLayer, ActivationEvidence
@@ -791,10 +792,6 @@ class _FictionalTimingSolver:
             lon, _ = self.get_point(jd, canonical)
             return abs(signed_delta(lon, selected_lon)) <= max_orb + 1e-9
 
-        def residual(jd: float) -> float:
-            lon, _ = self.get_point(jd, canonical)
-            return signed_delta(lon, selected_lon)
-
         backward_grid = self._get_grid(canonical, -1)
         back_idx = self._find_first_outside_index(
             canonical=canonical, direction=-1, selected_lon=selected_lon, max_orb=max_orb,
@@ -836,50 +833,12 @@ class _FictionalTimingSolver:
                 samples_set.add(sample_jd)
         samples_in_window = sorted(samples_set)
 
-        roots_jd: list[float] = []
-        for sjd in samples_in_window:
-            if abs(residual(sjd)) <= 1e-5:
-                roots_jd.append(sjd)
-
-        for idx in range(len(samples_in_window) - 1):
-            jd1 = samples_in_window[idx]
-            jd2 = samples_in_window[idx + 1]
-            res1 = residual(jd1)
-            res2 = residual(jd2)
-            if res1 * res2 < 0:
-                lo, hi = jd1, jd2
-                for _ in range(64):
-                    if abs(hi - lo) * 86400.0 <= 1.0:
-                        break
-                    mid = 0.5 * (lo + hi)
-                    if residual(mid) * res1 < 0:
-                        hi = mid
-                    else:
-                        lo = mid
-                roots_jd.append(0.5 * (lo + hi))
-            else:
-                _, sp1 = self.get_point(jd1, canonical)
-                _, sp2 = self.get_point(jd2, canonical)
-                if sp1 * sp2 < 0:
-                    lo, hi = jd1, jd2
-                    for _ in range(64):
-                        if abs(hi - lo) * 86400.0 <= 1.0:
-                            break
-                        mid = 0.5 * (lo + hi)
-                        _, spm = self.get_point(mid, canonical)
-                        if spm * sp1 < 0:
-                            hi = mid
-                        else:
-                            lo = mid
-                    station_jd = 0.5 * (lo + hi)
-                    if abs(residual(station_jd)) <= 1e-5:
-                        roots_jd.append(station_jd)
-
-        roots_jd.sort()
-        deduped_roots: list[float] = []
-        for root in roots_jd:
-            if not deduped_roots or (root - deduped_roots[-1]) * 86400.0 > 120.0:
-                deduped_roots.append(root)
+        deduped_roots = find_exact_roots_in_window(
+            samples_in_window=samples_in_window,
+            get_position=lambda jd: self.get_point(jd, canonical),
+            selected_lon=selected_lon,
+            subdivide_step_days=(1.0 / 24.0) if canonical in ("NORTH_NODE", "SOUTH_NODE") else None,
+        )
 
         exact_hits_in_window = tuple(julian_day_to_utc_iso(r) for r in deduped_roots)
         exact_at_utc: str | None = None
@@ -1286,8 +1245,14 @@ def _append_transit_aspect_activations(
                     timing_error_code = e.code
                     warnings_list.append(f"transit_timing:{aid_for_warning}:{timing_error_code}")
 
-                if timing_result and timing_result.exact_at_utc:
-                    if _utc_iso_to_local_date(timing_result.exact_at_utc, target_tz) == target_local_date:
+                if timing_result:
+                    hits_to_check = timing_result.exact_hits_in_window or (
+                        (timing_result.exact_at_utc,) if timing_result.exact_at_utc else ()
+                    )
+                    if any(
+                        _utc_iso_to_local_date(hit_utc, target_tz) == target_local_date
+                        for hit_utc in hits_to_check
+                    ):
                         day_min_orb = 0.0
 
                 orb = round(diff_at_noon if diff_at_noon <= max_orb else day_min_orb, 4)

@@ -749,7 +749,19 @@ export const TodayConvergenceGroup = z.object({
     "study",
     "friends_goals",
   ]),
+  sphereVerdict: z
+    .union([z.enum(["supportive", "tense", "dual"]), z.null()])
+    .optional(),
   summary: z.union([TodayConvergenceSummary, z.null()]).optional(),
+});
+export const TodayConvergenceDailyRhythm = z.object({
+  illuminationPct: z.number().gte(0).lte(100),
+  isVocNoon: z.union([z.boolean(), z.null()]).optional(),
+  moonSign: z.string(),
+  moonSignRu: z.string(),
+  natalHouse: z.union([z.number(), z.null()]).optional(),
+  phaseIndex: z.union([z.number(), z.null()]).optional(),
+  phaseName: z.string(),
 });
 export const TodayConvergenceEventTime = z.object({
   end: z.union([z.string(), z.null()]).optional(),
@@ -767,6 +779,7 @@ export const TodayConvergenceEvent = z.object({
   evidenceLevel: z.enum(["high", "medium"]),
   facet: z.union([z.string(), z.null()]).optional(),
   id: z.string(),
+  intensity: z.union([z.number(), z.null()]).optional(),
   kind: z.string(),
   polarity: z.enum(["supportive", "tense", "mixed"]),
   sourceIds: z.array(z.string()).optional(),
@@ -784,6 +797,9 @@ export const TodayConvergenceEvent = z.object({
     "study",
     "friends_goals",
   ]),
+  sphereVerdict: z
+    .union([z.enum(["supportive", "tense", "dual"]), z.null()])
+    .optional(),
   time: TodayConvergenceEventTime,
   timescale: z
     .union([z.enum(["fast_hours", "medium_days", "slow_months"]), z.null()])
@@ -795,6 +811,7 @@ export const TodayConvergenceImpulse = z.object({
   eventId: z.string(),
   evidenceLevel: z.enum(["high", "medium"]),
   facet: z.union([z.string(), z.null()]).optional(),
+  intensity: z.union([z.number(), z.null()]).optional(),
   meaning: z.union([TodayConvergenceNarrativeClaim, z.null()]).optional(),
   polarity: z.enum(["supportive", "tense", "mixed"]),
   sphere: z.enum([
@@ -811,6 +828,9 @@ export const TodayConvergenceImpulse = z.object({
     "study",
     "friends_goals",
   ]),
+  sphereVerdict: z
+    .union([z.enum(["supportive", "tense", "dual"]), z.null()])
+    .optional(),
   summary: z.union([TodayConvergenceSummary, z.null()]).optional(),
   time: TodayConvergenceEventTime,
   timescale: z
@@ -841,6 +861,7 @@ export const TodayConvergenceMainEvent = z.object({
   evidenceLevel: z.enum(["high", "medium"]),
   facet: z.union([z.string(), z.null()]).optional(),
   id: z.string(),
+  intensity: z.union([z.number(), z.null()]).optional(),
   meaning: z.union([TodayConvergenceNarrativeClaim, z.null()]).optional(),
   polarity: z.enum(["supportive", "tense", "mixed"]),
   sphere: z.enum([
@@ -857,6 +878,9 @@ export const TodayConvergenceMainEvent = z.object({
     "study",
     "friends_goals",
   ]),
+  sphereVerdict: z
+    .union([z.enum(["supportive", "tense", "dual"]), z.null()])
+    .optional(),
   summary: z.union([TodayConvergenceSummary, z.null()]).optional(),
   time: TodayConvergenceEventTime,
   timescale: z
@@ -914,6 +938,7 @@ export const TodayConvergencePayload = z.object({
   calculationVersion: z.string().min(1),
   contentState: z.enum(["ready", "pending", "unavailable", "not_needed"]),
   convergences: z.array(TodayConvergenceGroup).max(3),
+  dailyRhythm: z.union([TodayConvergenceDailyRhythm, z.null()]).optional(),
   dayTone: z.union([
     z.enum(["steady", "supportive", "mixed", "tense"]),
     z.null(),
@@ -929,6 +954,9 @@ export const TodayConvergencePayload = z.object({
   publishedAt: z.union([z.string(), z.null()]),
   schemaVersion: z.literal(2),
   snapshotId: z.union([z.string(), z.null()]),
+  sphereVerdicts: z
+    .union([z.record(z.enum(["supportive", "tense", "dual"])), z.null()])
+    .optional(),
   state: z.union([
     z.enum(["convergence_today", "quiet_day", "unavailable"]),
     z.null(),
@@ -1091,6 +1119,7 @@ export const schemas = {
   TodayConvergenceNarrativeClaim,
   TodayConvergenceSummary,
   TodayConvergenceGroup,
+  TodayConvergenceDailyRhythm,
   TodayConvergenceEventTime,
   TodayConvergenceEvent,
   TodayConvergenceImpulse,

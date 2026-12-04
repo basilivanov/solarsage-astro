@@ -40,6 +40,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.schemas.today_convergence import (
+    TodayConvergenceDailyRhythm,
     TodayConvergenceEventTime,
     TodayConvergencePayload,
 )
@@ -583,3 +584,92 @@ def test_event_time_dst_rollback_compares_absolute_instants_in_utc_preserving_lo
                 "partOfDay": None,
             }
         )
+
+
+def test_daily_rhythm_sphere_verdict_and_intensity_are_optional_and_validated() -> None:
+    payload = _max_quiet_composition()
+    payload["dailyRhythm"] = {
+        "moonSign": "Taurus",
+        "moonSignRu": "Телец",
+        "phaseName": "Растущая Луна",
+        "illuminationPct": 64.0,
+        "isVocNoon": False,
+        "natalHouse": 10,
+    }
+    payload["sphereVerdicts"] = {"work": "dual", "documents": "tense"}
+    payload["mainEvent"]["intensity"] = 4
+    payload["mainEvent"]["sphereVerdict"] = "dual"
+    payload["impulses"][0]["intensity"] = 2
+    payload["impulses"][0]["sphereVerdict"] = "dual"
+    payload["events"][0]["intensity"] = 4
+    payload["events"][0]["sphereVerdict"] = "dual"
+
+    parsed = TodayConvergencePayload.model_validate(payload)
+    assert parsed.daily_rhythm == TodayConvergenceDailyRhythm(
+        moon_sign="Taurus",
+        moon_sign_ru="Телец",
+        phase_name="Растущая Луна",
+        illumination_pct=64.0,
+        is_voc_noon=False,
+        natal_house=10,
+    )
+    assert parsed.sphere_verdicts == {"work": "dual", "documents": "tense"}
+    assert parsed.main_event is not None and parsed.main_event.intensity == 4
+    assert parsed.main_event.sphere_verdict == "dual"
+    assert parsed.impulses[0].intensity == 2
+    assert parsed.events[0].intensity == 4
+
+    # Intensity bounds (1..5)
+    for bad_intensity in (0, 6):
+        bad = copy.deepcopy(payload)
+        bad["events"][0]["intensity"] = bad_intensity
+        invalid(bad, "less_than_equal|greater_than_equal")
+
+    # Unknown sphere key in sphereVerdicts
+    bad_sphere_map = copy.deepcopy(payload)
+    bad_sphere_map["sphereVerdicts"] = {"unknown_sphere": "dual"}
+    invalid(bad_sphere_map, "sphere_verdict_unknown_sphere")
+
+    # Invalid sphereVerdict enum
+    bad_verdict = copy.deepcopy(payload)
+    bad_verdict["mainEvent"]["sphereVerdict"] = "ambiguous"
+    invalid(bad_verdict, "literal_error")
+
+    # natalHouse forbidden when chart houses capability is False (bucket/unknown)
+    bucket_payload = fixture("today-convergence-unavailable.json")
+    bucket_payload["state"] = "quiet_day"
+    bucket_payload["dayTone"] = "steady"
+    bucket_payload["personal"] = True
+    bucket_payload["snapshotId"] = "snap-bucket-rhythm"
+    bucket_payload["publishedAt"] = "2026-07-31T00:00:00Z"
+    bucket_payload["contentState"] = "not_needed"
+    bucket_payload["periodContext"] = {
+        "id": "pcx_v1_no_strong_accent",
+        "kind": "no_strong_accent",
+        "sphere": None,
+        "title": "Ровный фон без сильного акцента",
+        "activeFrom": None,
+        "activeUntil": None,
+        "eventIds": [],
+    }
+    bucket_payload["dailyRhythm"] = {
+        "moonSign": "Taurus",
+        "moonSignRu": "Телец",
+        "phaseName": "Растущая Луна",
+        "illuminationPct": 64.0,
+        "isVocNoon": None,
+        "natalHouse": 10,
+    }
+    invalid(bucket_payload, "daily_rhythm_house_capability")
+
+    bucket_payload["dailyRhythm"]["natalHouse"] = None
+    assert TodayConvergencePayload.model_validate(bucket_payload).daily_rhythm is not None
+
+    # Forbidden on locked and unavailable
+    locked_with_rhythm = fixture("today-convergence-locked.json")
+    locked_with_rhythm["dailyRhythm"] = payload["dailyRhythm"]
+    invalid(locked_with_rhythm, "locked_projection_empty")
+
+    unavail_with_verdicts = fixture("today-convergence-unavailable.json")
+    unavail_with_verdicts["sphereVerdicts"] = {"work": "dual"}
+    invalid(unavail_with_verdicts, "unavailable_projection_empty")

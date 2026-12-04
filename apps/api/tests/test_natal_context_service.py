@@ -468,6 +468,66 @@ class TestContextDataStructure:
 
         assert len(context.dominants) > 0, "Context must have dominant planets"
 
+    @pytest.mark.asyncio
+    async def test_build_natal_context_forwards_chart_ruler_to_score_natal(
+        self, db: AsyncSession, user_with_profile
+    ):
+        """Regression (M1): exact timed builds pass chart_ruler into ScoringService.score_natal; cosmogram passes None."""
+        from app.services.scoring_service import ScoringService
+
+        user, profile = user_with_profile
+        service = NatalContextService(db)
+        timed_payload = {
+            **MOCK_SIDECAR_NATAL,
+            "chart_ruler": "mars",
+            "houses": [
+                {"number": i, "longitude": float((i - 1) * 30), "sign": "Aries" if i == 1 else "Taurus", "ruler": "Mars" if i == 1 else "Venus"}
+                for i in range(1, 13)
+            ],
+        }
+        recorded_rulers: list[str | None] = []
+        recorded_scores: list[dict[str, float]] = []
+        orig_score_natal = ScoringService.score_natal
+
+        def _spy_score_natal(self, signals, *, chart_ruler=None):
+            recorded_rulers.append(chart_ruler)
+            res = orig_score_natal(self, signals, chart_ruler=chart_ruler)
+            recorded_scores.append(dict(res.get("planet_scores", {})))
+            return res
+
+        with (
+            patch("app.services.natal_context_service.get_solarsage_client") as mock_factory,
+            patch.object(ScoringService, "score_natal", _spy_score_natal),
+        ):
+            mock_client = AsyncMock()
+            mock_client.get_natal.return_value = timed_payload
+            mock_factory.return_value = mock_client
+            timed_ctx = await service.get_or_build_natal_context(user.id)
+
+        assert recorded_rulers == ["MARS"]
+        assert timed_ctx.chart_ruler == "MARS"
+        assert "MARS" in timed_ctx.dominants
+        assert "MARS" in recorded_scores[0]
+
+        profile.birth_time_mode = "unknown"
+        profile.birth_time = None
+        await db.commit()
+        recorded_rulers.clear()
+        recorded_scores.clear()
+
+        with (
+            patch("app.services.natal_context_service.get_solarsage_client") as mock_factory,
+            patch.object(ScoringService, "score_natal", _spy_score_natal),
+        ):
+            mock_client = AsyncMock()
+            mock_client.get_natal.return_value = timed_payload
+            mock_factory.return_value = mock_client
+            cosmo_ctx = await service.get_or_build_natal_context(user.id)
+
+        assert recorded_rulers == [None]
+        assert cosmo_ctx.chart_ruler is None
+        assert recorded_scores[0].get("MARS", 0.0) >= 0.0
+
 
 # ══════════════════════════════════════════════════════════════════════
 # 7. House fallback (Bug #2 fix), DSC/IC angles, and aspect_figures
@@ -638,40 +698,40 @@ class TestHousesAnglesAndFiguresFix:
 
 
 # ══════════════════════════════════════════════════════════════════════
-# 8. Calculation version bump (v3 -> v4) preserves paid NatalReports
+# 8. Calculation version bump (v4 -> v5) preserves paid NatalReports
 # ══════════════════════════════════════════════════════════════════════
 
 
 class TestCalculationVersionUpgrade:
-    """Bumping CALCULATION_VERSION rebuilds to v4 and invalidates v3 without deletion."""
+    """Bumping CALCULATION_VERSION rebuilds to v5 and invalidates v4 without deletion."""
 
-    def test_calculation_version_is_4(self):
-        assert CALCULATION_VERSION == "4"
+    def test_calculation_version_is_5(self):
+        assert CALCULATION_VERSION == "5"
 
     @pytest.mark.asyncio
-    async def test_v3_cache_upgrades_to_v4_and_preserves_report(self, db: AsyncSession, user_with_profile):
+    async def test_v4_cache_upgrades_to_v5_and_preserves_report(self, db: AsyncSession, user_with_profile):
         from sqlalchemy import select
 
         user, profile = user_with_profile
         profile_hash = NatalContextService.compute_profile_hash(profile)
 
-        v3_cache = NatalChartCache(
+        v4_cache = NatalChartCache(
             user_id=user.id,
             profile_hash=profile_hash,
             engine_version="1",
-            calculation_version="3",
+            calculation_version="4",
             house_system="placidus",
             raw_chart_json="{}",
             normalized_context_json="{}",
             invalidated_at=None,
         )
-        db.add(v3_cache)
+        db.add(v4_cache)
         await db.commit()
-        await db.refresh(v3_cache)
+        await db.refresh(v4_cache)
 
         paid_report = NatalReport(
             user_id=user.id,
-            natal_context_id=v3_cache.id,
+            natal_context_id=v4_cache.id,
             status="READY",
             access_state="UNLOCKED",
             prompt_version="1",
@@ -697,18 +757,18 @@ class TestCalculationVersionUpgrade:
             )
         ).scalars().all()
         assert len(caches) == 2
-        v3_after = next(c for c in caches if c.calculation_version == "3")
-        v4_after = next(c for c in caches if c.calculation_version == CALCULATION_VERSION)
-        assert v3_after.id == v3_cache.id
-        assert v3_after.invalidated_at is not None
-        assert v4_after.invalidated_at is None
+        v4_after = next(c for c in caches if c.calculation_version == "4")
+        v5_after = next(c for c in caches if c.calculation_version == CALCULATION_VERSION)
+        assert v4_after.id == v4_cache.id
+        assert v4_after.invalidated_at is not None
+        assert v5_after.invalidated_at is None
 
         reports = (
             await db.execute(select(NatalReport).where(NatalReport.user_id == user.id))
         ).scalars().all()
         assert len(reports) == 1
         assert reports[0].id == paid_report.id
-        assert reports[0].natal_context_id == v3_cache.id
+        assert reports[0].natal_context_id == v4_cache.id
         assert reports[0].status == "READY"
 
 

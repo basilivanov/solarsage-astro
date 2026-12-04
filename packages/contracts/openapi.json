@@ -3248,6 +3248,74 @@
         "title": "TodayConvergenceBirthTime",
         "type": "object"
       },
+      "TodayConvergenceDailyRhythm": {
+        "additionalProperties": false,
+        "properties": {
+          "illuminationPct": {
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Illuminationpct",
+            "type": "number"
+          },
+          "isVocNoon": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Isvocnoon"
+          },
+          "moonSign": {
+            "title": "Moonsign",
+            "type": "string"
+          },
+          "moonSignRu": {
+            "title": "Moonsignru",
+            "type": "string"
+          },
+          "natalHouse": {
+            "anyOf": [
+              {
+                "maximum": 12.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Natalhouse"
+          },
+          "phaseIndex": {
+            "anyOf": [
+              {
+                "maximum": 7.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phaseindex"
+          },
+          "phaseName": {
+            "title": "Phasename",
+            "type": "string"
+          }
+        },
+        "required": [
+          "moonSign",
+          "moonSignRu",
+          "phaseName",
+          "illuminationPct"
+        ],
+        "title": "TodayConvergenceDailyRhythm",
+        "type": "object"
+      },
       "TodayConvergenceEvent": {
         "additionalProperties": false,
         "properties": {
@@ -3273,6 +3341,19 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "intensity": {
+            "anyOf": [
+              {
+                "maximum": 5.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Intensity"
           },
           "kind": {
             "title": "Kind",
@@ -3311,6 +3392,22 @@
             ],
             "title": "Sphere",
             "type": "string"
+          },
+          "sphereVerdict": {
+            "anyOf": [
+              {
+                "enum": [
+                  "supportive",
+                  "tense",
+                  "dual"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sphereverdict"
           },
           "time": {
             "$ref": "#/components/schemas/TodayConvergenceEventTime"
@@ -3541,6 +3638,22 @@
             "title": "Sphere",
             "type": "string"
           },
+          "sphereVerdict": {
+            "anyOf": [
+              {
+                "enum": [
+                  "supportive",
+                  "tense",
+                  "dual"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sphereverdict"
+          },
           "summary": {
             "anyOf": [
               {
@@ -3598,6 +3711,19 @@
             ],
             "title": "Facet"
           },
+          "intensity": {
+            "anyOf": [
+              {
+                "maximum": 5.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Intensity"
+          },
           "meaning": {
             "anyOf": [
               {
@@ -3634,6 +3760,22 @@
             ],
             "title": "Sphere",
             "type": "string"
+          },
+          "sphereVerdict": {
+            "anyOf": [
+              {
+                "enum": [
+                  "supportive",
+                  "tense",
+                  "dual"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sphereverdict"
           },
           "summary": {
             "anyOf": [
@@ -3754,6 +3896,19 @@
             "title": "Id",
             "type": "string"
           },
+          "intensity": {
+            "anyOf": [
+              {
+                "maximum": 5.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Intensity"
+          },
           "meaning": {
             "anyOf": [
               {
@@ -3790,6 +3945,22 @@
             ],
             "title": "Sphere",
             "type": "string"
+          },
+          "sphereVerdict": {
+            "anyOf": [
+              {
+                "enum": [
+                  "supportive",
+                  "tense",
+                  "dual"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sphereverdict"
           },
           "summary": {
             "anyOf": [
@@ -3887,6 +4058,16 @@
             "maxItems": 3,
             "title": "Convergences",
             "type": "array"
+          },
+          "dailyRhythm": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TodayConvergenceDailyRhythm"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "dayTone": {
             "anyOf": [
@@ -4006,6 +4187,25 @@
               }
             ],
             "title": "Snapshotid"
+          },
+          "sphereVerdicts": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "enum": [
+                    "supportive",
+                    "tense",
+                    "dual"
+                  ],
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sphereverdicts"
           },
           "state": {
             "anyOf": [

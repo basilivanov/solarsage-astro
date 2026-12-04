@@ -165,7 +165,7 @@ def test_api_accepts_snake_and_camel_fixtures_and_dumps_public_camel():
     dumped = from_snake.model_dump(mode="json", by_alias=True)
     assert dumped["schemaVersion"] == "activation-layer.v2"
     assert dumped["activationLayerVersion"] == "al-2.0"
-    assert dumped["calculationVersion"] == "ss-calc-2.3.0"
+    assert dumped["calculationVersion"] == "ss-calc-2.4.0"
     camel_aligned = {
         **camel,
         "schemaVersion": dumped["schemaVersion"],
@@ -249,6 +249,7 @@ def test_wrapper_ast_contains_no_local_contract_implementation():
         "ss-calc-2.1.0",
         "ss-calc-2.2.0",
         "ss-calc-2.3.0",
+        "ss-calc-2.4.0",
     }
     for path in (API_WRAPPER, SIDECAR_WRAPPER):
         tree = ast.parse(path.read_text(encoding="utf-8"))

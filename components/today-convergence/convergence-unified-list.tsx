@@ -35,23 +35,30 @@ import type {
 import { getFacetLabel, readSignalFacet } from "@/lib/display/facet-labels";
 import {
   formatEventTimeParts,
+  formatPeakTimelineData,
   formatSignalCountTodayRu,
   formatTargetDateRu,
   getPolarityLabel,
   getPolarityToneClasses,
   getTimescaleLabel,
   getTodaySphereLabel,
+  readSignalIntensity,
+  resolveSphereVerdict,
 } from "./today-formatters";
+import { IntensityIndicator, PeakTimelineBar, SphereDualBadge } from "./signal-indicators";
 import { TodayNarrative } from "./today-narrative";
 
 type Props = {
   groups: readonly TodayConvergenceGroup[];
   events: readonly TodayConvergenceEvent[];
+  payload?: TodayConvergencePayload;
   targetDate: TodayConvergencePayload["targetDate"];
   timezone: TodayConvergencePayload["timezone"];
   contentState: TodayConvergencePayload["contentState"];
   onOpenDrilldown: (sphere: string) => void;
   onRetry?: () => void;
+  narrativeRetrying?: boolean;
+  narrativeTimedOut?: boolean;
 };
 
 function evidenceLabel(level: TodayConvergenceGroup["evidenceLevel"]): string {
@@ -62,11 +69,14 @@ function evidenceLabel(level: TodayConvergenceGroup["evidenceLevel"]): string {
 export function ConvergenceUnifiedList({
   groups,
   events,
+  payload,
   targetDate,
   timezone,
   contentState,
   onOpenDrilldown,
   onRetry,
+  narrativeRetrying = false,
+  narrativeTimedOut = false,
 }: Props) {
   // START_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-UNIFIED.ConvergenceUnifiedList
   // purpose: Render convergence groups as quiet-day-style sphere sections with signal cards.
@@ -113,12 +123,21 @@ export function ConvergenceUnifiedList({
       </div>
 
       <div className="space-y-3">
-        {sphereGroups.map(({ sphere, signals }) => (
+        {sphereGroups.map(({ sphere, signals }) => {
+          const sphereEvents = events.filter((event) => event.sphere === sphere);
+          const verdict = resolveSphereVerdict(
+            sphere,
+            signals as unknown as Array<{ polarity: TodayConvergenceGroup["polarity"] } & Record<string, unknown>>,
+            sphereEvents,
+            payload,
+          );
+          return (
           <article
             key={sphere}
             data-testid={`unified-group-${sphere}`}
             data-sphere={sphere}
             data-signal-count={String(signals.length)}
+            data-sphere-verdict={verdict ?? undefined}
             className="rounded-[24px] border border-border/40 bg-card p-5 shadow-(--shadow-card)"
           >
             <div className="flex items-start justify-between gap-3">
@@ -127,6 +146,9 @@ export function ConvergenceUnifiedList({
                 <p className="mt-1 text-[13px] leading-[18px] text-muted-foreground">
                   {formatSignalCountTodayRu(signals.length)}
                 </p>
+                {verdict === "dual" ? (
+                  <SphereDualBadge testId={`unified-group-verdict-${sphere}`} className="mt-2" />
+                ) : null}
               </div>
               <span aria-hidden className="mt-1 h-2 w-2 flex-none rounded-full bg-foreground/70" />
             </div>
@@ -135,16 +157,32 @@ export function ConvergenceUnifiedList({
               {signals.map((group) => {
                 const facet = readSignalFacet(group);
                 const facetLabel = getFacetLabel(facet);
-                const event = group.eventIds.map((id) => eventById.get(id)).find((e) => e != null);
+                const groupEvents = group.eventIds
+                  .map((id) => eventById.get(id))
+                  .filter((e): e is TodayConvergenceEvent => e != null);
+                const event = groupEvents[0];
                 const timescaleLabel = getTimescaleLabel(event?.timescale);
                 const timescaleAttr = timescaleLabel && event?.timescale ? event.timescale : undefined;
                 const timeParts = event ? formatEventTimeParts(event.time, timezone) : null;
+                const hasExplicitGroupIntensity =
+                  "intensity" in (group as unknown as Record<string, unknown>)
+                  && (group as unknown as Record<string, unknown>).intensity !== undefined;
+                const eventIntensities = groupEvents
+                  .map((item) => readSignalIntensity(item))
+                  .filter((value): value is number => value !== null);
+                const intensity = hasExplicitGroupIntensity
+                  ? readSignalIntensity(group)
+                  : eventIntensities.length > 0
+                    ? Math.max(...eventIntensities)
+                    : null;
+                const timeline = event ? formatPeakTimelineData(event.time, timezone) : null;
                 return (
                   <li
                     key={group.id}
                     data-testid={`unified-signal-${group.id}`}
                     data-polarity={group.polarity}
                     data-timescale={timescaleAttr}
+                    data-intensity={intensity ?? undefined}
                     data-facet={facet ?? undefined}
                     data-evidence-level={group.evidenceLevel}
                     className="min-w-0"
@@ -172,6 +210,10 @@ export function ConvergenceUnifiedList({
                             {timescaleLabel}
                           </span>
                         ) : null}
+                        <IntensityIndicator
+                          intensity={intensity}
+                          testId={`unified-intensity-${group.id}`}
+                        />
                       </div>
                       {event && timeParts ? (
                         <div className="mt-1.5 flex min-w-0 flex-col gap-1 xl:flex-row xl:items-baseline xl:justify-between xl:gap-x-4">
@@ -200,6 +242,12 @@ export function ConvergenceUnifiedList({
                           </div>
                         </div>
                       ) : null}
+                      {timeline ? (
+                        <PeakTimelineBar
+                          timeline={timeline}
+                          testId={`unified-timeline-${group.id}`}
+                        />
+                      ) : null}
                       {group.summary ? (
                         <p className="mt-2 text-[15px] leading-[23px] text-pretty text-foreground/90">
                           {group.summary.text}
@@ -212,11 +260,18 @@ export function ConvergenceUnifiedList({
               })}
             </ul>
           </article>
-        ))}
+          );
+        })}
       </div>
 
       {contentState !== "ready" ? (
-        <TodayNarrative state={contentState} claims={[]} onRetry={onRetry} />
+        <TodayNarrative
+          state={contentState}
+          claims={[]}
+          onRetry={onRetry}
+          retrying={narrativeRetrying}
+          timedOut={narrativeTimedOut}
+        />
       ) : null}
     </section>
   );

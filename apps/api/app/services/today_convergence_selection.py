@@ -52,6 +52,7 @@ from app.services.today_convergence_canon import (
 from app.services.today_convergence_groups import (
     CanonicalConvergenceGroup,
     CanonicalGroupingResult,
+    extract_active_slow_targets,
     extract_timelords,
     unit_effective_score,
     unit_is_exact_today,
@@ -77,7 +78,6 @@ _SLOW_PLANET_SOURCES = frozenset({
     "NORTH_NODE",
     "SOUTH_NODE",
 })
-_SLOW_ACTIVE_SOURCES = frozenset({"JUPITER", "SATURN", "URANUS", "NEPTUNE", "PLUTO", "ECLIPSE"})
 _SPECIAL_ANCHOR_CLASSES = frozenset({"figure_completion", "eclipse_window", "planetary_station"})
 
 
@@ -277,17 +277,7 @@ def _validate_inputs(
     if set(tone_by_group_id) != set(group_by_id):
         _fail("tone_group_ids")
     lord_of_year, firdar_lords = extract_timelords(ledger.units)
-    active_slow_targets = frozenset(
-        unit.target_key
-        for unit in ledger.units
-        if unit.temporal_role != "background"
-        and unit.evidence_eligible
-        and unit.exclusion_reason is None
-        and unit.source_key in _SLOW_ACTIVE_SOURCES
-        and unit.orb is not None
-        and unit.orb <= 1.2
-        and unit.target_key
-    )
+    active_slow_targets = extract_active_slow_targets(ledger.units)
     return _ValidatedInputs(
         unit_by_id=unit_by_id,
         local_zone=local_zone,

@@ -4,11 +4,11 @@
 // ############################################################################
 
 // START_MODULE_CONTRACT: M-CALENDAR-CALENDAR-SCREEN
-// purpose: Render the legacy calendar layout with generated calendar/v2 dayState markers, deterministic dayTone dots, lunar facts, and a safe-area-aware top header.
+// purpose: Render the legacy calendar layout with generated calendar/v2 dayState markers, deterministic dayTone dots, optional intensity dots/highlights, lunar phase cues, and a safe-area-aware top header.
 // owns:
 //   - components/calendar/calendar-screen.tsx
 // inputs: optional access/onOpenDay compatibility props; optional sandbox-only initialPayload; current local month.
-// outputs: calendar-screen root, safe-area-aware month navigation, day/moon toggle, calendar grid, and selected-day action.
+// outputs: calendar-screen root, safe-area-aware month navigation, day/moon toggle, calendar grid, intensity/moon highlights, and selected-day action.
 // dependencies: getMonthCalendar; lunar presentation components; generated CalendarPayload; date utilities.
 // side_effects: Credentialed monthly calendar fetches (skipped when initialPayload is provided); onOpenDay callback when the selected day is opened.
 // emitted_logs: Delegated ui.fetch_started, ui.fetch_succeeded, ui.fetch_failed, frontend.api_response_invalid.
@@ -16,6 +16,7 @@
 //   - Calendar data is read from generated CalendarPayload; dayState is never projected to valence labels and tone dots render only for a non-null dayTone.
 //   - The restored layout owns one month heading and one calendar grid.
 //   - Every day cell reserves a fixed marker slot, so day numbers never shift vertically; hero = ring + tone dot, not-computed = empty circle, ordinary = tone dot.
+//   - Optional day intensity (1..5) and key moon phases render strictly from backend fields without altering not-computed cells.
 //   - access.state !== full renders a locked day with reduced opacity and a lock icon.
 // failure_policy: HTTP/schema failures render the public error state and no partial grid.
 // END_MODULE_CONTRACT: M-CALENDAR-CALENDAR-SCREEN
@@ -72,6 +73,60 @@ const DAY_TONE_DOTS: Record<CalendarDayTone, { dotClass: string; label: string }
   supportive: { dotClass: "bg-(--syn-good)", label: "поддерживающий тон дня" },
   mixed: { dotClass: "bg-foreground/55", label: "смешанный тон дня" },
   tense: { dotClass: "bg-(--syn-mid)", label: "напряжённый тон дня" },
+}
+
+const INTENSITY_LEVELS = [1, 2, 3, 4, 5] as const
+
+const MOON_SIGN_RU: Record<string, string> = {
+  aries: "Овен",
+  taurus: "Телец",
+  gemini: "Близнецы",
+  cancer: "Рак",
+  leo: "Лев",
+  virgo: "Дева",
+  libra: "Весы",
+  scorpio: "Скорпион",
+  sagittarius: "Стрелец",
+  capricorn: "Козерог",
+  aquarius: "Водолей",
+  pisces: "Рыбы",
+}
+
+function readCalendarDayIntensity(day: CalendarDay | undefined): number | null {
+  // START_FUNCTION_CONTRACT: F-M-CALENDAR-CALENDAR-SCREEN.readCalendarDayIntensity
+  // purpose: Defensively extract additive 1..5 day intensity without touching not-computed snapshots.
+  // inputs: day — CalendarDay item from calendar/v2 payload.
+  // returns: bounded integer intensity 1..5 or null when absent/invalid.
+  // side_effects: none.
+  // emitted_logs: none.
+  // error_behavior: malformed or out-of-range values safely return null.
+  // END_FUNCTION_CONTRACT: F-M-CALENDAR-CALENDAR-SCREEN.readCalendarDayIntensity
+  if (!day || day.dayState === "not-computed") return null
+  const record = day as unknown as Record<string, unknown>
+  const raw = record.intensity ?? record.dayIntensity ?? record.day_intensity
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    const rounded = Math.round(raw)
+    if (rounded >= 1 && rounded <= 5) return rounded
+  }
+  return null
+}
+
+function isStrongCalendarDay(day: CalendarDay | undefined, intensity: number | null): boolean {
+  if (!day || !day.isCurrentMonth || day.dayState === "not-computed") return false
+  if (intensity !== null) return intensity >= 4
+  return day.dayState === "hero"
+}
+
+function isKeyMoonPhase(phaseIndex: number | null | undefined): boolean {
+  return phaseIndex === 0 || phaseIndex === 4
+}
+
+function calendarMoonSignLabel(lunar: CalendarDay["lunar"] | undefined): string | null {
+  const label = lunar?.moonSignLabel?.trim()
+  if (label) return label
+  const sign = lunar?.moonSign?.trim()
+  if (!sign) return null
+  return MOON_SIGN_RU[sign.toLowerCase()] ?? sign
 }
 
 function accessAllowed(day: CalendarDay | undefined): boolean {
@@ -232,6 +287,10 @@ export function CalendarScreen({ onOpenDay, initialPayload }: Props = {}) {
   )
   const isSelectedAccessible = accessAllowed(selectedDay)
   const selectedCanOpen = canOpen(selectedDay)
+  const selectedIntensity = readCalendarDayIntensity(selectedDay)
+  const selectedIsStrong = isStrongCalendarDay(selectedDay, selectedIntensity)
+  const selectedLunarLabel = hasLunarData(selectedDay) ? lunarPhaseLabel(selectedDay?.lunar) : null
+  const selectedMoonSign = calendarMoonSignLabel(selectedDay?.lunar)
   const hasTerminalUnavailable = !isLoading && (payloadError || days.length === 0)
   const loadState: LoadState = isLoading ? "loading" : hasTerminalUnavailable ? "error" : "ready"
 
@@ -429,6 +488,17 @@ export function CalendarScreen({ onOpenDay, initialPayload }: Props = {}) {
               const lunar = day.lunar ?? {}
               const tone = dayTonePresentation(day.dayTone)
               const toneLabel = tone ? `, ${tone.label}` : ""
+              const intensity = readCalendarDayIntensity(day)
+              const isStrong = isStrongCalendarDay(day, intensity)
+              const showKeyMoon =
+                view === "day"
+                && day.isCurrentMonth
+                && hasLunarData(day)
+                && isKeyMoonPhase(lunar.phaseIndex)
+              const keyMoonLabel = showKeyMoon ? lunarPhaseLabel(lunar) : null
+              const intensityAria = intensity !== null ? `, интенсивность ${intensity} из 5` : ""
+              const strongAria = isStrong && intensity === null ? ", сильный день" : ""
+              const keyMoonAria = keyMoonLabel ? `, ${keyMoonLabel}` : ""
 
               return (
                 <li key={day.date} className="flex items-center justify-center py-1">
@@ -438,17 +508,20 @@ export function CalendarScreen({ onOpenDay, initialPayload }: Props = {}) {
                     disabled={disabled}
                     aria-pressed={isSelected}
                     aria-label={view === "moon"
-                      ? `${lunarAria(date, day)}${toneLabel}`
-                      : `${formatLong(date)}${toneLabel}${accessible ? "" : ", требуется подписка"}`}
+                      ? `${lunarAria(date, day)}${toneLabel}${intensityAria}`
+                      : `${formatLong(date)}${toneLabel}${intensityAria}${strongAria}${keyMoonAria}${accessible ? "" : ", требуется подписка"}`}
                     data-testid={`calendar-day-${day.date}`}
                     data-day-state={day.dayState}
                     data-day-tone={day.dayTone ?? undefined}
+                    data-intensity={intensity ?? undefined}
+                    data-strong-day={isStrong ? "true" : undefined}
                     className={cn(
                       "relative flex h-11 w-11 flex-col items-center justify-center rounded-full transition-colors",
                       "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
                       !day.isCurrentMonth && "opacity-30",
                       day.isCurrentMonth && !isSelected && !isToday && (isWeekend ? "text-foreground/60" : "text-foreground/85") + " hover:bg-muted/60",
                       isToday && !isSelected && (isWeekend ? "text-foreground/60" : "text-foreground/85") + " ring-1 ring-border",
+                      !isSelected && isStrong && "bg-primary/[0.06] ring-1 ring-primary/35",
                       isSelected && view === "day" && "bg-primary text-primary-foreground shadow-[0_1px_0_rgba(0,0,0,0.04)]",
                       isSelected && view === "moon" && "bg-primary/10 text-foreground ring-2 ring-primary",
                       day.isCurrentMonth && !accessible && "opacity-65",
@@ -482,6 +555,17 @@ export function CalendarScreen({ onOpenDay, initialPayload }: Props = {}) {
                       </>
                     ) : (
                       <>
+                        {showKeyMoon ? (
+                          <span
+                            aria-hidden
+                            data-testid={`calendar-key-moon-${day.date}`}
+                            title={keyMoonLabel ?? undefined}
+                            className="absolute left-1.5 top-1.5 flex items-center justify-center opacity-80"
+                          >
+                            <PhaseGlyph phaseIndex={lunar.phaseIndex} size={9} />
+                          </span>
+                        ) : null}
+
                         <span
                           className={cn(
                             "font-serif leading-none",
@@ -491,7 +575,7 @@ export function CalendarScreen({ onOpenDay, initialPayload }: Props = {}) {
                           {day.dayNumber}
                         </span>
 
-                        <span className="mt-0.5 flex h-2 items-center justify-center" aria-hidden>
+                        <span className="mt-0.5 flex h-2 items-center justify-center gap-1" aria-hidden>
                           {day.isCurrentMonth && day.dayState === "not-computed" ? (
                             <span
                               className="h-1.5 w-1.5 rounded-full border-[1.5px] border-muted-foreground/45"
@@ -512,6 +596,28 @@ export function CalendarScreen({ onOpenDay, initialPayload }: Props = {}) {
                                 />
                               ) : null}
                               <span className={`h-1.5 w-1.5 rounded-full ${tone ? tone.dotClass : "bg-foreground"}`} />
+                            </span>
+                          ) : null}
+
+                          {day.isCurrentMonth && intensity !== null ? (
+                            <span
+                              className="inline-flex items-center gap-[1.5px]"
+                              data-testid={`calendar-intensity-${day.date}`}
+                              data-intensity={intensity}
+                            >
+                              {Array.from({ length: intensity }, (_, index) => (
+                                <span
+                                  key={index}
+                                  className={cn(
+                                    "h-[3px] w-[3px] rounded-full",
+                                    isSelected
+                                      ? "bg-primary-foreground/90"
+                                      : intensity >= 4
+                                        ? "bg-primary"
+                                        : "bg-foreground/55",
+                                  )}
+                                />
+                              ))}
                             </span>
                           ) : null}
                         </span>
@@ -579,12 +685,78 @@ export function CalendarScreen({ onOpenDay, initialPayload }: Props = {}) {
                       <span>Лунные данные недоступны</span>
                     )}
                   </div>
-                ) : selectedDay && !isSelectedAccessible ? (
-                  <div className="mt-1 flex items-center gap-2 text-[12px] text-muted-foreground">
-                    <Lock aria-hidden className="h-3.5 w-3.5" strokeWidth={1.75} />
-                    <span>недоступен</span>
+                ) : (
+                  <div className="mt-1 space-y-1">
+                    {selectedDay && !isSelectedAccessible ? (
+                      <div className="flex items-center gap-2 text-[12px] text-muted-foreground">
+                        <Lock aria-hidden className="h-3.5 w-3.5" strokeWidth={1.75} />
+                        <span>недоступен</span>
+                      </div>
+                    ) : null}
+                    {selectedDay && (selectedLunarLabel || hasLunarData(selectedDay) || selectedIntensity !== null || selectedIsStrong) ? (
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] text-muted-foreground">
+                        {selectedLunarLabel || hasLunarData(selectedDay) ? (
+                          <span
+                            className="inline-flex items-center gap-1.5"
+                            data-testid="calendar-selected-lunar"
+                          >
+                            <PhaseGlyph phaseIndex={selectedDay.lunar?.phaseIndex} size={14} />
+                            <span>{selectedLunarLabel ?? "Луна"}</span>
+                            {selectedMoonSign ? (
+                              <>
+                                <span aria-hidden>·</span>
+                                <span>{selectedMoonSign}</span>
+                              </>
+                            ) : null}
+                            {selectedDay.lunar?.lunarDay != null ? (
+                              <>
+                                <span aria-hidden>·</span>
+                                <span className="tabular-nums">{selectedDay.lunar.lunarDay} лун. д.</span>
+                              </>
+                            ) : null}
+                            {selectedDay.lunar?.voidOfCourse === true ? (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-400">
+                                без курса
+                              </span>
+                            ) : null}
+                          </span>
+                        ) : null}
+                        {selectedIntensity !== null ? (
+                          <span
+                            className="inline-flex items-center gap-1.5"
+                            data-testid="calendar-selected-intensity"
+                            data-intensity={selectedIntensity}
+                          >
+                            <span className="inline-flex items-center gap-0.5" aria-hidden>
+                              {INTENSITY_LEVELS.map((level) => (
+                                <span
+                                  key={level}
+                                  className={cn(
+                                    "h-1.5 w-1.5 rounded-full",
+                                    level <= selectedIntensity ? "bg-foreground/80" : "bg-foreground/15",
+                                  )}
+                                />
+                              ))}
+                            </span>
+                            <span className="text-[11px] font-medium text-foreground/80">
+                              {selectedIntensity >= 4
+                                ? `Сильный день (${selectedIntensity}/5)`
+                                : `Интенсивность ${selectedIntensity}/5`}
+                            </span>
+                          </span>
+                        ) : selectedIsStrong ? (
+                          <span
+                            className="inline-flex items-center gap-1 rounded-full border border-border/60 bg-muted/40 px-2 py-0.5 text-[11px] font-medium text-foreground/80"
+                            data-testid="calendar-selected-strong-day"
+                          >
+                            <span className="h-1.5 w-1.5 rounded-full bg-primary" aria-hidden />
+                            <span>Сильный день</span>
+                          </span>
+                        ) : null}
+                      </div>
+                    ) : null}
                   </div>
-                ) : null}
+                )}
               </div>
 
               <button

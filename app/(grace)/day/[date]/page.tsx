@@ -134,7 +134,7 @@ export default function DayPage() {
   );
   const isValidDateParam = isTodayParam || fromDateParam(rawDateParam) !== null;
   const requestDateParam = isValidDateParam ? rawDateParam : "today";
-  const { screenState, payload, refetch } = useTodayConvergence(requestDateParam);
+  const { screenState, payload, retrying, pendingTimedOut, refetch } = useTodayConvergence(requestDateParam);
 
   useEffect(() => {
     if (!isValidDateParam) router.replace(`/day/${toDateParam(todayDate)}`);
@@ -204,6 +204,9 @@ export default function DayPage() {
         payload={payload ?? TRANSPORT_PAYLOAD}
         screenState={screenState}
         onRetry={() => void refetch()}
+        onNarrativeRetry={() => void refetch({ force: true })}
+        narrativeRetrying={retrying}
+        narrativeTimedOut={pendingTimedOut}
         onDateRollover={handleDateRollover}
       />
     </div>

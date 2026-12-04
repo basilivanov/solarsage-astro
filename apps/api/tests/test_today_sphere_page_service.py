@@ -223,9 +223,12 @@ async def test_period_layer_filters_sorts_caps_and_uses_exact_techniques() -> No
         assert "внутри большого" not in combined
     synthesis = _period_synthesis("work", items, service.canon)
     assert synthesis is not None
+    assert "В работе" in synthesis
     assert "3 периода" in synthesis
+    assert "Юпитер" in synthesis
     assert "фирдар" not in synthesis.casefold()
     assert "профекц" not in synthesis.casefold()
+    assert "собираются вокруг одной области" not in synthesis
     assert all(word not in item.title.casefold() for item in items for word in ("сегодня", "завтра"))
 
 
@@ -466,27 +469,28 @@ def test_period_synthesis_russian_pluralization_and_length_cap() -> None:
     syn_4 = _period_synthesis("work", sample_items[:4], canon)
     syn_5 = _period_synthesis("work", sample_items, canon)
 
-    assert syn_1 and "один длинный этап" in syn_1
+    assert syn_1 and "В работе сейчас идёт длинный этап Сатурна" in syn_1
     assert "(Сатурн)" not in syn_1
-    assert syn_2 and "2 периода:" in syn_2 and "2 периодов" not in syn_2
+    assert syn_2 and "2 периода:" in syn_2 and "2 периодов" not in syn_2 and "Сатурн" in syn_2 and "Венера" in syn_2
     assert syn_3 and "3 периода:" in syn_3
     assert syn_4 and "4 периода:" in syn_4
     assert syn_5 and "5 периодов:" in syn_5 and "5 периода" not in syn_5
     for text in (syn_1, syn_2, syn_3, syn_4, syn_5):
         assert len(text) <= 600
         assert "фирдар" not in text.casefold()
+        assert "собираются вокруг одной области" not in text.casefold()
     for syn in (syn_1, syn_2, syn_3, syn_4, syn_5):
         for item in sample_items:
             assert item.title not in syn
 
     minor_plus_one_annual = _period_synthesis("work", [sample_items[1], sample_items[2]], canon)
     assert minor_plus_one_annual is not None
-    assert "несколько годовых акцентов" not in minor_plus_one_annual.casefold()
-    assert "подпериод жизни и годовой акцент" in minor_plus_one_annual.casefold()
+    assert "несколько годовых" not in minor_plus_one_annual.casefold()
+    assert "подпериод жизни и годовой поворот" in minor_plus_one_annual.casefold()
 
     two_annuals = _period_synthesis("work", [sample_items[2], sample_items[3]], canon)
     assert two_annuals is not None
-    assert "несколько годовых акцентов" in two_annuals.casefold()
+    assert "несколько годовых ориентиров" in two_annuals.casefold()
 
     # House + planet of the same annual_profection cycle count as 1 unique cycle
     profection_house = TodaySpherePeriodItem(
@@ -510,7 +514,7 @@ def test_period_synthesis_russian_pluralization_and_length_cap() -> None:
     assert "годовой ориентир" in syn_profection_pair.casefold()
     assert "10-й дом" not in syn_profection_pair
     assert "2 периода" not in syn_profection_pair
-    assert "несколько годовых акцентов" not in syn_profection_pair.casefold()
+    assert "несколько годовых" not in syn_profection_pair.casefold()
 
     syn_profection_plus_major = _period_synthesis(
         "work", [sample_items[0], profection_house, profection_planet], canon
@@ -518,6 +522,39 @@ def test_period_synthesis_russian_pluralization_and_length_cap() -> None:
     assert syn_profection_plus_major is not None
     assert "2 периода:" in syn_profection_plus_major
     assert "3 периода" not in syn_profection_plus_major
+
+    # Across spheres, identical active cycles yield distinct sphere/planet-grounded prose.
+    sport_syn = _period_synthesis(
+        "sport",
+        [
+            TodaySpherePeriodItem(
+                id="sport-mars",
+                technique="firdar_major",
+                title="Большой жизненный этап (Марс)",
+                note="Пояснение.",
+                active_from=date(2025, 1, 1),
+                active_until=date(2030, 1, 1),
+            )
+        ],
+        canon,
+    )
+    finance_syn = _period_synthesis(
+        "finance",
+        [
+            TodaySpherePeriodItem(
+                id="fin-mars",
+                technique="firdar_major",
+                title="Большой жизненный этап (Марс)",
+                note="Пояснение.",
+                active_from=date(2025, 1, 1),
+                active_until=date(2030, 1, 1),
+            )
+        ],
+        canon,
+    )
+    assert sport_syn and "В спорте и телесном тонусе сейчас идёт длинный этап Марса" in sport_syn
+    assert finance_syn and "В деньгах и финансах сейчас идёт длинный этап Марса" in finance_syn
+    assert sport_syn != finance_syn
 
 
 def test_period_house_rejects_boolean_values() -> None:
@@ -572,6 +609,134 @@ def test_natal_special_point_validation_accepts_ru_alias_when_fact_is_available(
     )
 
     assert content.paragraphs[0].source_fact_ids == ["natal:planet:SUN"]
+
+
+def test_natal_claim_binding_handles_study_finance_sport_real_citations_and_false_positives() -> None:
+    study_pack = build_sphere_natal_fact_pack(_context(), "study", "exact")
+    study_ids = frozenset(fact["id"] for fact in study_pack["facts"])
+    study_specials = frozenset(study_pack["availableSpecialPoints"])
+    assert "natal:aspect:MERCURY-SUN" in study_ids
+    assert "natal:planet:SUN" not in study_ids
+
+    # Reversed aspect order, duplicated ids, aspect+counterpart planet, dominant, and
+    # ordinary Russian word containing substring "селена" ("населена") must all bind cleanly.
+    resolved = _validate_natal_provider_response(
+        {
+            "paragraphs": [
+                {
+                    "text": "Связь Меркурия и Солнца делает учёбу живой и прикладной.",
+                    "sourceFactIds": ["natal:aspect:SUN-MERCURY", "natal:aspect:MERCURY-SUN"],
+                },
+                {
+                    "text": "Меркурий и Юпитер поддерживают системный интерес.",
+                    "sourceFactIds": ["natal:planet:SUN", "dominant:mercury"],
+                },
+                {
+                    "text": "Полоса в карте густо населена деталями и идеями.",
+                    "sourceFactIds": ["aspect:SUN:trine:MERCURY", "special_point:NORTH_NODE"],
+                },
+            ]
+        },
+        study_ids,
+        study_specials,
+        allow_houses=True,
+    )
+    assert resolved.paragraphs[0].source_fact_ids == ["natal:aspect:MERCURY-SUN"]
+    assert resolved.paragraphs[1].source_fact_ids == [
+        "natal:planet:MERCURY",
+        "natal:aspect:MERCURY-SUN",
+    ]
+    assert resolved.paragraphs[2].source_fact_ids == ["natal:aspect:MERCURY-SUN"]
+
+    # Sport & Finance with counterpart-planet / bare score citations.
+    finance_ctx = NatalContextData(
+        planets=[
+            NatalChartPlanet(name="JUPITER", sign="Taurus", degree=4.0, house=2, retrograde=False, longitude=34.0),
+            NatalChartPlanet(name="MARS", sign="Aries", degree=2.0, house=6, retrograde=False, longitude=2.0),
+        ],
+        houses=[
+            NatalChartHouse(number=2, sign="Taurus", degree=0.0, longitude=30.0),
+            NatalChartHouse(number=6, sign="Virgo", degree=0.0, longitude=150.0),
+        ],
+        aspects=[
+            NatalChartAspect(planet_a="MARS", planet_b="SUN", aspect_type="sextile", orb=1.0, applying=True),
+            NatalChartAspect(planet_a="JUPITER", planet_b="MOON", aspect_type="trine", orb=1.5, applying=False),
+        ],
+        special_points=[],
+        sphere_scores={"finance": 0.74, "sport": 0.65},
+        dominants=["JUPITER"],
+    )
+    finance_pack = build_sphere_natal_fact_pack(finance_ctx, "finance", "bucket")
+    finance_ids = frozenset(fact["id"] for fact in finance_pack["facts"])
+    assert "natal:planet:MOON" not in finance_ids
+    assert "natal:aspect:JUPITER-MOON" in finance_ids
+    finance_ok = _validate_natal_provider_response(
+        {
+            "paragraphs": [
+                {
+                    "text": "Юпитер помогает спокойно выстраивать личные ресурсы.",
+                    "sourceFactIds": ["natal:planet:MOON", "natal:score"],
+                }
+            ]
+        },
+        finance_ids,
+        frozenset(),
+        allow_houses=False,
+    )
+    assert finance_ok.paragraphs[0].source_fact_ids == [
+        "natal:score:finance",
+        "natal:aspect:JUPITER-MOON",
+    ]
+
+    sport_pack = build_sphere_natal_fact_pack(finance_ctx, "sport", "unknown")
+    sport_ids = frozenset(fact["id"] for fact in sport_pack["facts"])
+    assert "natal:planet:SUN" not in sport_ids
+    assert "natal:aspect:MARS-SUN" in sport_ids
+    sport_ok = _validate_natal_provider_response(
+        {
+            "paragraphs": [
+                {
+                    "text": "Марс в живой связке даёт ровный телесный темп.",
+                    "sourceFactIds": ["natal:planet:SUN", "natal:aspect:MARS-SUN"],
+                }
+            ]
+        },
+        sport_ids,
+        frozenset(),
+        allow_houses=False,
+    )
+    assert sport_ok.paragraphs[0].source_fact_ids == ["natal:aspect:MARS-SUN"]
+
+
+@pytest.mark.parametrize(
+    ("bad_ids", "text", "allow_houses"),
+    [
+        ([], "Меркурий помогает учиться.", True),
+        (["natal:planet:PLUTO"], "Плутон меняет стиль учёбы.", True),
+        (["natal:aspect:MERCURY-PLUTO"], "Меркурий и Плутон в аспекте.", True),
+        (["natal:special_point:NORTH_NODE"], "Северный узел ведёт в учёбе.", True),
+        (["natal:house:3"], "Меркурий поддерживает обучение.", False),
+        (["natal:planet:ASC"], "Восходящий знак даёт инициативу.", False),
+        (["natal:planet:FORTUNE"], "Меркурий усиливает навык.", False),
+        (["natal:planet:MERCURY"], "Селена усиливает чуткость в учёбе.", True),
+    ],
+)
+def test_natal_claim_binding_fails_closed_on_ungrounded_and_capability_violations(
+    bad_ids: list[str],
+    text: str,
+    allow_houses: bool,
+) -> None:
+    study_pack = build_sphere_natal_fact_pack(_context(), "study", "exact" if allow_houses else "bucket")
+    study_ids = frozenset(fact["id"] for fact in study_pack["facts"])
+    study_specials = frozenset(study_pack["availableSpecialPoints"])
+
+    with pytest.raises(ValueError, match="claim_binding"):
+        _validate_natal_provider_response(
+            {"paragraphs": [{"text": text, "sourceFactIds": bad_ids}]},
+            study_ids,
+            study_specials,
+            allow_houses=allow_houses,
+        )
 
 
 @pytest.mark.parametrize(

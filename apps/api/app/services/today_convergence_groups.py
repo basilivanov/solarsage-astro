@@ -23,6 +23,7 @@
 #   - CanonicalGroupingResult
 #   - TodayConvergenceGroupingError
 #   - build_canonical_groups
+#   - extract_active_slow_targets
 #   - extract_timelords
 #   - unit_effective_score
 #   - unit_is_exact_today
@@ -180,6 +181,39 @@ def extract_timelords(units: Sequence[CanonicalUnit]) -> tuple[str | None, froze
             if lord is not None:
                 firdar_lords.add(lord)
     return lord_of_year, frozenset(firdar_lords)
+
+
+def extract_active_slow_targets(units: Sequence[CanonicalUnit | Mapping[str, Any]]) -> frozenset[str]:
+    # START_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-GROUPS.extract_active_slow_targets
+    # purpose: Collect target keys activated by eligible non-background slow transit units within <= 1.2 deg orb.
+    # inputs: units sequence of CanonicalUnit or Mapping records.
+    # outputs: frozenset[str] of normalized target keys eligible for lunar amplification.
+    # side_effects: none.
+    # emitted_logs: none.
+    # error_behavior: pure deterministic scan; ignores malformed or non-eligible units.
+    # END_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-GROUPS.extract_active_slow_targets
+    targets: set[str] = set()
+    for unit in units:
+        if _unit_text(unit, "temporal_role", "temporalRole") == "background":
+            continue
+        if _unit_field(unit, "exclusion_reason", "exclusionReason") is not None:
+            continue
+        if _unit_field(unit, "evidence_eligible", "evidenceEligible", True) is not True:
+            continue
+        if _clean_point_key(_unit_field(unit, "source_key", "sourceKey")) not in _SLOW_TRANSIT_CORE_SOURCES:
+            continue
+        raw_orb = _unit_field(unit, "orb")
+        if (
+            isinstance(raw_orb, bool)
+            or not isinstance(raw_orb, (int, float))
+            or not isfinite(float(raw_orb))
+            or float(raw_orb) > 1.2
+        ):
+            continue
+        target = _clean_point_key(_unit_field(unit, "target_key", "targetKey"))
+        if target is not None:
+            targets.add(target)
+    return frozenset(targets)
 
 
 def unit_is_exact_today(
@@ -837,14 +871,7 @@ def build_canonical_groups(
             raise TodayConvergenceGroupingError("today_convergence_groups:invalid_timezone") from exc
     else:
         local_zone = None
-    active_slow_targets = frozenset(
-        unit.target_key
-        for unit in pool
-        if _clean_point_key(unit.source_key) in _SLOW_TRANSIT_CORE_SOURCES
-        and unit.orb is not None
-        and unit.orb <= 1.2
-        and unit.target_key
-    )
+    active_slow_targets = extract_active_slow_targets(pool)
     stars, candidate_star_count, duplicate_star_count = _star_candidates(pool)
     groups: list[CanonicalConvergenceGroup] = []
     insufficient_independence_count = 0
@@ -921,6 +948,7 @@ __all__ = [
     "CanonicalGroupingResult",
     "TodayConvergenceGroupingError",
     "build_canonical_groups",
+    "extract_active_slow_targets",
     "extract_timelords",
     "unit_effective_score",
     "unit_is_exact_today",
