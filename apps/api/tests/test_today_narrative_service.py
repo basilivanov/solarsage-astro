@@ -1876,6 +1876,88 @@ async def test_load_cached_natal_prompt_summary_loads_and_fails_open() -> None:
     assert summary_without_houses["chartRuler"] is None
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("birth_time_mode", "birth_time_bucket"),
+    [
+        ("unknown", None),
+        ("bucket", "morning"),
+    ],
+)
+async def test_load_cached_natal_prompt_summary_supports_cosmogram_modes(
+    birth_time_mode: str,
+    birth_time_bucket: str | None,
+) -> None:
+    cosmogram_profile = SimpleNamespace(
+        birthday=date(1990, 1, 15),
+        birth_time=None,
+        birth_time_mode=birth_time_mode,
+        birth_time_bucket=birth_time_bucket,
+        birth_lat=55.75,
+        birth_lon=37.62,
+        birth_tz="Europe/Moscow",
+        gender="female",
+    )
+    natal_ctx = NatalContextData(
+        chart_mode="cosmogram",
+        birth_time_mode=birth_time_mode,  # type: ignore[arg-type]
+        angles=[],
+        planets=[
+            NatalChartPlanet(
+                name="Sun",
+                sign="Capricorn",
+                degree=25.0,
+                house=None,
+                retrograde=False,
+                longitude=295.0,
+                ruled_houses=[],
+            ),
+            NatalChartPlanet(
+                name="Moon",
+                sign="Pisces",
+                degree=12.0,
+                house=None,
+                retrograde=False,
+                longitude=342.0,
+                ruled_houses=[],
+            ),
+        ],
+        houses=[],
+        aspect_figures=[
+            NatalAspectFigure(
+                id="fig-cosmo-1",
+                type="t_square",
+                title_ru="Тау-квадрат",
+                bodies=["Sun", "Moon", "Mars"],
+                apex="Mars",
+            )
+        ],
+        chart_ruler=None,
+    )
+    cached_row = SimpleNamespace(normalized_context_json=natal_ctx.model_dump_json())
+
+    async def _cached_execute(*_args, **_kwargs):
+        return SimpleNamespace(scalar_one_or_none=lambda: cached_row)
+
+    summary = await load_cached_natal_prompt_summary(
+        SimpleNamespace(execute=_cached_execute),
+        USER_ID,
+        cosmogram_profile,
+        include_houses=True,
+    )
+    assert summary is not None
+    assert summary["sunSign"] == "Capricorn"
+    assert summary["moonSign"] == "Pisces"
+    assert summary["planetSigns"] == {"Sun": "Capricorn", "Moon": "Pisces"}
+    assert summary["sunHouse"] is None
+    assert summary["moonHouse"] is None
+    assert summary["ascSign"] is None
+    assert summary["chartRuler"] is None
+    assert summary["planetHouses"] == {}
+    assert summary["planetRuledHouses"] == {}
+    assert len(summary["figures"]) == 1
+
+
 @pytest.mark.parametrize("mode", ["exact", "bucket"])
 def test_v7_figure_completion_date_only_projects_without_noon_in_exact_and_bucket_modes(
     mode: str,
@@ -1914,6 +1996,7 @@ def test_v7_figure_completion_date_only_projects_without_noon_in_exact_and_bucke
 
     main_ev = payload["mainEvent"]  # type: ignore[index]
     assert main_ev["figureName"] == "Перст судьбы"
+    assert main_ev["timescale"] == "fast_hours"
     assert main_ev["eventTime"] == {
         "mode": "date",
         "peak": None,
@@ -1924,4 +2007,377 @@ def test_v7_figure_completion_date_only_projects_without_noon_in_exact_and_bucke
         "endAt": None,
         "partOfDay": None,
     }
+
+
+def _moon_timescale_snapshot(
+    *,
+    mode: str = "exact",
+    capabilities: dict[str, bool] | None = None,
+) -> TodaySnapshot:
+    moon_id = "evt_v1_moon_fast"
+    mercury_id = "evt_v1_mercury_med"
+    saturn_id = "evt_v1_saturn_slow"
+    synthetic_id = "evt_v1_synth_none"
+    moon_factor = _factor(moon_id, event_class="aspect", polarity="tense", house=6)
+    moon_factor.update({
+        "source_key": "MOON",
+        "target_key": "SATURN",
+        "target_type": "natal_planet",
+        "aspect_type": "square",
+        "target_sign": "Capricorn",
+        "target_house": 6,
+        "target_ruled_houses": [2],
+    })
+    mercury_factor = _factor(mercury_id, event_class="aspect", polarity="supportive", house=3)
+    mercury_factor.update({
+        "source_key": "MERCURY",
+        "target_key": "VENUS",
+        "target_type": "natal_planet",
+        "aspect_type": "sextile",
+        "target_house": 3,
+    })
+    saturn_factor = _factor(
+        saturn_id,
+        event_class="planetary_station",
+        polarity="mixed",
+        house=6,
+        active_from="2026-07-25T00:00:00+03:00",
+        active_until="2026-08-10T23:59:00+03:00",
+    )
+    saturn_factor.update({
+        "source_key": "SATURN",
+        "target_key": "SUN",
+        "target_type": "natal_planet",
+        "station_direction": "retrograde",
+        "orb": 0.25,
+        "applying": True,
+        "strength": 0.95,
+        "target_house": 6,
+    })
+    synthetic_factor = _factor(synthetic_id, event_class="aspect", polarity="supportive", house=6)
+
+    return _snapshot(
+        state="quiet_day",
+        convergences=[],
+        main_event=_single(moon_id, sphere="work", facet="daily_work", polarity="tense"),
+        impulses=[
+            _single(mercury_id, sphere="communication", facet="everyday_contacts", polarity="supportive"),
+            _single(saturn_id, sphere="finance", facet="personal_money", polarity="mixed"),
+            _single(synthetic_id, sphere="study", facet="skills_courses", polarity="supportive"),
+        ],
+        factors=[moon_factor, mercury_factor, saturn_factor, synthetic_factor],
+        mode=mode,
+        capabilities=capabilities,
+        snapshot_id=UUID("99999999-9999-4999-8999-999999999999"),
+    )
+
+
+def test_v7_prompt_threads_event_timescales_and_personal_moon_rules() -> None:
+    snapshot = _moon_timescale_snapshot(
+        mode="exact",
+        capabilities={"houses": True, "angles": True, "lots": True, "exact_timing": True},
+    )
+    prompt = build_today_narrative_prompt(
+        snapshot,
+        prompt_version="today-narrative-v7",
+        person=TodayNarrativePerson(first_name="Анна", age=34),
+        natal_summary=_v7_natal_summary(),
+    )
+    system, _user = _split_prompt(prompt)
+    assert system is not None
+    assert "fast_hours" in system
+    assert "medium_days" in system
+    assert "slow_months" in system
+    assert "Луна в Козероге — время дисциплины" in system
+    assert "Персональная подача Луны и транзитов" in system
+    assert "через дом (ТОЛЬКО при capabilities.houses=true!)" in system
+    assert "недели–месяцы" in system
+
+    payload = _extract_v7_prompt_input(prompt)
+    main_ev = payload["mainEvent"]  # type: ignore[index]
+    assert main_ev["timescale"] == "fast_hours"
+
+    impulses = {item["sourceFactIds"][0]: item for item in payload["impulses"]}  # type: ignore[index]
+    assert impulses["evt_v1_mercury_med"]["timescale"] == "medium_days"
+    assert impulses["evt_v1_saturn_slow"]["timescale"] == "slow_months"
+    assert "timescale" not in impulses["evt_v1_synth_none"]
+
+    # Also verify convergence evidence carries explicit and inferred timescales.
+    conv_snapshot = _snapshot(
+        state="convergence_today",
+        convergences=[_group("cvg-timescale", ["evt_v1_moon_fast", "evt_v1_saturn_slow"], sphere="work", facet="daily_work")],
+        main_event=None,
+        impulses=[],
+        factors=list(snapshot.canonical_input_json["factor_units"])[:3:2],  # type: ignore[index]
+        mode="exact",
+        capabilities={"houses": False, "angles": False, "lots": False, "exact_timing": True},
+    )
+    conv_snapshot.canonical_input_json["factor_units"][1]["timescale"] = "slow_months"  # type: ignore[index]
+    conv_prompt = build_today_narrative_prompt(conv_snapshot, prompt_version="today-narrative-v7")
+    conv_payload = _extract_v7_prompt_input(conv_prompt)
+    evidence = conv_payload["convergences"][0]["evidence"]  # type: ignore[index]
+    assert [ev["timescale"] for ev in evidence] == ["fast_hours", "slow_months"]
+    assert evidence[0]["grounding"]["house"] is None
+    assert "targetHouse" not in evidence[0]
+
+
+@pytest.mark.asyncio
+async def test_v7_moon_personal_narrative_with_timescale_overlay_and_capability_gate() -> None:
+    snapshot = _moon_timescale_snapshot(
+        mode="exact",
+        capabilities={"houses": True, "angles": True, "lots": True, "exact_timing": True},
+    )
+    response = {
+        "convergences": [],
+        "main_event": {
+            "summary": _claim(
+                "Луна на несколько часов задевает твой Сатурн в 6-м доме: текущие задачи требуют собранности.",
+                ["evt_v1_moon_fast"],
+            ),
+            "meaning": _claim(
+                "Быстрый импульс на часы накладывается на длительный рабочий цикл на недели–месяцы.",
+                ["evt_v1_moon_fast"],
+            ),
+            "action": _claim(
+                "Разбери одну текущую задачу без аврала.",
+                ["evt_v1_moon_fast"],
+            ),
+        },
+        "impulses": [
+            {
+                "eventId": imp["event_id"],  # type: ignore[index]
+                "summary": None,
+                "meaning": None,
+                "action": None,
+            }
+            for imp in snapshot.deterministic_result_json["selected"]["impulses"]  # type: ignore[index]
+        ],
+    }
+
+    ok_result = await generate_today_narrative(
+        snapshot,
+        prompt_version="today-narrative-v7",
+        natal_summary=_v7_natal_summary(),
+        llm=StrictCaptureLLM(json.dumps(response, ensure_ascii=False)),
+    )
+    assert isinstance(ok_result, TodayNarrativeSuccess)
+    assert "несколько часов" in ok_result.content_json["main_event"]["summary"]["text"]  # type: ignore[index]
+
+    no_houses_snapshot = _moon_timescale_snapshot(
+        mode="bucket",
+        capabilities={"houses": False, "angles": False, "lots": False, "exact_timing": False},
+    )
+    bad_result = await generate_today_narrative(
+        no_houses_snapshot,
+        prompt_version="today-narrative-v7",
+        natal_summary=_v7_natal_summary(),
+        llm=StrictCaptureLLM(json.dumps(response, ensure_ascii=False)),
+    )
+    assert isinstance(bad_result, TodayNarrativeFailure)
+    assert bad_result.error_code == "capability_violation"
+
+
+def test_v7_prompt_conditionalizes_moon_process_overlay_by_context() -> None:
+    moon_only_id = "evt_v1_moon_only"
+    moon_only_factor = _factor(moon_only_id, event_class="aspect", polarity="tense", house=6)
+    moon_only_factor.update({
+        "source_key": "MOON",
+        "target_key": "SATURN",
+        "target_type": "natal_planet",
+        "aspect_type": "square",
+        "target_sign": "Capricorn",
+        "target_house": 6,
+    })
+    fast_only_snapshot = _snapshot(
+        state="quiet_day",
+        convergences=[],
+        main_event=_single(moon_only_id, sphere="work", facet="daily_work", polarity="tense"),
+        impulses=[],
+        factors=[moon_only_factor],
+        mode="exact",
+    )
+    fast_prompt = build_today_narrative_prompt(
+        fast_only_snapshot,
+        prompt_version="today-narrative-v7",
+        natal_summary=_v7_natal_summary(),
+    )
+    fast_system, _ = _split_prompt(fast_prompt)
+    assert fast_system is not None
+    assert "не придумывай наложение на средние или долгие процессы" in fast_system
+    assert "на фоне долгого рабочего переустройства" not in fast_system
+
+    # Medium process only (no slow_months, no periodBackground)
+    mercury_id = "evt_v1_mercury_only_med"
+    mercury_factor = _factor(mercury_id, event_class="aspect", polarity="supportive", house=3)
+    mercury_factor.update({
+        "source_key": "MERCURY",
+        "target_key": "VENUS",
+        "target_type": "natal_planet",
+        "aspect_type": "sextile",
+        "target_house": 3,
+    })
+    medium_snapshot = _snapshot(
+        state="quiet_day",
+        convergences=[],
+        main_event=_single(moon_only_id, sphere="work", facet="daily_work", polarity="tense"),
+        impulses=[_single(mercury_id, sphere="communication", facet="everyday_contacts", polarity="supportive")],
+        factors=[moon_only_factor, mercury_factor],
+        mode="exact",
+    )
+    medium_prompt = build_today_narrative_prompt(
+        medium_snapshot,
+        prompt_version="today-narrative-v7",
+        natal_summary=_v7_natal_summary(),
+    )
+    medium_system, _ = _split_prompt(medium_prompt)
+    assert medium_system is not None
+    assert "не придумывай долгие процессы" in medium_system
+    assert "на фоне долгого рабочего переустройства" not in medium_system
+
+
+@pytest.mark.asyncio
+async def test_v7_rejects_and_nulls_generic_moon_sign_cliche_without_personal_anchor(monkeypatch) -> None:
+    events: list[tuple[str, dict[str, object]]] = []
+
+    def capture(event: str, **kwargs: object) -> None:
+        events.append((event, kwargs))
+
+    monkeypatch.setattr("app.services.today_narrative_service.log_event", capture)
+
+    snapshot = _moon_timescale_snapshot(
+        mode="unknown",
+        capabilities={"houses": False, "angles": False, "lots": False, "exact_timing": False},
+    )
+    impulses_null = [
+        {
+            "eventId": imp["event_id"],  # type: ignore[index]
+            "summary": None,
+            "meaning": None,
+            "action": None,
+        }
+        for imp in snapshot.deterministic_result_json["selected"]["impulses"]  # type: ignore[index]
+    ]
+    cliche_response = {
+        "convergences": [],
+        "main_event": {
+            "summary": _claim(
+                "Луна в Козероге — время дисциплины и спокойных рабочих задач.",
+                ["evt_v1_moon_fast"],
+            ),
+            "meaning": _claim(
+                "Луна в Деве требует аккуратности в текущей службе.",
+                ["evt_v1_moon_fast"],
+            ),
+            "action": _claim(
+                "Разбери одну текущую задачу без аврала.",
+                ["evt_v1_moon_fast"],
+            ),
+        },
+        "impulses": impulses_null,
+    }
+
+    fake = StrictCaptureLLM(json.dumps(cliche_response, ensure_ascii=False))
+    result = await generate_today_narrative(
+        snapshot,
+        prompt_version="today-narrative-v7",
+        natal_summary=_v7_natal_summary(),
+        llm=fake,
+    )
+    assert isinstance(result, TodayNarrativeSuccess)
+    assert len(fake.calls) == 2
+    assert result.content_json["main_event"]["summary"] is None  # type: ignore[index]
+    assert result.content_json["main_event"]["meaning"] is None  # type: ignore[index]
+    assert result.content_json["main_event"]["action"] is not None  # type: ignore[index]
+    nulled = [payload for ev, payload in events if ev == "day.narrative_claim_nulled"]
+    assert len(nulled) == 2
+    assert all(
+        item["payload"]["reason_class"] == "moon_sign_cliche"  # type: ignore[index]
+        and item["payload"]["pattern_id"] == "moon_generic_sign_cliche"  # type: ignore[index]
+        for item in nulled
+    )
+
+    # Even with houses=True, everyday word "дома" is not an astrological house anchor
+    exact_events: list[tuple[str, dict[str, object]]] = []
+    monkeypatch.setattr(
+        "app.services.today_narrative_service.log_event",
+        lambda event, **kwargs: exact_events.append((event, kwargs)),
+    )
+    exact_snapshot = _moon_timescale_snapshot(
+        mode="exact",
+        capabilities={"houses": True, "angles": True, "lots": True, "exact_timing": True},
+    )
+    exact_cliche = {
+        "convergences": [],
+        "main_event": {
+            "summary": _claim(
+                "Луна в Деве помогает навести порядок дома и в текущей рутине.",
+                ["evt_v1_moon_fast"],
+            ),
+            "meaning": _claim(
+                "Луна в Козероге задевает твой 6-й дом: текущие задачи выходят на первый план.",
+                ["evt_v1_moon_fast"],
+            ),
+            "action": _claim(
+                "Разбери одну текущую задачу без аврала.",
+                ["evt_v1_moon_fast"],
+            ),
+        },
+        "impulses": impulses_null,
+    }
+    exact_result = await generate_today_narrative(
+        exact_snapshot,
+        prompt_version="today-narrative-v7",
+        natal_summary=_v7_natal_summary(),
+        llm=StrictCaptureLLM(json.dumps(exact_cliche, ensure_ascii=False)),
+    )
+    assert isinstance(exact_result, TodayNarrativeSuccess)
+    assert exact_result.content_json["main_event"]["summary"] is None  # type: ignore[index]
+    assert exact_result.content_json["main_event"]["meaning"] is not None  # type: ignore[index]
+    exact_nulled = [payload for ev, payload in exact_events if ev == "day.narrative_claim_nulled"]
+    assert len(exact_nulled) == 1
+    assert exact_nulled[0]["payload"]["reason_class"] == "moon_sign_cliche"  # type: ignore[index]
+
+    # Retry recovery when personalized Moon aspect + natal target replaces cliché (even with houses=False)
+    personalized_response = {
+        "convergences": [],
+        "main_event": {
+            "summary": _claim(
+                "Луна в Козероге делает квадрат к твоему Сатурну: рутина и задачи требуют собранности.",
+                ["evt_v1_moon_fast"],
+            ),
+            "meaning": _claim(
+                "Быстрый лунный импульс проверяет твои рабочие опоры.",
+                ["evt_v1_moon_fast"],
+            ),
+            "action": _claim(
+                "Разбери одну текущую задачу без аврала.",
+                ["evt_v1_moon_fast"],
+            ),
+        },
+        "impulses": impulses_null,
+    }
+
+    class RetrySuccessLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def generate(self, prompt: str, **kwargs: object) -> str:
+            self.calls += 1
+            if self.calls == 1:
+                return json.dumps(cliche_response, ensure_ascii=False)
+            return json.dumps(personalized_response, ensure_ascii=False)
+
+    retry_llm = RetrySuccessLLM()
+    recovered = await generate_today_narrative(
+        snapshot,
+        prompt_version="today-narrative-v7",
+        natal_summary=_v7_natal_summary(),
+        llm=retry_llm,
+    )
+    assert retry_llm.calls == 2
+    assert isinstance(recovered, TodayNarrativeSuccess)
+    assert (
+        recovered.content_json["main_event"]["summary"]["text"]  # type: ignore[index]
+        == "Луна в Козероге делает квадрат к твоему Сатурну: рутина и задачи требуют собранности."
+    )
 # END_BLOCK: V7_RICH_CONTEXT

@@ -25,7 +25,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime, date
-from typing import Dict, List, Any
+from typing import Dict, List, Any, Literal
 
 
 @dataclass
@@ -39,6 +39,8 @@ class NatalChart:
     special_points: List[Dict[str, Any]]
     house_system: str
     chart_ruler: str | None = None
+    sect: Literal["day", "night"] | None = None
+    sun_altitude_deg: float | None = None
 
 
 @dataclass

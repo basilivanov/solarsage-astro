@@ -326,6 +326,243 @@ def _check_hallucinated_planets(
             )
 
 
+_COSMOGRAM_CLAUSE_SPLIT_RE = re.compile(
+    r"(?<=[.!?;\n])\s+|;\s*|"
+    r"\s+(?=(?:но|однако|зато|при\s+этом)\b)|"
+    r",\s+(?=(?:а|но|однако|зато|при\s+этом|именно|поэтому|значит|так\s+что)\b)",
+    re.IGNORECASE,
+)
+
+_COSMOGRAM_SIGN_PATTERN = (
+    r"\b(?:"
+    r"ов(?:ен|н[ауеы]|ном)|"
+    r"тельц(?:а|у|е|ом|ем|ы|ов|ам|ах|ами)?|телец|"
+    r"близнец(?:ы|ов|ам|ах|ами|а|у|е|ом)?|"
+    r"рак(?:а|у|е|ом)?|"
+    r"л(?:ев|ьв(?:а|у|е|ом)?|еву)|"
+    r"дев(?:а|ы|е|у|ой|ою)|"
+    r"вес(?:ы|ов|ам|ах|ами)|"
+    r"скорпион(?:а|у|е|ом)?|"
+    r"стрельц(?:а|у|е|ом|ем)?|стрелец|"
+    r"козерог(?:а|у|е|ом)?|"
+    r"водоле(?:й|я|ю|е|ем)|"
+    r"рыб(?:ы|ам|ах|ами|а|у|ой)?|"
+    r"aries|taurus|gemini|cancer|leo|virgo|libra|scorpio|sagittarius|capricorn|aquarius|pisces"
+    r")\b"
+)
+
+_COSMOGRAM_ORDINAL_HOUSE_PATTERN = (
+    r"\b(?:"
+    r"(?:перв|втор|четв[её]рт|пят|шест|седьм|восьм|девят|десят|одиннадцат|двенадцат)"
+    r"(?:ый|ой|ого|ому|ым|ом|ые|ых|ыми)|"
+    r"трет(?:ий|ьего|ьему|ьим|ьем|ьи|ьих|ьими)"
+    r")\s+дом(?:а|у|е|ом|ах|ам|ами|ов)?\b"
+)
+
+_COSMOGRAM_CONCRETE_ANGLE_NAME_PATTERN = (
+    r"(?:"
+    r"\b(?:асцендент\w*|десцендент\w*|середин\w*\s+неба|надир\w*|вертекс\w*|восходящ\w*\s+знак\w*)\b|"
+    r"(?-i:\b(?:ASC|АСЦ|DSC|MC|МС|IC|Vertex)\b)"
+    r")"
+)
+
+_COSMOGRAM_CATEGORY_A_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    # Specific numbered houses (singular/ordinal/lists, e.g. "в 7 доме", "в 10-м доме", "1 и 7 домах")
+    (
+        re.compile(
+            r"(?<!\d)(?:[1-9]|1[0-2])-[а-яё]{1,3}\s+дом(?:а|у|е|ом|ах|ам|ами|ов)?\b",
+            re.IGNORECASE,
+        ),
+        "numbered_house",
+    ),
+    (
+        re.compile(r"(?<!\d)(?:[1-9]|1[0-2])\s+дом(?:а|у|е|ом)?\b", re.IGNORECASE),
+        "numbered_house",
+    ),
+    (
+        re.compile(
+            r"(?<!\d)(?:[1-9]|1[0-2])(?:-[ймгоей]{1,3})?"
+            r"(?:\s*,\s*(?:[1-9]|1[0-2])(?:-[ймгоей]{1,3})?)*"
+            r"(?:\s*(?:,|и|-|–)\s*(?:[1-9]|1[0-2])(?:-[ймгоей]{1,3})?)+\s+дом(?:а|ов|ах|ам|ами)\b",
+            re.IGNORECASE,
+        ),
+        "numbered_houses",
+    ),
+    (
+        re.compile(
+            r"\b(?:дом\s+(?:[1-9]|1[0-2])|house\s+(?:[1-9]|1[0-2])|(?:1st|2nd|3rd|[4-9]th|1[0-2]th)\s+house)\b",
+            re.IGNORECASE,
+        ),
+        "numbered_house",
+    ),
+    # Ordinal houses ("в седьмом доме", "первого дома")
+    (re.compile(_COSMOGRAM_ORDINAL_HOUSE_PATTERN, re.IGNORECASE), "ordinal_house"),
+    # Roman numeral houses (case-sensitive to avoid Cyrillic/common words)
+    (re.compile(r"\b(?:XII|XI|X|IX|VIII|VII|VI|IV|V|III|II|I)\s+дом(?:а|у|е|ом)?\b"), "roman_house"),
+    # House classification and functional house names
+    (
+        re.compile(
+            r"\b(?:углов|последующ|сукцедентн|падающ|кадентн)"
+            r"(?:ый|ой|ого|ому|ым|ом|ые|ых|ыми)\s+дом(?:а|у|е|ом|ах|ам|ами|ов)?\b",
+            re.IGNORECASE,
+        ),
+        "house_category",
+    ),
+    (
+        re.compile(
+            r"\bдом(?:а|у|е)?\s+(?:личности|денег|финансов|ресурсов|коммуникаций|семьи|корней|"
+            r"творчества|здоровья|рутины|работы|служения|партн[её]рства|брака|"
+            r"отношений|кризисов|трансформации|философии|карьеры|статуса|"
+            r"друзей|единомышленников|тайн|уединения)\b",
+            re.IGNORECASE,
+        ),
+        "named_house",
+    ),
+    # Concrete angle in sign / degree ("твой Асцендент в Рыбах", "MC в 15°", "восходящий Овен")
+    (
+        re.compile(
+            rf"{_COSMOGRAM_CONCRETE_ANGLE_NAME_PATTERN}"
+            rf"(?:\s+(?:у\s+тебя|здесь|тут|в\s+карте|находится|расположен\w*|стоит|попадает|оказывается|идёт|лежит))*"
+            rf"(?:\s*(?:—|-|:)\s*(?:в\s+(?:знаке\s+)?)?|\s+(?:в|во)\s+(?:знаке\s+)?)"
+            rf"(?:{_COSMOGRAM_SIGN_PATTERN}|\d+(?:[.,]\d+)?\s*(?:°|град\w*))",
+            re.IGNORECASE,
+        ),
+        "concrete_angle",
+    ),
+    (
+        re.compile(
+            rf"\bзнак(?:е|ом|у|а)?\s+(?:асцендента|десцендента|середины\s+неба|(?-i:ASC|АСЦ|DSC|MC|МС|IC))\b"
+            rf"|\bградус\w*\s+(?:асцендента|десцендента|середины\s+неба|(?-i:ASC|АСЦ|DSC|MC|МС|IC))\b"
+            rf"|\bвосходящ(?:ий|ая|ее|ие|его|ему|им|ем|ей|ую)\s+{_COSMOGRAM_SIGN_PATTERN}",
+            re.IGNORECASE,
+        ),
+        "concrete_angle",
+    ),
+    # Concrete house rulers (e.g. "Марс управляет 10-м домом", "управитель карты — Марс")
+    (
+        re.compile(
+            r"\bуправля(?:ет|ют|ющий|ющая|ющие)\s+"
+            r"(?:(?:\d+(?:-[ймгоей]{1,3})?|тво\w+|этим\w*|нескольк\w*|двумя|тремя|кажд\w*|тем\w*)\s+)?дом(?:ом|ами)\b",
+            re.IGNORECASE,
+        ),
+        "house_ruler",
+    ),
+    (
+        re.compile(
+            rf"\bуправител(?:ь|я|ю|ем|е|и|ей|ям|ях|ями)\s+(?:карты|гороскопа|дом(?:а|ов)?|асцендента|(?-i:ASC|АСЦ|MC|МС))\s*"
+            rf"(?:—|-|:|является|выступает|становится|стоит\s+в|находится\s+в|попадает\s+в|\b(?:в|во)\s+{_COSMOGRAM_SIGN_PATTERN})",
+            re.IGNORECASE,
+        ),
+        "house_ruler",
+    ),
+    # Named directional hemispheres
+    (
+        re.compile(
+            r"\b(?:восточн|западн|северн|южн|верхн|нижн)\w+\s+полусфер(?:а|ы|е|у|ой|ою|ам|ах|ами)?\b",
+            re.IGNORECASE,
+        ),
+        "hemisphere",
+    ),
+    # Concrete sect assertions ("дневная карта", "ночная секта", "Солнце над горизонтом")
+    (
+        re.compile(
+            r"\b(?:дневн|ночн)(?:ая|ой|ую|ом|ое|ого|ому|ым)\s+"
+            r"(?:карт(?:а|ы|е|у|ой)|рождени(?:е|я|и|ю|ем)|сект(?:а|ы|е|у|ой))\b",
+            re.IGNORECASE,
+        ),
+        "sect",
+    ),
+    (
+        re.compile(
+            r"\b(?:diurnal|nocturnal|day|night)\s+chart\b|"
+            r"\b(?:в|вне)\s+сект(?:е|ы|у)\b|"
+            r"\bсолнц\w*\s+(?:находится\s+|расположено\s+|стоит\s+|лежит\s+)?(?:над|под|выше|ниже)\s+горизонт\w*\b",
+            re.IGNORECASE,
+        ),
+        "sect",
+    ),
+)
+
+_COSMOGRAM_CATEGORY_B_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(
+            r"\b(?:асцендент\w*|десцендент\w*|середин\w*\s+неба|надир\w*|вертекс\w*|"
+            r"восходящ\w*\s+знак\w*|угл(?:ы|ов|ах)\s+(?:карты|гороскопа)|углов\w+\s+точк\w*)\b",
+            re.IGNORECASE,
+        ),
+        "angle",
+    ),
+    (re.compile(r"\b(?:ASC|АСЦ|DSC|MC|МС|IC|Vertex)\b"), "angle"),
+    (
+        re.compile(
+            r"\b12\s+домов\b|"
+            r"\bсетк\w*\s+домов\b|"
+            r"\bдом(?:а|ов)\s+(?:гороскопа|карты|твоей\s+карты)\b|"
+            r"\bанализ\w*\s+(?:\d+\s+)?домов\b|"
+            r"\bпланет\w*\s+в\s+домах\b|"
+            r"\bположени\w*\s+в\s+домах?\b|"
+            r"\b(?:стоит|находится|попадает|расположен\w*|оказал\w*)\s+в\s+домах?\b|"
+            r"\bв\s+домах(?:\s+(?:карты|гороскопа))?\b|"
+            r"\bпо\s+домам\b|"
+            r"\bакцидентальн\w*\s+сил\w*\b|"
+            r"\bкуспид\w*\b",
+            re.IGNORECASE,
+        ),
+        "houses",
+    ),
+    (
+        re.compile(
+            r"\bуправител(?:ь|я|ю|ем|е|и|ей|ям|ях|ями)\s+"
+            r"(?:карты|гороскопа|дом(?:а|ов)?|асцендента|(?-i:ASC|АСЦ|MC|МС))\b",
+            re.IGNORECASE,
+        ),
+        "house_ruler",
+    ),
+    (re.compile(r"\bполусфер(?:а|ы|е|у|ой|ою|ам|ах|ами)?\b", re.IGNORECASE), "hemisphere"),
+    (re.compile(r"\bсект(?:а|ы|е|у|ой|ою)\b|\bsect\b", re.IGNORECASE), "sect"),
+)
+
+_COSMOGRAM_UNAVAILABILITY_CUE_RE = re.compile(
+    r"(?:"
+    r"\bбез\s+(?:точн\w+\s+времени|времени\s+рождения|домов|12\s+домов|сетки|углов|"
+    r"управител\w*|асцендент\w*|(?-i:ASC|АСЦ|MC|МС)|полусфер\w*|сект\w*)"
+    r"|\bне\s+(?:рассчитыва\w*|определя\w*|стро\w*|учитыва\w*|использу\w*|называ\w*|"
+    r"фиксиру\w*|вычисля\w*|известн\w*|доступн\w*|уда[её]тся|возможно|применя\w*|"
+    r"работа\w*|показыва\w*)"
+    r"|\b(?:недоступн\w*|неизвестн\w*|невозможн\w*|отсутству\w*|исключ\w*|скрыт\w*)\b"
+    r"|\bнет\s+(?:точн\w+\s+времени|данных|сетки|домов|асцендент\w*|управител\w*|полусфер\w*|сект\w*)"
+    r"|\bтолько\s+космограмм\w*"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _check_cosmogram_hallucinations(text: str, section_id: str) -> None:
+    """Reject house/angle/house-ruler/hemisphere/sect claims in cosmogram sections
+    while allowing honest disclaimers that exact birth time is missing."""
+    for pattern, kind in _COSMOGRAM_CATEGORY_A_PATTERNS:
+        match = pattern.search(text)
+        if match is not None:
+            raise ValueError(
+                f"Cosmogram hallucination ({kind}: '{match.group(0)}') found in section {section_id}. "
+                f"Cosmogram mode cannot assert houses, angles, house rulers, hemispheres, or sect."
+            )
+
+    for clause in _COSMOGRAM_CLAUSE_SPLIT_RE.split(text):
+        snippet = clause.strip()
+        if not snippet:
+            continue
+        if _COSMOGRAM_UNAVAILABILITY_CUE_RE.search(snippet) is not None:
+            continue
+        for pattern, kind in _COSMOGRAM_CATEGORY_B_PATTERNS:
+            match = pattern.search(snippet)
+            if match is not None:
+                raise ValueError(
+                    f"Cosmogram hallucination ({kind}: '{match.group(0)}') found in section {section_id}. "
+                    f"Cosmogram mode may only mention unavailable house/angle/sect concepts inside an unavailability disclaimer."
+                )
+
+
 def _iter_block_texts(block: NatalBlock):
     """Yield all human-readable text strings from a block, recursively.
 
@@ -646,7 +883,13 @@ class NatalReportService:
             for attempt in range(1, 3):
                 try:
                     section_blocks = await self._generate_section_blocks(
-                        llm, chart_facts, section_id, section_title, gender, user_name
+                        llm,
+                        chart_facts,
+                        section_id,
+                        section_title,
+                        gender,
+                        user_name,
+                        chart_mode=context.chart_mode,
                     )
                     break
                 except ValueError as exc:
@@ -727,9 +970,19 @@ class NatalReportService:
     async def _generate_section_blocks(
         self, llm, chart_facts: str, section_id: str, section_title: str,
         gender: str, user_name: str,
+        chart_mode: str = "timed",
     ) -> list[NatalBlock]:
         """Generate blocks for a single section via LLM."""
-        section_instructions = self._section_prompt_instructions(section_id)
+        section_instructions = self._section_prompt_instructions(
+            section_id, chart_mode=chart_mode
+        )
+        cosmogram_rule = (
+            "\n- Режим карты — КОСМОГРАММА (время рождения неточное или неизвестно): "
+            "дома, Асцендент, углы и секта не вычисляются; НЕ выдумывай дома, номера домов, "
+            "Асцендент, управителей домов, полусферы или секту"
+            if chart_mode == "cosmogram"
+            else ""
+        )
 
         prompt = f"""Ты — астролог, пишешь персональный натальный отчёт для {user_name}.
 
@@ -749,7 +1002,7 @@ class NatalReportService:
 - НЕ выдумывай планеты, знаки, дома или аспекты, которых нет в фактах выше
 - НЕ упоминай транзиты — это натальный отчёт, не прогноз
 - НЕ используй англицизмы — все названия на русском
-- Предпочитай практическую интерпретацию: сильные стороны, риски, паттерны
+- Предпочитай практическую интерпретацию: сильные стороны, риски, паттерны{cosmogram_rule}
 
 БЛОК-СХЕМА (верни ТОЛЬКО валидный JSON без markdown):
 {{
@@ -883,22 +1136,84 @@ JSON:"""
         return blocks
 
     @staticmethod
-    def _section_prompt_instructions(section_id: str) -> str:
+    def _section_prompt_instructions(
+        section_id: str, chart_mode: str = "timed"
+    ) -> str:
         """Return per-section prompt instructions for the LLM."""
+        if chart_mode == "cosmogram":
+            cosmogram_instructions = {
+                "portrait": (
+                    "Дай общую характеристику личности по космограмме на основе Солнца, Луны, "
+                    "взвешенного баланса стихий и модальностей (balances), эссенциальных достоинств "
+                    "(dignities) и ключевых диспозиторов (dispositorship). "
+                    "Не упоминай Асцендент, дома и секту. Используй блоки: lead, paragraph, pros_cons."
+                ),
+                "ascendant": (
+                    "Честно отметь, что без точного времени рождения Асцендент и сетка домов не "
+                    "рассчитываются, и опиши видимую подачу и стиль контакта через знак Солнца, "
+                    "ведущую стихию, финальных диспозиторов и наиболее сильные личные планеты по dignities. "
+                    "Используй блоки: lead, paragraph, callout."
+                ),
+                "rulers": (
+                    "Без точного времени рождения управители домов не определяются, поэтому разбери "
+                    "цепочки диспозиторов планет (dispositorship: dispositors, final_dispositors, "
+                    "mutual_receptions) и распределение эссенциальной силы (dignities). "
+                    "Используй блоки: paragraph, list, callout."
+                ),
+                "aspects": (
+                    "Проанализируй ключевые натальные аспекты: напряжённые и гармоничные. "
+                    "Если в фактах присутствуют aspect_figures (конфигурации: Большой крест, "
+                    "Парус, Тау-квадрат, Большой трин, Перст судьбы, Мистический прямоугольник, "
+                    "Бисекстиль, Стеллиум), обязательно раскрой их системную динамику. "
+                    "Не называй номера домов. Используй блоки: lead, paragraph, pros_cons."
+                ),
+                "spheres": (
+                    "Опиши приоритетные сферы жизни на основе баллов сфер (sphere_scores), "
+                    "знаков, аспектов и достоинств планет (dignities), не приписывая планетам дома. "
+                    "Используй блоки: paragraph, list, callout."
+                ),
+                "planets": (
+                    "Дай характеристику каждой ключевой планете (Солнце, Луна, Меркурий, "
+                    "Венера, Марс, Юпитер, Сатурн): знак, ретроградность, эссенциальное достоинство "
+                    "(обитель, экзальтация, изгнание, падение, перегрин) и диспозитор. Без домов. "
+                    "Используй блоки: paragraph, list."
+                ),
+                "shadow": (
+                    "Опиши теневую сторону карты: напряжённые аспекты, сложные достоинства (изгнание, падение), "
+                    "зоны уязвимости и паттерны, которые могут мешать. Если в фактах есть Лилит, Селена, Узлы, Хирон "
+                    "или связанные с ними конфигурации, интерпретируй только те, что даны в контексте, без домов. "
+                    "Не будь фаталистичным — подчеркни, что осознанность превращает тень в ресурс. "
+                    "Используй блоки: lead, paragraph, pros_cons, callout."
+                ),
+                "synthesis": (
+                    "Сведи всё воедино по космограмме: ведущие темы, финальные диспозиторы, взаимные рецепции, "
+                    "доминанты и 3-5 конкретных практических советов без отсылок к домам или ASC. "
+                    "Используй блоки: lead, paragraph, list, callout."
+                ),
+            }
+            return cosmogram_instructions.get(
+                section_id, "Напиши развёрнутый аналитический текст по космограмме без домов и ASC."
+            )
+
         instructions = {
             "portrait": (
-                "Дай общую характеристику личности на основе Солнца, Луны и Асцендента. "
+                "Дай общую характеристику личности на основе Солнца, Луны, Асцендента, "
+                "секты карты (sect: дневная или ночная карта), баланса полусфер (hemispheres) "
+                "и баланса стихий и модальностей (balances). "
                 "Опиши основной жизненный тон, мотивацию и стиль взаимодействия. "
                 "Используй блоки: lead, paragraph, pros_cons."
             ),
             "ascendant": (
                 "Подробно разбери Асцендент: знак, градус, как влияет на внешнее впечатление "
-                "и стиль входа в контакт. Опиши управителя ASC и его положение. "
+                "и стиль входа в контакт. Опиши управителя карты / ASC (chart_ruler и ruler 1 дома), "
+                "его положение, эссенциальное достоинство и акцидентальную силу. "
                 "Используй блоки: lead, paragraph, callout."
             ),
             "rulers": (
-                "Разбери управителей ключевых домов: 1, 4, 7, 10. Где стоят, в каких знаках, "
-                "какие сферы подсвечивают. Используй блоки: paragraph, list, callout."
+                "Разбери управителей ключевых домов 1, 4, 7, 10 (houses[].ruler, modern_ruler и "
+                "planets[].ruled_houses), а также цепочки диспозиторов (dispositorship: dispositors, "
+                "final_dispositors, mutual_receptions). Где стоят управители, в каких знаках и силе, "
+                "какие сферы связывают. Используй блоки: paragraph, list, callout."
             ),
             "aspects": (
                 "Проанализируй ключевые натальные аспекты: напряжённые и гармоничные. "
@@ -910,24 +1225,27 @@ JSON:"""
             ),
             "spheres": (
                 "Опиши приоритетные сферы жизни по карте: где заложен наибольший потенциал "
-                "и какие сферы требуют внимания. Опирайся на баллы сфер. "
+                "и какие сферы требуют внимания. Опирайся на баллы сфер, управителей домов "
+                "и распределение по полусферам (hemispheres). "
                 "Используй блоки: paragraph, list, callout."
             ),
             "planets": (
                 "Дай краткую характеристику каждой ключевой планете (Солнце, Луна, Меркурий, "
-                "Венера, Марс, Юпитер, Сатурн): знак, дом, ключевое проявление. "
+                "Венера, Марс, Юпитер, Сатурн): знак, дом, эссенциальное достоинство (обитель, "
+                "экзальтация, изгнание, падение, перегрин), акцидентальная сила (угловой, последующий, "
+                "падающий дом), диспозитор и управляемые дома (ruled_houses). "
                 "Используй блоки: paragraph, list."
             ),
             "shadow": (
-                "Опиши теневую сторону карты: напряжённые аспекты, зоны уязвимости, "
-                "паттерны, которые могут мешать. Если в фактах есть Лилит, Селена, Узлы, Хирон "
+                "Опиши теневую сторону карты: напряжённые аспекты, зоны уязвимости, планеты в падении "
+                "или изгнании, паттерны, которые могут мешать. Если в фактах есть Лилит, Селена, Узлы, Хирон "
                 "или связанные с ними конфигурации, интерпретируй только те, что даны в контексте. "
                 "Не будь фаталистичным — подчеркни, что осознанность превращает тень в ресурс. "
                 "Используй блоки: lead, paragraph, pros_cons, callout."
             ),
             "synthesis": (
-                "Сведи всё воедино: ключевые темы карты, практические выводы, "
-                "направления роста. Дай 3-5 конкретных практических советов. "
+                "Сведи всё воедино: секта, полусферы, ключевые управители, финальные диспозиторы, "
+                "взаимные рецепции и доминанты. Дай 3-5 конкретных практических советов. "
                 "Используй блоки: lead, paragraph, list, callout."
             ),
         }
@@ -943,26 +1261,82 @@ JSON:"""
         birth_city = profile.birth_city or ""
         gender = profile.gender or "female"
         user_name = profile.first_name or "Пользователь"
+        is_cosmogram = context.chart_mode == "cosmogram"
 
-        chart_data: dict[str, object] = {
-            "angles": [
+        raw_birth_time_mode = getattr(profile, "birth_time_mode", None)
+        birth_time_mode = (
+            raw_birth_time_mode
+            if isinstance(raw_birth_time_mode, str) and raw_birth_time_mode in ("exact", "bucket", "unknown")
+            else context.birth_time_mode
+        )
+        raw_birth_time_bucket = getattr(profile, "birth_time_bucket", None)
+        birth_time_bucket = (
+            raw_birth_time_bucket
+            if isinstance(raw_birth_time_bucket, str) and raw_birth_time_bucket in ("night", "morning", "day", "evening")
+            else None
+        )
+
+        planets_payload: list[dict[str, object]] = []
+        for p in context.planets:
+            planet_entry: dict[str, object] = {
+                "name": p.name,
+                "sign": p.sign,
+                "degree": p.degree,
+                "house": None if is_cosmogram else p.house,
+                "retrograde": p.retrograde,
+            }
+            if not is_cosmogram and p.ruled_houses:
+                planet_entry["ruled_houses"] = p.ruled_houses
+            if p.essential_dignity is not None:
+                planet_entry["essential_dignity"] = p.essential_dignity
+            if not is_cosmogram and p.accidental_strength is not None:
+                planet_entry["accidental_strength"] = p.accidental_strength
+            if p.dispositor is not None:
+                planet_entry["dispositor"] = p.dispositor
+            planets_payload.append(planet_entry)
+
+        houses_payload: list[dict[str, object]] = []
+        if not is_cosmogram:
+            for h in context.houses:
+                house_entry: dict[str, object] = {
+                    "number": h.number,
+                    "sign": h.sign,
+                    "degree": h.degree,
+                }
+                if h.ruler is not None:
+                    house_entry["ruler"] = h.ruler
+                if h.modern_ruler is not None:
+                    house_entry["modern_ruler"] = h.modern_ruler
+                houses_payload.append(house_entry)
+
+        angles_payload: list[dict[str, object]] = []
+        if not is_cosmogram:
+            angles_payload = [
                 {"name": a.name, "sign": a.sign, "degree": a.degree, "house": None}
                 for a in context.angles
-            ],
-            "planets": [
-                {
-                    "name": p.name,
-                    "sign": p.sign,
-                    "degree": p.degree,
-                    "house": p.house,
-                    "retrograde": p.retrograde,
-                }
-                for p in context.planets
-            ],
-            "houses": [
-                {"number": h.number, "sign": h.sign, "degree": h.degree}
-                for h in context.houses
-            ],
+                if a.name.strip().upper() != "ARMC"
+            ]
+
+        cosmogram_excluded_sp = {"ASC", "MC", "DSC", "IC", "VERTEX"}
+        special_points_payload: list[dict[str, object]] = []
+        for sp in context.special_points:
+            sp_upper = sp.name.strip().upper()
+            if sp_upper == "ARMC":
+                continue
+            if is_cosmogram and sp_upper in cosmogram_excluded_sp:
+                continue
+            special_points_payload.append({
+                "name": sp.name,
+                "sign": sp.sign,
+                "degree": sp.degree,
+                "house": None if is_cosmogram else sp.house,
+            })
+
+        chart_data: dict[str, object] = {
+            "chart_mode": context.chart_mode,
+            "angles": angles_payload,
+            "planets": planets_payload,
+            "houses": houses_payload,
             "aspects": [
                 {
                     "planet_a": a.planet_a,
@@ -972,10 +1346,7 @@ JSON:"""
                 }
                 for a in context.aspects
             ],
-            "special_points": [
-                {"name": sp.name, "sign": sp.sign, "degree": sp.degree, "house": sp.house}
-                for sp in context.special_points
-            ],
+            "special_points": special_points_payload,
             "balances": {
                 "elements": context.elements_balance.model_dump(),
                 "modalities": context.modalities_balance.model_dump(),
@@ -985,6 +1356,43 @@ JSON:"""
                 "dominants": context.dominants,
             },
         }
+
+        if not is_cosmogram and context.chart_ruler is not None:
+            chart_data["chart_ruler"] = context.chart_ruler
+
+        if not is_cosmogram and context.sect is not None:
+            chart_data["sect"] = context.sect
+            if context.sun_altitude_deg is not None:
+                chart_data["sun_altitude_deg"] = context.sun_altitude_deg
+
+        if context.dignities:
+            dignity_entries: list[dict[str, object]] = []
+            for d in context.dignities:
+                entry: dict[str, object] = {
+                    "planet": d.planet,
+                    "sign": d.sign,
+                    "status": d.status,
+                }
+                if d.statuses:
+                    entry["statuses"] = d.statuses
+                if not is_cosmogram and d.accidental_strength is not None:
+                    entry["accidental_strength"] = d.accidental_strength
+                if d.dispositor is not None:
+                    entry["dispositor"] = d.dispositor
+                dignity_entries.append(entry)
+            chart_data["dignities"] = dignity_entries
+
+        if context.dispositors or context.final_dispositors or context.mutual_receptions:
+            chart_data["dispositorship"] = {
+                "dispositors": context.dispositors,
+                "final_dispositors": context.final_dispositors,
+                "mutual_receptions": [
+                    mr.model_dump() for mr in context.mutual_receptions
+                ],
+            }
+
+        if not is_cosmogram and context.hemispheres is not None:
+            chart_data["hemispheres"] = context.hemispheres.model_dump()
 
         if context.aspect_figures:
             figure_entries = []
@@ -1005,18 +1413,24 @@ JSON:"""
                 figure_entries.append(entry)
             chart_data["aspect_figures"] = figure_entries
 
+        birth_payload: dict[str, object] = {
+            "date": birth_date,
+            "time": None if is_cosmogram and not birth_time else birth_time,
+            "place": birth_city,
+            "timezone": profile.birth_tz or "UTC",
+        }
+        if birth_time_mode is not None:
+            birth_payload["time_mode"] = birth_time_mode
+        if birth_time_bucket is not None:
+            birth_payload["time_bucket"] = birth_time_bucket
+
         llm_input = {
             "user": {
                 "name": user_name,
                 "gender": gender,
                 "locale": "ru",
             },
-            "birth": {
-                "date": birth_date,
-                "time": birth_time,
-                "place": birth_city,
-                "timezone": profile.birth_tz or "UTC",
-            },
+            "birth": birth_payload,
             "chart": chart_data,
             "report_plan": {
                 "sections": REQUIRED_SECTIONS,
@@ -1112,6 +1526,8 @@ JSON:"""
                                 f"Hallucinated sign name '{forbidden_stem}' found in section {section.id}. "
                                 f"Only standard 12 zodiac signs are valid."
                             )
+                    if context.chart_mode == "cosmogram":
+                        _check_cosmogram_hallucinations(text_fragment, section.id)
 
     # ── Private: DB helpers ────────────────────────────────────────
 

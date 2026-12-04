@@ -35,6 +35,7 @@ import {
   formatEventTimeParts,
   getPolarityLabel,
   getPolarityToneClasses,
+  getTimescaleLabel,
   getTodaySphereLabel,
 } from "./today-formatters";
 import type { ImpulseDrilldownGroup } from "./impulse-drilldown-sheet";
@@ -108,9 +109,13 @@ export function ImpulsesList({ impulses, events = [], timezone, onOpenDrilldown 
 
             <ul className="mt-4 space-y-2">
               {group.impulses.map((impulse) => {
-                const eventTitle = eventById.get(impulse.eventId)?.title;
+                const ledgerEvent = eventById.get(impulse.eventId);
+                const eventTitle = ledgerEvent?.title;
                 const facet = readSignalFacet(impulse);
                 const facetLabel = getFacetLabel(facet);
+                const timescale = impulse.timescale !== undefined ? impulse.timescale : ledgerEvent?.timescale;
+                const timescaleLabel = getTimescaleLabel(timescale);
+                const timescaleAttr = timescaleLabel && timescale ? timescale : undefined;
                 const timeParts = formatEventTimeParts(impulse.time, timezone);
                 const cardClassName = "relative block w-full rounded-[20px] border border-border/40 bg-card p-4 pr-10 text-left shadow-(--shadow-card) transition-[border-color,box-shadow] duration-150 hover:border-primary/30 hover:shadow-(--shadow-lift) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary motion-reduce:transition-none";
                 const cardContent = (
@@ -125,6 +130,15 @@ export function ImpulsesList({ impulses, events = [], timezone, onOpenDrilldown 
                       <span className={`rounded-full px-2 py-0.5 text-[12px] leading-[18px] ${getPolarityToneClasses(impulse.polarity)}`}>
                         {getPolarityLabel(impulse.polarity)}
                       </span>
+                      {timescaleLabel ? (
+                        <span
+                          data-testid={`impulse-timescale-${impulse.eventId}`}
+                          data-timescale={timescaleAttr}
+                          className="inline-flex rounded-full border border-border/50 bg-muted/50 px-2 py-0.5 text-[12px] leading-[18px] text-muted-foreground"
+                        >
+                          {timescaleLabel}
+                        </span>
+                      ) : null}
                     </div>
                     <div
                       data-testid={`impulse-event-meta-${impulse.eventId}`}
@@ -182,6 +196,7 @@ export function ImpulsesList({ impulses, events = [], timezone, onOpenDrilldown 
                     key={impulse.eventId}
                     data-testid={`impulse-${impulse.eventId}`}
                     data-polarity={impulse.polarity}
+                    data-timescale={timescaleAttr}
                     data-facet={facet ?? undefined}
                     data-time-mode={impulse.time.mode}
                     data-has-summary={impulse.summary ? "true" : "false"}

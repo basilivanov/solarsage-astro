@@ -34,7 +34,7 @@ import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.db.session import Base
-from app.db.models import NatalChartCache, NatalReport, UserProfile, User
+from app.db.models import ElectionRequest, NatalChartCache, NatalReport, UserProfile, User
 from app.schemas.natal import NatalContextData, SolarSageNatalResponse
 from app.services.natal_context_service import (
     CALCULATION_VERSION,
@@ -70,6 +70,7 @@ async def user_with_profile(db: AsyncSession):
         gender="female",
         birthday=date(1993, 1, 7),
         birth_time=time(10, 33),
+        birth_time_mode="exact",
         birth_city="Chirchiq",
         birth_lat=Decimal("41.46890"),
         birth_lon=Decimal("69.58220"),
@@ -623,9 +624,9 @@ class TestHousesAnglesAndFiguresFix:
         assert len(context.planets) == 10
         assert all(isinstance(p.house, int) and 1 <= p.house <= 12 for p in context.planets)
         assert {a.name for a in context.angles} == {"ASC", "MC", "DSC", "IC"}
-        assert len(context.special_points) == 6
+        assert len(context.special_points) == 5
         assert {sp.name for sp in context.special_points} == {
-            "ARMC", "Vertex", "Lilith", "Selena", "NorthNode", "SouthNode",
+            "Vertex", "Lilith", "Selena", "NorthNode", "SouthNode",
         }
         sp_houses = {sp.name: sp.house for sp in context.special_points}
         assert sp_houses["Lilith"] == 10
@@ -637,40 +638,40 @@ class TestHousesAnglesAndFiguresFix:
 
 
 # ══════════════════════════════════════════════════════════════════════
-# 8. Calculation version bump (v2 -> v3) preserves paid NatalReports
+# 8. Calculation version bump (v3 -> v4) preserves paid NatalReports
 # ══════════════════════════════════════════════════════════════════════
 
 
 class TestCalculationVersionUpgrade:
-    """Bumping CALCULATION_VERSION rebuilds to v3 and invalidates v2 without deletion."""
+    """Bumping CALCULATION_VERSION rebuilds to v4 and invalidates v3 without deletion."""
 
-    def test_calculation_version_is_3(self):
-        assert CALCULATION_VERSION == "3"
+    def test_calculation_version_is_4(self):
+        assert CALCULATION_VERSION == "4"
 
     @pytest.mark.asyncio
-    async def test_v2_cache_upgrades_to_v3_and_preserves_report(self, db: AsyncSession, user_with_profile):
+    async def test_v3_cache_upgrades_to_v4_and_preserves_report(self, db: AsyncSession, user_with_profile):
         from sqlalchemy import select
 
         user, profile = user_with_profile
         profile_hash = NatalContextService.compute_profile_hash(profile)
 
-        v2_cache = NatalChartCache(
+        v3_cache = NatalChartCache(
             user_id=user.id,
             profile_hash=profile_hash,
             engine_version="1",
-            calculation_version="2",
+            calculation_version="3",
             house_system="placidus",
             raw_chart_json="{}",
             normalized_context_json="{}",
             invalidated_at=None,
         )
-        db.add(v2_cache)
+        db.add(v3_cache)
         await db.commit()
-        await db.refresh(v2_cache)
+        await db.refresh(v3_cache)
 
         paid_report = NatalReport(
             user_id=user.id,
-            natal_context_id=v2_cache.id,
+            natal_context_id=v3_cache.id,
             status="READY",
             access_state="UNLOCKED",
             prompt_version="1",
@@ -696,18 +697,18 @@ class TestCalculationVersionUpgrade:
             )
         ).scalars().all()
         assert len(caches) == 2
-        v2_after = next(c for c in caches if c.calculation_version == "2")
-        v3_after = next(c for c in caches if c.calculation_version == CALCULATION_VERSION)
-        assert v2_after.id == v2_cache.id
-        assert v2_after.invalidated_at is not None
-        assert v3_after.invalidated_at is None
+        v3_after = next(c for c in caches if c.calculation_version == "3")
+        v4_after = next(c for c in caches if c.calculation_version == CALCULATION_VERSION)
+        assert v3_after.id == v3_cache.id
+        assert v3_after.invalidated_at is not None
+        assert v4_after.invalidated_at is None
 
         reports = (
             await db.execute(select(NatalReport).where(NatalReport.user_id == user.id))
         ).scalars().all()
         assert len(reports) == 1
         assert reports[0].id == paid_report.id
-        assert reports[0].natal_context_id == v2_cache.id
+        assert reports[0].natal_context_id == v3_cache.id
         assert reports[0].status == "READY"
 
 
@@ -835,3 +836,504 @@ class TestRulershipsChartRulerAndPromptSummary:
             "planetRuledHouses": {},
             "figures": [],
         }
+
+
+# ══════════════════════════════════════════════════════════════════════
+# 10. Step 3 enrichment: sect, dignities, dispositors, hemispheres, balances
+# ══════════════════════════════════════════════════════════════════════
+
+
+class TestStep3NatalEnrichment:
+    """Verify Step 3 structured chart facts in NatalContextData."""
+
+    def test_sect_dignities_dispositors_hemispheres_and_weighted_balance(self):
+        payload = SolarSageNatalResponse.model_validate({
+            "house_system": "Placidus",
+            "sect": "day",
+            "sun_altitude_deg": 24.5,
+            "planets": [
+                {"name": "Sun", "longitude": 130.0, "sign": "Leo", "house": 10, "retrograde": False},
+                {"name": "Moon", "longitude": 220.0, "sign": "Scorpio", "house": 1, "retrograde": False},
+                {"name": "Mercury", "longitude": 165.0, "sign": "Virgo", "house": 11, "retrograde": False},
+                {"name": "Venus", "longitude": 15.0, "sign": "Aries", "house": 6, "retrograde": False},
+                {"name": "Mars", "longitude": 45.0, "sign": "Taurus", "house": 7, "retrograde": False},
+                {"name": "Jupiter", "longitude": 200.0, "sign": "Libra", "house": 12, "retrograde": False},
+                {"name": "Saturn", "longitude": 105.0, "sign": "Cancer", "house": 9, "retrograde": True},
+                {"name": "Uranus", "longitude": 310.0, "sign": "Aquarius", "house": 4, "retrograde": False},
+                {"name": "Neptune", "longitude": 345.0, "sign": "Pisces", "house": 5, "retrograde": False},
+                {"name": "Pluto", "longitude": 290.0, "sign": "Capricorn", "house": 3, "retrograde": True},
+            ],
+            "houses": [
+                {"number": i, "cusp": float((i - 1) * 30), "sign": "Aries"}
+                for i in range(1, 13)
+            ],
+            "special_points": [
+                {"name": "ASC", "longitude": 10.0, "sign": "Aries", "house": None},
+                {"name": "MC", "longitude": 280.0, "sign": "Capricorn", "house": None},
+            ],
+        })
+
+        context = NatalContextService._build_context_data(
+            payload,
+            {"natal_signals": [], "sphere_scores": {}, "top_signals": [], "planet_scores": {}},
+        )
+        assert context.chart_mode == "timed"
+        assert context.sect == "day"
+        assert context.sun_altitude_deg == pytest.approx(24.5)
+
+        by_planet = {p.name: p for p in context.planets}
+        assert by_planet["Sun"].essential_dignity == "domicile"
+        assert by_planet["Sun"].accidental_strength == "angular"
+        assert by_planet["Sun"].dispositor == "Sun"
+
+        assert by_planet["Moon"].essential_dignity == "fall"
+        assert by_planet["Moon"].accidental_strength == "angular"
+        assert by_planet["Moon"].dispositor == "Mars"
+
+        # Mercury in Virgo holds BOTH domicile and exaltation
+        mercury_dig = next(d for d in context.dignities if d.planet == "Mercury")
+        assert mercury_dig.status == "domicile"
+        assert mercury_dig.statuses == ["domicile", "exaltation"]
+        assert by_planet["Mercury"].accidental_strength == "succedent"
+
+        assert by_planet["Venus"].essential_dignity == "detriment"
+        assert by_planet["Venus"].accidental_strength == "cadent"
+        assert by_planet["Venus"].dispositor == "Mars"
+
+        assert by_planet["Mars"].essential_dignity == "detriment"
+        assert by_planet["Mars"].dispositor == "Venus"
+
+        assert by_planet["Jupiter"].essential_dignity == "peregrine"
+        assert by_planet["Saturn"].essential_dignity == "detriment"
+
+        # Final dispositors: both Sun (Leo) and Mercury (Virgo) rule their own signs; Venus<->Mars is cycle
+        assert context.final_dispositors == ["Mercury", "Sun"]
+        assert any(
+            mr.planet_a == "Mars" and mr.planet_b == "Venus" and mr.reception_type == "domicile"
+            for mr in context.mutual_receptions
+        )
+
+        # Hemispheres: houses 10,11,12,1,2,3 (east) -> Sun(10), Mercury(11), Jupiter(12), Moon(1), Pluto(3) = 5; west = 5
+        # north (1..6) -> Moon(1), Pluto(3), Uranus(4), Neptune(5), Venus(6) = 5; south = 5
+        assert context.hemispheres is not None
+        assert context.hemispheres.east == 5
+        assert context.hemispheres.west == 5
+        assert context.hemispheres.north == 5
+        assert context.hemispheres.south == 5
+        assert context.hemispheres.dominant_horizontal == "balanced"
+        assert context.hemispheres.dominant_vertical == "balanced"
+
+        # Weighted element sums:
+        # fire = Sun(2.0, Leo) + Venus(1.5, Aries) + ASC(1.5, Aries) = 5.0
+        # earth = Mercury(1.5, Virgo) + Mars(1.5, Taurus) + Pluto(0.5, Capricorn) = 3.5
+        # air = Jupiter(1.0, Libra) + Uranus(0.5, Aquarius) = 1.5
+        # water = Moon(2.0, Scorpio) + Saturn(1.0, Cancer) + Neptune(0.5, Pisces) = 3.5
+        assert context.elements_balance.fire == pytest.approx(5.0)
+        assert context.elements_balance.earth == pytest.approx(3.5)
+        assert context.elements_balance.air == pytest.approx(1.5)
+        assert context.elements_balance.water == pytest.approx(3.5)
+
+    def test_exaltation_mutual_reception_detected(self):
+        payload = SolarSageNatalResponse.model_validate({
+            "house_system": "Placidus",
+            "planets": [
+                {"name": "Sun", "longitude": 40.0, "sign": "Taurus", "house": 2, "retrograde": False},
+                {"name": "Moon", "longitude": 10.0, "sign": "Aries", "house": 1, "retrograde": False},
+            ],
+            "houses": [
+                {"number": i, "cusp": float((i - 1) * 30), "sign": "Aries"}
+                for i in range(1, 13)
+            ],
+            "special_points": [
+                {"name": "ASC", "longitude": 0.0, "sign": "Aries", "house": None},
+            ],
+        })
+        context = NatalContextService._build_context_data(
+            payload,
+            {"natal_signals": [], "sphere_scores": {}, "top_signals": [], "planet_scores": {}},
+        )
+        # Sun exalted in Aries, Moon exalted in Taurus -> exaltation mutual reception
+        assert len(context.mutual_receptions) == 1
+        mr = context.mutual_receptions[0]
+        assert (mr.planet_a, mr.planet_b) == ("Moon", "Sun")
+        assert mr.reception_type == "exaltation"
+
+    def test_mixed_domicile_exaltation_mutual_reception_detected(self):
+        payload = SolarSageNatalResponse.model_validate({
+            "house_system": "Placidus",
+            "planets": [
+                # Sun in Sagittarius (Jupiter domicile), Jupiter in Aries (Sun exaltation)
+                {"name": "Sun", "longitude": 250.0, "sign": "Sagittarius", "house": 9, "retrograde": False},
+                {"name": "Jupiter", "longitude": 10.0, "sign": "Aries", "house": 1, "retrograde": False},
+            ],
+            "houses": [
+                {"number": i, "cusp": float((i - 1) * 30), "sign": "Aries"}
+                for i in range(1, 13)
+            ],
+            "special_points": [
+                {"name": "ASC", "longitude": 0.0, "sign": "Aries", "house": None},
+            ],
+        })
+        context = NatalContextService._build_context_data(
+            payload,
+            {"natal_signals": [], "sphere_scores": {}, "top_signals": [], "planet_scores": {}},
+        )
+        assert len(context.mutual_receptions) == 1
+        mr = context.mutual_receptions[0]
+        assert (mr.planet_a, mr.planet_b) == ("Jupiter", "Sun")
+        assert mr.reception_type == "mixed"
+
+
+# ══════════════════════════════════════════════════════════════════════
+# 11. Cosmogram mode (unknown / bucket birth time) & cache race recovery
+# ══════════════════════════════════════════════════════════════════════
+
+
+class TestCosmogramAndCacheRace:
+    """Verify honest cosmogram builds (unknown/bucket), 409 validation, and cache race safety."""
+
+    @pytest.mark.asyncio
+    async def test_unknown_and_bucket_build_honest_cosmogram(self, db: AsyncSession, user_with_profile):
+        user, profile = user_with_profile
+        service = NatalContextService(db)
+
+        exact_hash = NatalContextService.compute_profile_hash(profile)
+
+        # Configure profile as unknown birth time
+        profile.birth_time = None
+        profile.birth_time_mode = "unknown"
+        profile.birth_time_bucket = None
+        await db.commit()
+        unknown_hash = NatalContextService.compute_profile_hash(profile)
+        assert unknown_hash != exact_hash
+
+        sidecar_payload = {
+            **MOCK_SIDECAR_NATAL,
+            "sect": "day",
+            "sun_altitude_deg": 35.0,
+            "special_points": [
+                *MOCK_SIDECAR_NATAL["special_points"],
+                {"name": "Vertex", "longitude": 195.0, "sign": "Libra", "house": 7},
+                {"name": "ARMC", "longitude": 270.0, "sign": "Capricorn", "house": None},
+            ],
+        }
+
+        from app.services.normalization_service import NormalizationService
+
+        orig_normalize = NormalizationService.normalize_natal_only
+        captured_norm_inputs: list[dict] = []
+
+        def _spy_normalize(norm_self, natal_arg):
+            captured_norm_inputs.append(natal_arg)
+            return orig_normalize(norm_self, natal_arg)
+
+        with patch("app.services.natal_context_service.get_solarsage_client") as mock_factory, \
+             patch.object(NormalizationService, "normalize_natal_only", _spy_normalize):
+            mock_client = AsyncMock()
+            mock_client.get_natal.return_value = sidecar_payload
+            mock_factory.return_value = mock_client
+
+            context = await service.get_or_build_natal_context(user.id)
+
+        assert mock_client.get_natal.call_args.kwargs["birth_time"] == "12:00"
+        assert len(captured_norm_inputs) == 1
+        assert captured_norm_inputs[0]["houses"] == []
+
+        assert context.chart_mode == "cosmogram"
+        assert context.birth_time_mode == "unknown"
+        assert context.houses == []
+        assert context.angles == []
+        assert context.chart_ruler is None
+        assert context.sect is None
+        assert context.sun_altitude_deg is None
+        assert context.hemispheres is None
+        assert all(p.house is None for p in context.planets)
+        assert all(p.ruled_houses == [] for p in context.planets)
+        assert all(p.accidental_strength is None for p in context.planets)
+        assert all(p.essential_dignity is not None for p in context.planets)
+        assert len(context.dignities) == len(context.planets)
+        assert {sp.name for sp in context.special_points} == {"North Node"}
+        assert all(sp.house is None for sp in context.special_points)
+
+        summary = build_natal_prompt_summary(context)
+        assert summary["ascSign"] is None
+        assert summary["sunHouse"] is None
+        assert summary["planetHouses"] == {}
+        assert summary["chartRuler"] is None
+
+        # Bucket profiles map to exact bucket midpoints and distinct profile hashes
+        bucket_hashes: dict[str, str] = {}
+        expected_midpoints = {
+            "night": "03:00",
+            "morning": "09:00",
+            "day": "15:00",
+            "evening": "21:00",
+        }
+        for bucket, expected_time in expected_midpoints.items():
+            profile.birth_time_mode = "bucket"
+            profile.birth_time_bucket = bucket
+            await db.commit()
+            bucket_hashes[bucket] = NatalContextService.compute_profile_hash(profile)
+            assert bucket_hashes[bucket] != unknown_hash
+
+            with patch("app.services.natal_context_service.get_solarsage_client") as mock_factory:
+                mock_client = AsyncMock()
+                mock_client.get_natal.return_value = sidecar_payload
+                mock_factory.return_value = mock_client
+                bucket_ctx = await service.get_or_build_natal_context(user.id)
+            assert mock_client.get_natal.call_args.kwargs["birth_time"] == expected_time
+            assert bucket_ctx.chart_mode == "cosmogram"
+            assert bucket_ctx.birth_time_mode == "bucket"
+
+        assert len(set(bucket_hashes.values())) == 4
+
+    @pytest.mark.asyncio
+    async def test_incomplete_bucket_or_birthday_raises_409(self, db: AsyncSession, user_with_profile):
+        from fastapi import HTTPException
+
+        user, profile = user_with_profile
+        service = NatalContextService(db)
+
+        profile.birth_time = None
+        profile.birth_time_mode = "bucket"
+        profile.birth_time_bucket = None
+        await db.commit()
+        with pytest.raises(HTTPException) as exc1:
+            await service.get_or_build_natal_context(user.id)
+        assert exc1.value.status_code == 409
+        assert "birth_time_bucket" in exc1.value.detail["missingFields"]
+
+        profile.birth_time_mode = "unknown"
+        profile.birthday = None
+        await db.commit()
+        with pytest.raises(HTTPException) as exc2:
+            await service.get_or_build_natal_context(user.id)
+        assert exc2.value.status_code == 409
+        assert "birthday" in exc2.value.detail["missingFields"]
+
+    @pytest.mark.asyncio
+    async def test_concurrent_cache_miss_integrity_error_recovers_winner(
+        self, db: AsyncSession, user_with_profile
+    ):
+        from sqlalchemy.exc import IntegrityError
+
+        user, profile = user_with_profile
+        profile_hash = NatalContextService.compute_profile_hash(profile)
+        service = NatalContextService(db)
+
+        winner_ctx = NatalContextData(
+            planets=[],
+            aspects=[],
+            sect="day",
+            sun_altitude_deg=12.0,
+        )
+        winner_row = NatalChartCache(
+            user_id=user.id,
+            profile_hash=profile_hash,
+            calculation_version=CALCULATION_VERSION,
+            raw_chart_json="{}",
+            normalized_context_json=winner_ctx.model_dump_json(),
+        )
+
+        # Simulate: first lookup sees miss (None), then after IntegrityError on INSERT
+        # flush inside savepoint, the savepoint rolls back (without session.rollback)
+        # and winner lookup returns winner_row inserted by the racing worker.
+        original_flush = db.flush
+        find_calls = 0
+
+        async def _fake_find_active(uid, ph):
+            nonlocal find_calls
+            find_calls += 1
+            if find_calls == 1:
+                return None
+            return winner_row
+
+        flush_calls = 0
+
+        async def _raise_first_then_flush(*args, **kwargs):
+            nonlocal flush_calls
+            flush_calls += 1
+            if flush_calls == 1:
+                raise IntegrityError("INSERT", {}, Exception("UNIQUE constraint failed"))
+            return await original_flush(*args, **kwargs)
+
+        with patch.object(service, "_find_active_cache", side_effect=_fake_find_active), \
+             patch.object(db, "flush", side_effect=_raise_first_then_flush), \
+             patch.object(db, "rollback", wraps=db.rollback) as mock_rollback, \
+             patch("app.services.natal_context_service.get_solarsage_client") as mock_factory:
+            mock_client = AsyncMock()
+            mock_client.get_natal.return_value = MOCK_SIDECAR_NATAL
+            mock_factory.return_value = mock_client
+
+            recovered = await service.get_or_build_natal_context(user.id)
+
+        mock_rollback.assert_not_called()
+        assert recovered.sect == "day"
+        assert recovered.sun_altitude_deg == pytest.approx(12.0)
+
+    @pytest.mark.asyncio
+    async def test_integrity_error_preserves_loaded_orm_objects_in_same_session(
+        self, db: AsyncSession, user_with_profile
+    ):
+        """Regression for ElectionService._run_search_task: savepoint recovery keeps
+        previously loaded ORM objects un-expired (no MissingGreenlet on attribute access).
+        """
+        from sqlalchemy import select
+        from sqlalchemy.exc import IntegrityError
+
+        user, profile = user_with_profile
+        profile_hash = NatalContextService.compute_profile_hash(profile)
+        service = NatalContextService(db)
+
+        winner_ctx = NatalContextData(
+            planets=[],
+            aspects=[],
+            sect="day",
+            sun_altitude_deg=14.0,
+        )
+        winner_row = NatalChartCache(
+            user_id=user.id,
+            profile_hash=profile_hash,
+            calculation_version=CALCULATION_VERSION,
+            raw_chart_json="{}",
+            normalized_context_json=winner_ctx.model_dump_json(),
+        )
+        election_req = ElectionRequest(
+            user_id=user.id,
+            event_type="marriage",
+            window_from=date(2026, 7, 1),
+            window_to=date(2026, 7, 14),
+            status="processing",
+            idempotency_key="idem-race-1",
+            request_hash="hash-race-1",
+        )
+        db.add_all([winner_row, election_req])
+        await db.commit()
+
+        # Load ElectionRequest in the same session before calling NatalContextService
+        # (mimics ElectionService._run_search_task).
+        loaded_request = (
+            await db.execute(select(ElectionRequest).where(ElectionRequest.id == election_req.id))
+        ).scalar_one()
+
+        orig_find_active = service._find_active_cache
+        find_calls = 0
+
+        async def _stale_then_real_find(uid, ph):
+            nonlocal find_calls
+            find_calls += 1
+            if find_calls == 1:
+                return None
+            return await orig_find_active(uid, ph)
+
+        with patch.object(service, "_find_active_cache", side_effect=_stale_then_real_find), \
+             patch.object(db, "rollback", wraps=db.rollback) as mock_rollback, \
+             patch("app.services.natal_context_service.get_solarsage_client") as mock_factory:
+            mock_client = AsyncMock()
+            mock_client.get_natal.return_value = MOCK_SIDECAR_NATAL
+            mock_factory.return_value = mock_client
+
+            recovered = await service.get_or_build_natal_context(user.id)
+
+        mock_rollback.assert_not_called()
+        assert recovered.sect == "day"
+        assert recovered.sun_altitude_deg == pytest.approx(14.0)
+        # Synchronous attribute access must succeed without MissingGreenlet.
+        assert loaded_request.event_type == "marriage"
+
+        # Also verify force_rebuild=True retry path uses a second savepoint without db.rollback().
+        orig_flush = db.flush
+        flush_calls = 0
+
+        async def _raise_once_then_flush(*args, **kwargs):
+            nonlocal flush_calls
+            flush_calls += 1
+            if flush_calls == 1:
+                raise IntegrityError("INSERT", {}, Exception("UNIQUE constraint failed"))
+            return await orig_flush(*args, **kwargs)
+
+        with patch.object(db, "flush", side_effect=_raise_once_then_flush), \
+             patch.object(db, "rollback", wraps=db.rollback) as mock_rollback_rebuild, \
+             patch("app.services.natal_context_service.get_solarsage_client") as mock_factory:
+            mock_client = AsyncMock()
+            mock_client.get_natal.return_value = MOCK_SIDECAR_NATAL
+            mock_factory.return_value = mock_client
+
+            rebuilt = await service.build_natal_context(profile)
+
+        mock_rollback_rebuild.assert_not_called()
+        assert len(rebuilt.planets) > 0
+        assert loaded_request.event_type == "marriage"
+
+    @pytest.mark.asyncio
+    async def test_rebuild_preserves_invalidated_rows_without_fk_conflict(
+        self, db: AsyncSession, user_with_profile
+    ):
+        """Rebuilding natal cache never deletes invalidated rows (even unreferenced ones),
+        so creating a concurrent NatalReport against an older cache_id preserves FK integrity."""
+        from datetime import UTC, datetime
+        from sqlalchemy import select
+
+        user, profile = user_with_profile
+        profile_hash = NatalContextService.compute_profile_hash(profile)
+        service = NatalContextService(db)
+
+        prior_invalidated = NatalChartCache(
+            user_id=user.id,
+            profile_hash=profile_hash,
+            calculation_version=CALCULATION_VERSION,
+            raw_chart_json="{}",
+            normalized_context_json=NatalContextData(planets=[], aspects=[]).model_dump_json(),
+            invalidated_at=datetime.now(UTC),
+        )
+        active_before = NatalChartCache(
+            user_id=user.id,
+            profile_hash=profile_hash,
+            calculation_version=CALCULATION_VERSION,
+            raw_chart_json="{}",
+            normalized_context_json=NatalContextData(planets=[], aspects=[]).model_dump_json(),
+            invalidated_at=None,
+        )
+        db.add_all([prior_invalidated, active_before])
+        await db.commit()
+        await db.refresh(prior_invalidated)
+        await db.refresh(active_before)
+
+        with patch("app.services.natal_context_service.get_solarsage_client") as mock_factory:
+            mock_client = AsyncMock()
+            mock_client.get_natal.return_value = MOCK_SIDECAR_NATAL
+            mock_factory.return_value = mock_client
+
+            await service.build_natal_context(profile)
+            await service.build_natal_context(profile)
+
+        rows = (
+            await db.execute(
+                select(NatalChartCache)
+                .where(
+                    NatalChartCache.user_id == user.id,
+                    NatalChartCache.profile_hash == profile_hash,
+                )
+                .order_by(NatalChartCache.created_at.asc())
+            )
+        ).scalars().all()
+        # Original invalidated + active_before (now invalidated) + rebuild1 (now invalidated) + rebuild2 (active)
+        assert len(rows) == 4
+        ids = {r.id for r in rows}
+        assert prior_invalidated.id in ids
+        assert active_before.id in ids
+        active_rows = [r for r in rows if r.invalidated_at is None]
+        assert len(active_rows) == 1
+
+        # Concurrent/in-flight NatalReport creation pointing at old cache_id succeeds (no FK failure)
+        concurrent_report = NatalReport(
+            user_id=user.id,
+            natal_context_id=active_before.id,
+            status="GENERATING",
+            prompt_version="1",
+            report_schema_version="natal/v1",
+        )
+        db.add(concurrent_report)
+        await db.commit()
+        await db.refresh(concurrent_report)
+        assert concurrent_report.natal_context_id == active_before.id

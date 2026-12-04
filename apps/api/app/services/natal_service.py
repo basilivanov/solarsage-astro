@@ -35,10 +35,13 @@
 #   - NatalService.get_preview
 # semantic_blocks:
 #   - NATAL_PREVIEW: build natal preview from cached context
+# owned_tests:
+#   - apps/api/tests/test_natal_preview.py
 # END_MODULE_MAP: M-NATAL-SERVICE
 
 from __future__ import annotations
 
+import math
 import uuid
 from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -123,6 +126,13 @@ _SIGN_NOM = {
     "Capricorn": "Козерог",
     "Aquarius": "Водолей",
     "Pisces": "Рыбы",
+}
+
+_ELEMENT_RU = {
+    "fire": "Огонь",
+    "earth": "Земля",
+    "air": "Воздух",
+    "water": "Вода",
 }
 
 
@@ -229,18 +239,38 @@ def _build_chapters(gender: str) -> list[NatalChapterPreview]:
 
 def _build_personal_hook(meta, highlights, spheres, gender: str) -> str:
     forms = _gender_forms(gender)
-    asc = highlights[0].value if highlights else "—"
-    sun = highlights[1].value if len(highlights) > 1 else "—"
+    by_id = {h.id: h.value for h in highlights}
+    asc = by_id.get("asc")
+    sun = by_id.get("sun-sign", "—")
+    moon = by_id.get("moon-sign")
     top_sphere = spheres[0].title if spheres else "ключевая сфера"
-    return f"{forms['assembled']}: с ASC в {asc} и Солнцем в {sun} у тебя особенно заметна тема «{top_sphere}», через неё ярче всего читается твой личный стиль."
+    if asc:
+        return (
+            f"{forms['assembled']}: с ASC в {asc} и Солнцем в {sun} у тебя особенно "
+            f"заметна тема «{top_sphere}», через неё ярче всего читается твой личный стиль."
+        )
+    if moon:
+        return (
+            f"{forms['assembled']}: по космограмме с Солнцем в {sun} и Луной в {moon} "
+            f"у тебя особенно заметна тема «{top_sphere}», через неё ярче всего читается твой личный стиль."
+        )
+    return (
+        f"{forms['assembled']}: с Солнцем в {sun} у тебя особенно заметна тема "
+        f"«{top_sphere}», через неё ярче всего читается твой личный стиль."
+    )
 
 
-def _build_sales_bullets(gender: str) -> list[str]:
+def _build_sales_bullets(gender: str, *, is_cosmogram: bool = False) -> list[str]:
     forms = _gender_forms(gender)
+    third_bullet = (
+        "Получишь полный разбор планет, аспектов, достоинств и жизненных тем."
+        if is_cosmogram
+        else "Получишь полный разбор планет, домов и жизненных тем."
+    )
     return [
         f"Поймёшь, где в карте ты уже {forms['manifested']} сильнее всего.",
         "Увидишь приоритетные сферы, а не разрозненные факты.",
-        "Получишь полный разбор планет, домов и жизненных тем.",
+        third_bullet,
     ]
 
 
@@ -284,7 +314,7 @@ class NatalService:
         profile = result.scalar_one_or_none()
         gender = profile.gender if profile else "female"
         birth_date = profile.birthday.isoformat() if profile and profile.birthday else ""
-        birth_time = profile.birth_time.strftime("%H:%M") if profile and profile.birth_time else ""
+        birth_time = profile.birth_time.strftime("%H:%M") if profile and profile.birth_time else None
         birth_city = profile.birth_city if profile else None
 
         profile_hash = NatalContextService.compute_profile_hash(profile) if profile else ""
@@ -330,7 +360,11 @@ class NatalService:
         chapters = _build_chapters(gender)
         personal_hook = _build_personal_hook(meta, highlights, spheres, gender)
         calculation_stats = self._build_calculation_stats_from_context(natal_context)
-        sales_bullets = _build_sales_bullets(gender)
+        is_cosmogram = (
+            natal_context.chart_mode == "cosmogram"
+            or calculation_stats.houses_count == 0
+        )
+        sales_bullets = _build_sales_bullets(gender, is_cosmogram=is_cosmogram)
 
         # W-NATAL-FULL Wave 4: Check if user has a READY report tied to
         # the CURRENT profile_hash (across cache calculation_version bumps),
@@ -467,6 +501,38 @@ class NatalService:
                 id="moon-sign", title="Луна", value=sign,
                 description=f"Эмоциональный отклик: как ты {_gender_forms(gender)['feels']} мир и восстанавливаешься.",
             ))
+        if len(highlights) < 3:
+            el_scores = [
+                ("fire", context.elements_balance.fire),
+                ("earth", context.elements_balance.earth),
+                ("air", context.elements_balance.air),
+                ("water", context.elements_balance.water),
+            ]
+            max_val = max(val for _, val in el_scores)
+            if max_val > 0:
+                top_elements = [
+                    key for key, val in el_scores if math.isclose(val, max_val, abs_tol=1e-6)
+                ]
+                if len(top_elements) == 1:
+                    el_ru = _ELEMENT_RU[top_elements[0]]
+                    highlights.append(NatalHighlight(
+                        id="dominant-element",
+                        title="Ведущая стихия",
+                        value=el_ru,
+                        description=f"Преобладающая стихия карты — {el_ru}, она задаёт естественный ритм реакций.",
+                    ))
+                elif len(top_elements) == 2:
+                    el1_ru = _ELEMENT_RU[top_elements[0]]
+                    el2_ru = _ELEMENT_RU[top_elements[1]]
+                    highlights.append(NatalHighlight(
+                        id="dominant-element",
+                        title="Баланс стихий",
+                        value=f"{el1_ru} и {el2_ru}",
+                        description=(
+                            f"В карте выражен равный баланс двух ведущих стихий — "
+                            f"{el1_ru} и {el2_ru}."
+                        ),
+                    ))
         return highlights[:3]
 
     @staticmethod
@@ -485,7 +551,7 @@ class NatalService:
             "Pluto": "Плутон — зона глубинной трансформации, силы и перерождения.",
         }
         planets: list[NatalPlanetPreview] = []
-        for planet in context.planets[:5]:
+        for planet in context.planets:
             name = planet.name
             sign_en = planet.sign
             sign_nom = _SIGN_NOM.get(sign_en, sign_en)
@@ -511,9 +577,34 @@ class NatalService:
         spheres_count = len(context.sphere_scores)
         special_points_count = len(context.special_points)
         scoring_factors_count = len(context.top_signals)
+        essential_dignity_count = (
+            len(context.dignities)
+            if context.dignities
+            else sum(1 for p in context.planets if p.essential_dignity is not None)
+        )
+        accidental_strength_count = (
+            sum(1 for d in context.dignities if d.accidental_strength is not None)
+            if context.dignities
+            else sum(1 for p in context.planets if p.accidental_strength is not None)
+        )
+        dispositor_count = (
+            len(context.dispositors)
+            if context.dispositors
+            else sum(1 for p in context.planets if p.dispositor is not None)
+        )
+        dignity_factors_count = (
+            essential_dignity_count
+            + accidental_strength_count
+            + dispositor_count
+            + len(context.final_dispositors)
+            + len(context.mutual_receptions)
+            + (1 if context.sect is not None else 0)
+            + (2 if context.hemispheres is not None else 0)
+        )
         total_factors_count = (
             planets_count + houses_count + aspects_count +
-            spheres_count + special_points_count + scoring_factors_count
+            spheres_count + special_points_count + scoring_factors_count +
+            dignity_factors_count
         )
         if total_factors_count >= 350:
             display_label = "350+ факторов карты"
@@ -530,7 +621,7 @@ class NatalService:
             spheres_count=spheres_count,
             special_points_count=special_points_count,
             scoring_factors_count=scoring_factors_count,
-            dignity_factors_count=0,
+            dignity_factors_count=dignity_factors_count,
             total_factors_count=total_factors_count,
             display_label=display_label,
         )

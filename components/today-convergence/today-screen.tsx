@@ -122,6 +122,7 @@ function drilldownGroup(
       polarity: event.polarity,
       evidenceLevel: event.evidenceLevel,
       time: event.time,
+      timescale: event.timescale ?? null,
       summary: null,
       meaning: null,
       action: null,
@@ -247,6 +248,7 @@ function ReadyContent({
             {payload.mainEvent ? (
               <MainEvent
                 event={payload.mainEvent}
+                events={payload.events}
                 timezone={payload.timezone}
                 onOpenDrilldown={setOpenSphere}
               />

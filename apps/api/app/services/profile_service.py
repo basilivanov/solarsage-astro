@@ -18,6 +18,8 @@
 # outputs:
 #   - User, UserProfile, missing_onboarding_fields
 #   - InvalidBirthTimeState for stable profile-wire validation failures
+# dependencies:
+#   - M-NATAL-CONTEXT-SERVICE (NatalContextService)
 # invariants:
 #   - get_or_create_user is idempotent: same tg_user_id never produces two rows
 #   - read_profile is idempotent: ensures one row per user
@@ -25,8 +27,9 @@
 #   - missing_onboarding_fields evaluates birthday, non-empty birth_city, and gender in {male, female}
 #   - birth-time validation runs against merged state before any profile field mutation
 #   - only safe field names and reason enums are emitted in profile logs
+#   - updates to natal-affecting birth fields invalidate active NatalChartCache rows
 # emitted_logs:
-#   - profile.lazy_created, profile.updated, profile.update_failed
+#   - profile.lazy_created, profile.updated, profile.update_failed, natal.context_invalidated
 # failure_policy:
 #   - any DB error propagates; the routes do not catch them
 # non_goals:
@@ -55,7 +58,7 @@
 from __future__ import annotations
 
 import uuid
-from decimal import Decimal as D
+from decimal import Decimal as D, ROUND_HALF_UP
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -63,7 +66,39 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.logging import log_block, log_event
 from app.db.models import User, UserProfile
 from app.schemas.profile import LocationData, ProfileWrite
+from app.services.natal_context_service import NatalContextService
 from app.services.telegram_auth import TelegramUser
+
+
+_NATAL_AFFECTING_PROFILE_FIELDS = (
+    "gender",
+    "birthday",
+    "birth_time",
+    "birth_time_mode",
+    "birth_time_bucket",
+    "birth_lat",
+    "birth_lon",
+    "birth_tz",
+)
+
+
+_COORD_PRECISION = D("0.00001")
+
+
+def _quantize_coord(value: object) -> D | None:
+    if value is None:
+        return None
+    if isinstance(value, D):
+        return value.quantize(_COORD_PRECISION, rounding=ROUND_HALF_UP)
+    return D(str(value)).quantize(_COORD_PRECISION, rounding=ROUND_HALF_UP)
+
+
+def _normalize_natal_input(value: object) -> object:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (D, float, int)):
+        return _quantize_coord(value)
+    return value
 
 
 # START_BLOCK: BASE_ONBOARDING_CHECK
@@ -297,16 +332,23 @@ async def update_profile(
 ) -> UserProfile:
     # START_FUNCTION_CONTRACT: F-M-PROFILE.service.update_profile
     # purpose: Validate merged birth-time state, then apply partial profile
-    #   update.
+    #   update and invalidate stale natal cache if birth data changed.
     # inputs: db (AsyncSession), user_id (UUID), payload (ProfileWrite)
     # returns: updated UserProfile
     # side_effects: validates and updates profile row, sets is_onboarded if
-    #   conditions met, emits safe profile events
-    # emitted_logs: profile.updated, profile.update_failed
+    #   conditions met, invalidates active NatalChartCache on birth-data change,
+    #   emits safe profile events
+    # emitted_logs: profile.updated, profile.update_failed, natal.context_invalidated
     # error_behavior: DB errors propagate
     # END_FUNCTION_CONTRACT: F-M-PROFILE.service.update_profile
     """Apply a partial profile update."""
     profile = await read_profile(db, user_id)
+
+    previous_natal_inputs = tuple(
+        _normalize_natal_input(getattr(profile, field_name))
+        for field_name in _NATAL_AFFECTING_PROFILE_FIELDS
+    )
+    previous_profile_hash = NatalContextService.compute_profile_hash(profile)
 
     data = payload.model_dump(exclude_unset=True, by_alias=False)
     birth = data.get("birth")
@@ -349,7 +391,20 @@ async def update_profile(
             "birth_tz",
         ):
             if f in birth:
-                setattr(profile, f, birth[f])
+                val = birth[f]
+                if f in ("birth_lat", "birth_lon") and val is not None:
+                    converted = _quantize_coord(val)
+                    existing = getattr(profile, f)
+                    if (
+                        isinstance(existing, D)
+                        and converted is not None
+                        and existing == converted
+                        and str(existing) == str(converted)
+                    ):
+                        val = existing
+                    else:
+                        val = converted
+                setattr(profile, f, val)
 
     _apply_location(profile, data.get("current_location"), "current")
     _apply_location(profile, data.get("birthday_location"), "birthday")
@@ -358,6 +413,21 @@ async def update_profile(
     # This allows completing onboarding flow
     if not missing_onboarding_fields(profile) and not profile.is_onboarded:
         profile.is_onboarded = True
+
+    updated_natal_inputs = tuple(
+        _normalize_natal_input(getattr(profile, field_name))
+        for field_name in _NATAL_AFFECTING_PROFILE_FIELDS
+    )
+    updated_profile_hash = NatalContextService.compute_profile_hash(profile)
+    if (
+        updated_natal_inputs != previous_natal_inputs
+        or updated_profile_hash != previous_profile_hash
+    ):
+        await NatalContextService(db).invalidate_for_user(
+            user_id,
+            "profile_updated",
+            commit=False,
+        )
 
     await db.flush()
     with log_block(

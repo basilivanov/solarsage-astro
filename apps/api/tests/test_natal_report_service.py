@@ -422,6 +422,189 @@ class TestLLMInputBuilding:
         assert fig["special_points_included"] == ["Lilith"]
         assert fig["element_or_modality"] == "cardinal"
 
+    def test_llm_input_preserves_rulers_and_step3_structural_facts(self):
+        from unittest.mock import MagicMock
+        from app.schemas.natal import (
+            NatalHemispheres,
+            NatalMutualReception,
+            NatalPlanetDignity,
+        )
+
+        ctx = NatalContextData(
+            chart_mode="timed",
+            birth_time_mode="exact",
+            chart_ruler="MARS",
+            sect="day",
+            sun_altitude_deg=18.25,
+            angles=[
+                NatalChartAngle(name="ASC", sign="Aries", degree=10.0, longitude=10.0),
+                NatalChartAngle(name="ARMC", sign="Capricorn", degree=0.0, longitude=270.0),
+            ],
+            planets=[
+                NatalChartPlanet(
+                    name="Mars",
+                    sign="Taurus",
+                    degree=15.0,
+                    house=2,
+                    retrograde=False,
+                    longitude=45.0,
+                    ruled_houses=[1, 8],
+                    essential_dignity="detriment",
+                    accidental_strength="succedent",
+                    dispositor="Venus",
+                ),
+                NatalChartPlanet(
+                    name="Venus",
+                    sign="Aries",
+                    degree=12.0,
+                    house=1,
+                    retrograde=False,
+                    longitude=12.0,
+                    ruled_houses=[2, 7],
+                    essential_dignity="detriment",
+                    accidental_strength="angular",
+                    dispositor="Mars",
+                ),
+            ],
+            houses=[
+                NatalChartHouse(
+                    number=1,
+                    sign="Aries",
+                    degree=10.0,
+                    longitude=10.0,
+                    ruler="MARS",
+                    modern_ruler=None,
+                ),
+                NatalChartHouse(
+                    number=8,
+                    sign="Scorpio",
+                    degree=10.0,
+                    longitude=220.0,
+                    ruler="MARS",
+                    modern_ruler="PLUTO",
+                ),
+            ],
+            aspects=[],
+            special_points=[
+                NatalChartSpecialPoint(name="ARMC", sign="Capricorn", degree=0.0, longitude=270.0),
+                NatalChartSpecialPoint(name="Lilith", sign="Scorpio", degree=5.0, longitude=215.0, house=8),
+            ],
+            dignities=[
+                NatalPlanetDignity(
+                    planet="Mars",
+                    sign="Taurus",
+                    status="detriment",
+                    statuses=["detriment"],
+                    accidental_strength="succedent",
+                    dispositor="Venus",
+                ),
+                NatalPlanetDignity(
+                    planet="Venus",
+                    sign="Aries",
+                    status="detriment",
+                    statuses=["detriment"],
+                    accidental_strength="angular",
+                    dispositor="Mars",
+                ),
+            ],
+            dispositors={"Mars": "Venus", "Venus": "Mars"},
+            final_dispositors=[],
+            mutual_receptions=[
+                NatalMutualReception(planet_a="Mars", planet_b="Venus", reception_type="domicile")
+            ],
+            hemispheres=NatalHemispheres(
+                east=2, west=0, north=2, south=0,
+                dominant_horizontal="east", dominant_vertical="north",
+            ),
+            elements_balance=ElementsBalance(fire=3.0, earth=1.5, air=0.0, water=0.0),
+            modalities_balance=ModalitiesBalance(cardinal=3.0, fixed=1.5, mutable=0.0),
+        )
+
+        profile = MagicMock()
+        profile.birthday.isoformat.return_value = "1993-01-07"
+        profile.birth_time.strftime.return_value = "10:33"
+        profile.birth_time_mode = "exact"
+        profile.birth_city = "Chirchiq"
+        profile.birth_tz = "Asia/Tashkent"
+        profile.gender = "female"
+        profile.first_name = "Zhanna"
+
+        data = json.loads(NatalReportService._build_llm_input(ctx, profile))
+        chart = data["chart"]
+
+        assert chart["chart_mode"] == "timed"
+        assert chart["chart_ruler"] == "MARS"
+        assert chart["sect"] == "day"
+        assert chart["sun_altitude_deg"] == 18.25
+        assert chart["houses"][0]["ruler"] == "MARS"
+        assert chart["houses"][1]["modern_ruler"] == "PLUTO"
+        assert chart["planets"][0]["ruled_houses"] == [1, 8]
+        assert chart["planets"][0]["essential_dignity"] == "detriment"
+        assert chart["planets"][0]["accidental_strength"] == "succedent"
+        assert chart["planets"][0]["dispositor"] == "Venus"
+        assert len(chart["dignities"]) == 2
+        assert chart["dispositorship"]["dispositors"] == {"Mars": "Venus", "Venus": "Mars"}
+        assert chart["dispositorship"]["mutual_receptions"][0]["reception_type"] == "domicile"
+        assert chart["hemispheres"]["dominant_horizontal"] == "east"
+        assert all(a["name"] != "ARMC" for a in chart["angles"])
+        assert [sp["name"] for sp in chart["special_points"]] == ["Lilith"]
+
+    def test_llm_input_cosmogram_mode_omits_houses_and_angles(self):
+        from unittest.mock import MagicMock
+        from app.schemas.natal import NatalPlanetDignity
+
+        ctx = NatalContextData(
+            chart_mode="cosmogram",
+            birth_time_mode="bucket",
+            planets=[
+                NatalChartPlanet(
+                    name="Sun",
+                    sign="Leo",
+                    degree=10.0,
+                    house=None,
+                    retrograde=False,
+                    longitude=130.0,
+                    essential_dignity="domicile",
+                    dispositor="Sun",
+                ),
+            ],
+            dignities=[
+                NatalPlanetDignity(
+                    planet="Sun",
+                    sign="Leo",
+                    status="domicile",
+                    statuses=["domicile"],
+                    dispositor="Sun",
+                ),
+            ],
+            dispositors={"Sun": "Sun"},
+            final_dispositors=["Sun"],
+        )
+
+        profile = MagicMock()
+        profile.birthday.isoformat.return_value = "1993-01-07"
+        profile.birth_time = None
+        profile.birth_time_mode = "bucket"
+        profile.birth_time_bucket = "morning"
+        profile.birth_city = "Chirchiq"
+        profile.birth_tz = "Asia/Tashkent"
+        profile.gender = "female"
+        profile.first_name = "Zhanna"
+
+        data = json.loads(NatalReportService._build_llm_input(ctx, profile))
+        assert data["birth"]["time"] is None
+        assert data["birth"]["time_mode"] == "bucket"
+        assert data["birth"]["time_bucket"] == "morning"
+        chart = data["chart"]
+        assert chart["chart_mode"] == "cosmogram"
+        assert chart["houses"] == []
+        assert chart["angles"] == []
+        assert "chart_ruler" not in chart
+        assert "sect" not in chart
+        assert "hemispheres" not in chart
+        assert chart["planets"][0]["house"] is None
+        assert chart["dispositorship"]["final_dispositors"] == ["Sun"]
+
 
 # ══════════════════════════════════════════════════════════════════════
 # 5. Context hash
@@ -459,6 +642,22 @@ class TestSectionPromptInstructions:
     def test_unknown_section_has_fallback(self):
         instructions = NatalReportService._section_prompt_instructions("nonexistent")
         assert instructions, "Unknown section should get fallback instructions"
+
+    def test_cosmogram_sections_have_non_house_instructions(self):
+        for sid in REQUIRED_SECTIONS:
+            instructions = NatalReportService._section_prompt_instructions(
+                sid, chart_mode="cosmogram"
+            )
+            assert instructions
+            assert len(instructions) > 20
+        asc_inst = NatalReportService._section_prompt_instructions(
+            "ascendant", chart_mode="cosmogram"
+        )
+        assert "не рассчитываются" in asc_inst
+        rulers_inst = NatalReportService._section_prompt_instructions(
+            "rulers", chart_mode="cosmogram"
+        )
+        assert "диспозитор" in rulers_inst
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -1519,6 +1718,136 @@ class TestFullReportAvailability:
                 assert preview.full_report_purchasable is False
 
         await engine.dispose()
+
+
+# ══════════════════════════════════════════════════════════════════════
+# 12. Cosmogram validation (High #3)
+# ══════════════════════════════════════════════════════════════════════
+
+
+def _cosmogram_context() -> NatalContextData:
+    return NatalContextData(
+        chart_mode="cosmogram",
+        birth_time_mode="unknown",
+        angles=[],
+        planets=[
+            NatalChartPlanet(name="Sun", sign="Capricorn", degree=16.9, house=None, longitude=286.9, retrograde=False),
+            NatalChartPlanet(name="Moon", sign="Gemini", degree=29.6, house=None, longitude=119.6, retrograde=False),
+            NatalChartPlanet(name="Venus", sign="Pisces", degree=3.6, house=None, longitude=333.6, retrograde=False),
+            NatalChartPlanet(name="Mars", sign="Cancer", degree=17.9, house=None, longitude=137.9, retrograde=True),
+        ],
+        houses=[],
+        aspects=[
+            NatalChartAspect(planet_a="Sun", planet_b="Moon", aspect_type="square", orb=5.0),
+        ],
+        special_points=[],
+        elements_balance=ElementsBalance(fire=0.0, earth=2.0, air=2.0, water=3.0),
+        modalities_balance=ModalitiesBalance(cardinal=3.5, fixed=0.0, mutable=3.5),
+        house_system="Placidus",
+        sphere_scores={"work_status_achievement": 3.0, "body_energy_health": 2.5},
+        top_signals=[],
+        dominants=["Sun", "Moon", "Venus"],
+        chart_ruler=None,
+        sect=None,
+        sun_altitude_deg=None,
+        hemispheres=None,
+    )
+
+
+class TestCosmogramValidation:
+    """Cosmogram _validate_sections rejects houses, angles, rulers, hemispheres, and sect
+    while permitting honest unavailability explanations."""
+
+    @pytest.mark.parametrize(
+        "forbidden_text",
+        [
+            "Юпитер в 7 доме усиливает тему партнёрства.",
+            "Венера в 10-м доме даёт заметность в карьере.",
+            "Солнце в 3-ем доме активирует контакты.",
+            "Активность сразу в 1 и 7 домах создаёт динамику.",
+            "Марс в седьмом доме требует честного диалога.",
+            "Сатурн в X доме задаёт высокую планку.",
+            "Венера в угловом доме проявлена особенно ярко.",
+            "Марс в доме карьеры направляет амбиции.",
+            "Твой Асцендент в Рыбах даёт мягкий первый контакт.",
+            "Твой MC в Козероге тянет к статусу и системе.",
+            "ASC — Овен, поэтому ты входишь в контакт смело.",
+            "MC у тебя в знаке Льва.",
+            "Знак Асцендента: Дева.",
+            "Восходящий Телец ценит устойчивость.",
+            "Твой Асцендент задаёт внешнюю маску и яркость.",
+            "Середина Неба формирует публичную стратегию.",
+            "Марс управляет 10-м домом и требует смелых шагов.",
+            "Управитель 1 дома определяет главный фокус.",
+            "Управитель карты — Сатурн.",
+            "Управители домов связывают темы работы и семьи.",
+            "Восточная полусфера заметно перевешивает.",
+            "Преобладает южная полусфера, толкая в социум.",
+            "По полусферам виден перекос в личные задачи.",
+            "Дневная карта усиливает роль Солнца.",
+            "Это ночная карта по рождению.",
+            "Ночная секта делает Луну ведущим светилом.",
+            "Солнце над горизонтом подчёркивает открытость.",
+            "Венера находится в секте и работает мягче.",
+            "Анализ 12 домов раскрывает основные сценарии.",
+            # Honest cue in first clause must not mask fabricated claim in second clause
+            "Без точного времени рождения Асцендент не рассчитывается, но в 7 доме стоит Юпитер.",
+            "Без времени рождения дома не строятся, зато Асцендент даёт яркую подачу.",
+            "Сетка домов без времени неизвестна, однако восточная полусфера всё равно видна.",
+        ],
+    )
+    def test_cosmogram_rejects_fabricated_house_angle_ruler_hemisphere_sect(
+        self, forbidden_text: str
+    ):
+        ctx = _cosmogram_context()
+        sections = _make_all_valid_sections()
+        sections[1] = NatalReportSectionRead(
+            id="ascendant",
+            title="Асцендент и внешняя маска",
+            blocks=[ParagraphBlock(type="paragraph", text=forbidden_text)],
+        )
+        with pytest.raises(ValueError, match="Cosmogram hallucination"):
+            NatalReportService._validate_sections(sections, ctx)
+
+    @pytest.mark.parametrize(
+        "honest_text",
+        [
+            "Без точного времени рождения Асцендент и сетка домов не рассчитываются, поэтому смотрим на Солнце в Козероге.",
+            "Без точного времени рождения управители домов и управитель карты не определяются, поэтому разберём цепочку диспозиторов.",
+            "Анализ 12 домов, углы карты, баланс полусфер и секта карты недоступны без точного времени рождения.",
+            "По космограмме без домов, ASC и MC особенно заметен стеллиум и диспозитор Венеры.",
+            "Сетка домов, Асцендент и Середина Неба без времени рождения неизвестны.",
+            "Финансовый сектор, ощущение уюта дома рядом с близкими и сильная Луна формируют устойчивую опору.",
+        ],
+    )
+    def test_cosmogram_allows_honest_disclaimers_and_ordinary_russian(
+        self, honest_text: str
+    ):
+        ctx = _cosmogram_context()
+        sections = _make_all_valid_sections()
+        sections[1] = NatalReportSectionRead(
+            id="ascendant",
+            title="Асцендент и внешняя маска",
+            blocks=[ParagraphBlock(type="paragraph", text=honest_text)],
+        )
+        NatalReportService._validate_sections(sections, ctx)
+
+    def test_timed_chart_allows_houses_angles_hemispheres_and_sect(self, sample_context):
+        sections = _make_all_valid_sections()
+        sections[1] = NatalReportSectionRead(
+            id="ascendant",
+            title="Асцендент и внешняя маска",
+            blocks=[
+                ParagraphBlock(
+                    type="paragraph",
+                    text=(
+                        "Твой Асцендент в Рыбах, MC в Стрельце, дневная карта и Солнце в седьмом доме; "
+                        "восточная полусфера и управитель 1 дома формируют твой стиль."
+                    ),
+                )
+            ],
+        )
+        NatalReportService._validate_sections(sections, sample_context)
 
 
 # ── Test helpers ────────────────────────────────────────────────────

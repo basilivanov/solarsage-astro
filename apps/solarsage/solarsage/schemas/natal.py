@@ -16,8 +16,9 @@
 # emitted_logs: none.
 # invariants:
 #   - Planet.house, Planet.ruled_houses, House.ruler, House.modern_ruler,
-#     NatalResponse.chart_ruler, SpecialPoint.house, SpecialPoint.speed, and
-#     SpecialPoint.retrograde remain backwards compatible.
+#     NatalResponse.chart_ruler, NatalResponse.sect,
+#     NatalResponse.sun_altitude_deg, SpecialPoint.house, SpecialPoint.speed,
+#     and SpecialPoint.retrograde remain backwards compatible.
 # failure_policy: pydantic.ValidationError on invalid inputs.
 # END_MODULE_CONTRACT: M-SIDECAR-SCHEMA-NATAL
 
@@ -34,6 +35,8 @@
 #   - apps/solarsage/tests/test_natal.py
 #   - apps/solarsage/tests/test_fictional_points.py
 # END_MODULE_MAP: M-SIDECAR-SCHEMA-NATAL
+
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -86,4 +89,6 @@ class NatalResponse(BaseModel):
     special_points: list[SpecialPoint]
     house_system: str  # e.g., "PLACIDUS", "WHOLE_SIGN"
     chart_ruler: str | None = None
+    sect: Literal["day", "night"] | None = None
+    sun_altitude_deg: float | None = None
 # END_BLOCK: NATAL_SCHEMAS

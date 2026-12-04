@@ -42,6 +42,7 @@ import {
   formatEventTimeParts,
   getPolarityLabel,
   getPolarityToneClasses,
+  getTimescaleLabel,
   getTodaySphereLabel,
 } from "./today-formatters";
 import { getPeriodTechniqueCopy } from "./period-technique-copy";
@@ -429,11 +430,16 @@ export function ImpulseDrilldownSheet({
             <ul className="space-y-3">
               {group.impulses.map((impulse) => {
                 const timeParts = formatEventTimeParts(impulse.time, timezone);
+                const ledgerEvent = group.events.find((event) => event.id === impulse.eventId);
+                const timescale = impulse.timescale !== undefined ? impulse.timescale : ledgerEvent?.timescale;
+                const timescaleLabel = getTimescaleLabel(timescale);
+                const timescaleAttr = timescaleLabel && timescale ? timescale : undefined;
                 return (
                 <li
                   key={impulse.eventId}
                   data-testid={`impulse-drilldown-fact-${impulse.eventId}`}
                   data-polarity={impulse.polarity}
+                  data-timescale={timescaleAttr}
                   data-facet={impulse.facet ?? undefined}
                   data-time-mode={impulse.time.mode}
                   data-has-event-title={eventTitle(group, impulse.eventId) ? "true" : "false"}
@@ -474,6 +480,15 @@ export function ImpulseDrilldownSheet({
                     <span className={`rounded-full px-2 py-0.5 text-[13px] leading-[18px] ${getPolarityToneClasses(impulse.polarity)}`}>
                       {getPolarityLabel(impulse.polarity)}
                     </span>
+                    {timescaleLabel ? (
+                      <span
+                        data-testid={`impulse-drilldown-timescale-${impulse.eventId}`}
+                        data-timescale={timescaleAttr}
+                        className="inline-flex rounded-full border border-border/50 bg-muted/50 px-2 py-0.5 text-[12px] leading-[18px] text-muted-foreground"
+                      >
+                        {timescaleLabel}
+                      </span>
+                    ) : null}
                   </div>
                   {impulse.summary ? (
                     <p className="mt-2 text-[15px] leading-[22px] text-pretty text-foreground/85">

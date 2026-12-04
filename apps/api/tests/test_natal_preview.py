@@ -70,6 +70,9 @@ async def _set_profile(
     gender=None,
     birth_lat=Decimal("55.7558"),
     birth_lon=Decimal("37.6173"),
+    birth_time=time(12, 0),
+    birth_time_mode: str = "exact",
+    birth_time_bucket: str | None = None,
 ):
     from app.services.profile_service import read_profile
 
@@ -77,7 +80,9 @@ async def _set_profile(
     profile.first_name = "Test"
     profile.birth_city = "Moscow"
     profile.birthday = Date(1990, 1, 15)
-    profile.birth_time = time(12, 0)
+    profile.birth_time = birth_time
+    profile.birth_time_mode = birth_time_mode
+    profile.birth_time_bucket = birth_time_bucket
     profile.birth_tz = "Europe/Moscow"
     profile.gender = gender
     profile.birth_lat = birth_lat
@@ -446,3 +451,144 @@ async def test_natal_preview_returns_at_least_5_spheres(async_client: AsyncClien
 
     assert response.status_code == 200
     assert len(response.json()["spheres"]) >= 5
+
+
+@pytest.mark.asyncio
+async def test_natal_preview_returns_all_10_planets_and_real_dignity_stats(
+    async_client: AsyncClient, make_initdata, db_session
+):
+    await _login(async_client, make_initdata, user_id=30111)
+
+    from app.services.profile_service import get_or_create_user
+    from app.services.telegram_auth import TelegramUser
+
+    tg = TelegramUser(id=30111, username="natal30111", first_name="Test")
+    user, _ = await get_or_create_user(db_session, tg)
+    await _set_profile(db_session, user.id, gender="female")
+
+    ten_planet_payload = {
+        **MOCK_SIDECAR_NATAL,
+        "sect": "day",
+        "sun_altitude_deg": 28.4,
+        "planets": [
+            *MOCK_SIDECAR_NATAL["planets"],
+            {"name": "Uranus", "longitude": 305.0, "sign": "Aquarius", "house": 11, "retrograde": False, "speed": 0.03},
+            {"name": "Neptune", "longitude": 345.0, "sign": "Pisces", "house": 12, "retrograde": False, "speed": 0.02},
+            {"name": "Pluto", "longitude": 290.0, "sign": "Capricorn", "house": 10, "retrograde": True, "speed": -0.01},
+        ],
+    }
+
+    with _mock_sidecar() as mock_factory:
+        mock_client = AsyncMock()
+        mock_client.get_natal.return_value = ten_planet_payload
+        mock_factory.return_value = mock_client
+
+        response = await async_client.get("/api/natal/preview")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body["planets"]) == 10
+    assert body["planets"][-1]["name"] == "Плутон"
+    stats = body["calculationStats"]
+    assert stats["planetsCount"] == 10
+    # 10 essential + 10 accidental + 10 dispositors + final_dispositors + sect(1) + hemispheres(2) > 30
+    assert stats["dignityFactorsCount"] >= 33
+    assert stats["totalFactorsCount"] == (
+        stats["planetsCount"]
+        + stats["housesCount"]
+        + stats["aspectsCount"]
+        + stats["spheresCount"]
+        + stats["specialPointsCount"]
+        + stats["scoringFactorsCount"]
+        + stats["dignityFactorsCount"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_natal_preview_cosmogram_unknown_and_bucket_honest_output(
+    async_client: AsyncClient, make_initdata, db_session
+):
+    await _login(async_client, make_initdata, user_id=30112)
+
+    from app.services.profile_service import get_or_create_user
+    from app.services.telegram_auth import TelegramUser
+
+    tg = TelegramUser(id=30112, username="natal30112", first_name="Test")
+    user, _ = await get_or_create_user(db_session, tg)
+    await _set_profile(
+        db_session,
+        user.id,
+        gender="female",
+        birth_time=None,
+        birth_time_mode="unknown",
+        birth_time_bucket=None,
+    )
+
+    with _mock_sidecar() as mock_factory:
+        mock_client = AsyncMock()
+        mock_client.get_natal.return_value = MOCK_SIDECAR_NATAL
+        mock_factory.return_value = mock_client
+
+        response = await async_client.get("/api/natal/preview")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["meta"]["birthTime"] is None
+    assert body["meta"]["ascSign"] is None
+    assert body["chart"]["houses"] == []
+    assert body["chart"]["angles"] == []
+    assert "ASC" not in body["personalHook"]
+    assert "космограмм" in body["personalHook"]
+    assert [h["id"] for h in body["highlights"]] == ["sun-sign", "moon-sign", "dominant-element"]
+    dominant = body["highlights"][2]
+    assert dominant["title"] == "Баланс стихий"
+    assert dominant["value"] == "Огонь и Воздух"
+    assert all(p["house"] is None for p in body["planets"])
+    assert body["calculationStats"]["housesCount"] == 0
+    assert body["calculationStats"]["dignityFactorsCount"] > 0
+    assert all("дом" not in bullet.lower() for bullet in body["salesBullets"])
+
+
+@pytest.mark.asyncio
+async def test_natal_preview_element_tie_and_sales_bullets(
+    async_client: AsyncClient, make_initdata, db_session
+):
+    from app.schemas.natal import ElementsBalance, NatalChartPlanet, NatalContextData
+    from app.services.natal_service import NatalService, _build_sales_bullets
+
+    assert any("дом" in b.lower() for b in _build_sales_bullets("female", is_cosmogram=False))
+    assert all("дом" not in b.lower() for b in _build_sales_bullets("female", is_cosmogram=True))
+
+    base_planets = [
+        NatalChartPlanet(name="Sun", sign="Aries", degree=10.0, house=None, longitude=10.0, retrograde=False),
+        NatalChartPlanet(name="Moon", sign="Taurus", degree=10.0, house=None, longitude=40.0, retrograde=False),
+    ]
+
+    # Single dominant element -> "Ведущая стихия"
+    single_ctx = NatalContextData(
+        planets=base_planets,
+        elements_balance=ElementsBalance(fire=4.0, earth=2.0, air=1.0, water=0.5),
+    )
+    h_single = NatalService._build_highlights_from_context(single_ctx, "female")
+    assert h_single[-1].id == "dominant-element"
+    assert h_single[-1].title == "Ведущая стихия"
+    assert h_single[-1].value == "Огонь"
+
+    # 2-way tie -> "Баланс стихий" naming both tied elements
+    tie2_ctx = NatalContextData(
+        planets=base_planets,
+        elements_balance=ElementsBalance(fire=3.5, earth=2.0, air=3.5, water=1.5),
+    )
+    h_tie2 = NatalService._build_highlights_from_context(tie2_ctx, "female")
+    assert h_tie2[-1].id == "dominant-element"
+    assert h_tie2[-1].title == "Баланс стихий"
+    assert h_tie2[-1].value == "Огонь и Воздух"
+    assert "Огонь" in h_tie2[-1].description and "Воздух" in h_tie2[-1].description
+
+    # 3-way tie -> omit dominant-element (no single dominance or 2-way balance)
+    tie3_ctx = NatalContextData(
+        planets=base_planets,
+        elements_balance=ElementsBalance(fire=3.0, earth=3.0, air=3.0, water=1.0),
+    )
+    h_tie3 = NatalService._build_highlights_from_context(tie3_ctx, "female")
+    assert [h.id for h in h_tie3] == ["sun-sign", "moon-sign"]

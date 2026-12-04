@@ -24,11 +24,11 @@
 # purpose: Natal endpoint tests
 
 import pytest
-
-pytestmark = pytest.mark.usefixtures("moshier_mode")
-from httpx import AsyncClient, ASGITransport
+from httpx import ASGITransport, AsyncClient
 
 from solarsage.app import app
+
+pytestmark = pytest.mark.usefixtures("moshier_mode")
 
 
 @pytest.mark.asyncio
@@ -96,6 +96,31 @@ async def test_natal_endpoint():
         asc = next(sp for sp in data["special_points"] if sp["name"] == "ASC")
         assert 0 <= asc["longitude"] <= 360
 
+        # Check sect & sun_altitude_deg (1990-01-15 14:30 Moscow is daytime above horizon)
+        assert data["sect"] == "day"
+        assert isinstance(data["sun_altitude_deg"], float)
+        assert data["sun_altitude_deg"] > 0.0
+
+
+@pytest.mark.asyncio
+async def test_natal_night_sect():
+    """POST /v1/natal computes night sect and negative solar altitude when Sun is below horizon."""
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post("/v1/natal", json={
+            "birth_date": "1990-01-15",
+            "birth_time": "23:30",
+            "birth_lat": 55.7558,
+            "birth_lon": 37.6173,
+            "birth_tz": "Europe/Moscow",
+        })
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["sect"] == "night"
+        assert isinstance(data["sun_altitude_deg"], float)
+        assert data["sun_altitude_deg"] <= 0.0
+
 
 @pytest.mark.asyncio
 async def test_natal_high_latitude():
@@ -117,6 +142,49 @@ async def test_natal_high_latitude():
         assert data["house_system"] == "WHOLE_SIGN"
         assert len(data["houses"]) == 12
         assert data["chart_ruler"] == data["houses"][0]["ruler"]
+        assert data["sect"] == "night"
+        assert data["sun_altitude_deg"] < 0.0
         # Basil ASC ~ Cancer -> Moon chart_ruler, houses cover all 12 signs 1:1
         by_planet = {p["name"].upper(): p for p in data["planets"]}
         assert any(by_planet[p]["ruled_houses"] for p in ("URANUS", "NEPTUNE", "PLUTO"))
+
+
+@pytest.mark.asyncio
+async def test_natal_near_horizon_sun_altitude_unrounded_preserves_day_sect(monkeypatch):
+    """Near-horizon positive altitude (0 < alt < 0.00005°) must remain > 0.0 alongside sect='day'."""
+    monkeypatch.setattr(
+        "solarsage.services.natal.calculate_solar_altitude",
+        lambda jd, lat, lon: 0.00001,
+    )
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post("/v1/natal", json={
+            "birth_date": "1990-01-15",
+            "birth_time": "14:30",
+            "birth_lat": 55.7558,
+            "birth_lon": 37.6173,
+            "birth_tz": "Europe/Moscow",
+        })
+        assert response.status_code == 200
+        data = response.json()
+        assert data["sect"] == "day"
+        assert data["sun_altitude_deg"] > 0.0
+        assert data["sun_altitude_deg"] == pytest.approx(0.00001)
+
+    monkeypatch.setattr(
+        "solarsage.services.natal.calculate_solar_altitude",
+        lambda jd, lat, lon: -0.00001,
+    )
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        response_night = await client.post("/v1/natal", json={
+            "birth_date": "1990-01-15",
+            "birth_time": "14:30",
+            "birth_lat": 55.7558,
+            "birth_lon": 37.6173,
+            "birth_tz": "Europe/Moscow",
+        })
+        assert response_night.status_code == 200
+        data_night = response_night.json()
+        assert data_night["sect"] == "night"
+        assert data_night["sun_altitude_deg"] < 0.0
+        assert data_night["sun_altitude_deg"] == pytest.approx(-0.00001)

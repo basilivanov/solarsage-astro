@@ -230,6 +230,40 @@ describe("NatalChartWheel — supplied chart rendering", () => {
     expect(screen.queryByTestId("natal-angle-MC")).toBeNull()
   })
 
+  it("renders a cosmogram wheel with Космограмма label and without house lines when houses are empty", async () => {
+    const { NatalChartWheel } = await import("@/components/readings/natal-chart-wheel")
+
+    render(
+      <NatalChartWheel
+        chart={{
+          houseSystem: "Placidus",
+          planets: [
+            { name: "Sun", sign: "Aries", degree: 10, house: null, retrograde: false, longitude: 10 },
+            { name: "Moon", sign: "Leo", degree: 10, house: null, retrograde: false, longitude: 130 },
+          ],
+          houses: [],
+          aspects: [
+            { planetA: "Sun", planetB: "Moon", aspectType: "trine", orb: 1.2, applying: null },
+          ],
+          angles: [],
+        }}
+        birthLabel="2000-01-01"
+      />,
+    )
+
+    expect(screen.queryByTestId("natal-chart-unavailable")).toBeNull()
+    const chart = screen.getByTestId("natal-chart")
+    expect(chart.querySelector("svg")).toBeTruthy()
+    expect(chart.textContent).toContain("Космограмма")
+    expect(chart.textContent).not.toContain("Placidus")
+    expect(chart.textContent).toContain("☉")
+    expect(chart.textContent).toContain("☽")
+    expect(chart.textContent).not.toContain("дом")
+    expect(screen.queryByTestId("natal-angle-ASC")).toBeNull()
+    // 12 zodiac sign spokes + 1 aspect line (0 house lines, 0 angle markers)
+    expect(chart.querySelectorAll("line")).toHaveLength(13)
+  })
+
   it("renders an unavailable state when chart is absent", async () => {
     const { NatalChartWheel } = await import("@/components/readings/natal-chart-wheel")
 
@@ -801,5 +835,28 @@ describe("NatalReadingPage — CTA purchase flow", () => {
     await waitFor(() => expect(mockOpenProviderCheckout).toHaveBeenCalledWith("https://pay.example/c"))
     await waitFor(() => expect(mockPollPurchaseStatus).toHaveBeenCalledWith("p-1"))
     await waitFor(() => expect(mockPush).toHaveBeenCalledWith("/readings/natal/generating"))
+  })
+})
+
+describe("CalculationDepth — houses vs cosmogram depth items", () => {
+  it("renders 'планеты и дома' when housesCount > 0 and 'планеты и знаки' for cosmogram", async () => {
+    const { CalculationDepth } = await import("@/components/readings/natal-preview/calculation-depth")
+
+    const timed = render(
+      <CalculationDepth stats={VALID_PREVIEW_WITH_CHART.calculationStats} />,
+    )
+    expect(timed.container.textContent).toContain("планеты и дома")
+    timed.unmount()
+
+    const cosmogram = render(
+      <CalculationDepth
+        stats={{
+          ...VALID_PREVIEW_WITH_CHART.calculationStats,
+          housesCount: 0,
+        }}
+      />,
+    )
+    expect(cosmogram.container.textContent).toContain("планеты и знаки")
+    expect(cosmogram.container.textContent).not.toContain("дома")
   })
 })

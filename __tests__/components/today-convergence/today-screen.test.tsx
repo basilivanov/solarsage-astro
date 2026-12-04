@@ -896,5 +896,123 @@ describe("Today Convergence public time and access projections", () => {
       "how-calculated",
     ]);
   });
+
+  it("renders main-event timescale badges and hides them when null or absent", () => {
+    const baseMain = quietMainMax.mainEvent!;
+    const cases = [
+      ["fast_hours", "Быстрый · часы"],
+      ["medium_days", "Средний · дни"],
+      ["slow_months", "Долгий · недели–месяцы"],
+    ] as const;
+
+    for (const [timescale, label] of cases) {
+      renderToday({ ...quietMainMax, mainEvent: { ...baseMain, timescale } });
+      const card = screen.getByTestId("main-event");
+      const badge = screen.getByTestId("main-event-timescale");
+      expect(card.getAttribute("data-timescale")).toBe(timescale);
+      expect(badge.getAttribute("data-timescale")).toBe(timescale);
+      expect(badge.textContent).toBe(label);
+      cleanup();
+    }
+
+    for (const absentTimescale of [null, undefined] as const) {
+      const { timescale: _omitted, ...mainWithoutTimescale } = baseMain;
+      const nextMain =
+        absentTimescale === null ? { ...mainWithoutTimescale, timescale: null } : mainWithoutTimescale;
+      renderToday({ ...quietMainMax, mainEvent: nextMain });
+      const card = screen.getByTestId("main-event");
+      expect(card.hasAttribute("data-timescale")).toBe(false);
+      expect(screen.queryByTestId("main-event-timescale")).toBeNull();
+      cleanup();
+    }
+
+    // Falls back to ledger event timescale when mainEvent.timescale is omitted,
+    // but honors explicit null on mainEvent.
+    const { timescale: _omittedMain, ...mainWithoutTimescale } = baseMain;
+    const eventsWithMainTimescale = quietMainMax.events.map((event) =>
+      event.id === baseMain.eventId ? { ...event, timescale: "slow_months" as const } : event,
+    );
+    renderToday({ ...quietMainMax, mainEvent: mainWithoutTimescale, events: eventsWithMainTimescale });
+    expect(screen.getByTestId("main-event").getAttribute("data-timescale")).toBe("slow_months");
+    expect(screen.getByTestId("main-event-timescale").textContent).toBe("Долгий · недели–месяцы");
+    cleanup();
+
+    renderToday({
+      ...quietMainMax,
+      mainEvent: { ...mainWithoutTimescale, timescale: null },
+      events: eventsWithMainTimescale,
+    });
+    expect(screen.getByTestId("main-event").hasAttribute("data-timescale")).toBe(false);
+    expect(screen.queryByTestId("main-event-timescale")).toBeNull();
+    cleanup();
+  });
+
+  it("renders timescale badges on impulse cards and drilldown facts and hides them when null", () => {
+    mockFetchSpherePage.mockReturnValueOnce(new Promise(() => undefined));
+    const [imp0, imp1, imp2] = quietSteady.impulses;
+    const impulsesWithTimescale = [
+      { ...imp0, timescale: "fast_hours" as const },
+      { ...imp1, timescale: "medium_days" as const },
+      { ...imp2, timescale: null },
+    ];
+    const eventsWithTimescale = quietSteady.events.map((event) =>
+      event.id === imp1.eventId
+        ? { ...event, timescale: "medium_days" as const }
+        : event.id === imp2.eventId
+          ? { ...event, timescale: "slow_months" as const }
+          : { ...event, timescale: "fast_hours" as const },
+    );
+
+    renderToday({
+      ...quietSteady,
+      impulses: impulsesWithTimescale,
+      events: eventsWithTimescale,
+    });
+
+    const card0 = screen.getByTestId(`impulse-${imp0.eventId}`);
+    expect(card0.getAttribute("data-timescale")).toBe("fast_hours");
+    expect(screen.getByTestId(`impulse-timescale-${imp0.eventId}`).textContent).toBe("Быстрый · часы");
+
+    const card1 = screen.getByTestId(`impulse-${imp1.eventId}`);
+    expect(card1.getAttribute("data-timescale")).toBe("medium_days");
+    expect(screen.getByTestId(`impulse-timescale-${imp1.eventId}`).textContent).toBe("Средний · дни");
+
+    // Explicit null on impulse stays hidden even if ledger carries a timescale.
+    const card2 = screen.getByTestId(`impulse-${imp2.eventId}`);
+    expect(card2.hasAttribute("data-timescale")).toBe(false);
+    expect(screen.queryByTestId(`impulse-timescale-${imp2.eventId}`)).toBeNull();
+
+    // Open drilldown on card0 sphere and check fact timescale badge.
+    fireEvent.click(card0.querySelector("button")!);
+    expect(screen.getByTestId(`impulse-drilldown-fact-${imp0.eventId}`).getAttribute("data-timescale")).toBe(
+      "fast_hours",
+    );
+    expect(screen.getByTestId(`impulse-drilldown-timescale-${imp0.eventId}`).textContent).toBe("Быстрый · часы");
+    cleanup();
+
+    // Also verify convergence unified cards & drilldownGroup fallback from payload.events.
+    mockFetchSpherePage.mockReturnValueOnce(new Promise(() => undefined));
+    const convEventId = heroThreeSpheres.convergences[0].eventIds[0];
+    const convGroupId = heroThreeSpheres.convergences[0].id;
+    const convEvents = heroThreeSpheres.events.map((event) =>
+      event.id === convEventId ? { ...event, timescale: "slow_months" as const } : { ...event, timescale: null },
+    );
+    renderToday({ ...heroThreeSpheres, events: convEvents });
+
+    const signalWithTimescale = screen.getByTestId(`unified-signal-${convGroupId}`);
+    expect(signalWithTimescale.getAttribute("data-timescale")).toBe("slow_months");
+    expect(screen.getByTestId(`unified-signal-timescale-${convGroupId}`).textContent).toBe(
+      "Долгий · недели–месяцы",
+    );
+
+    const hiddenGroupId = heroThreeSpheres.convergences[1].id;
+    expect(screen.getByTestId(`unified-signal-${hiddenGroupId}`).hasAttribute("data-timescale")).toBe(false);
+    expect(screen.queryByTestId(`unified-signal-timescale-${hiddenGroupId}`)).toBeNull();
+
+    fireEvent.click(signalWithTimescale.querySelector("button")!);
+    expect(screen.getByTestId(`impulse-drilldown-timescale-${convEventId}`).textContent).toBe(
+      "Долгий · недели–месяцы",
+    );
+  });
 });
 // END_BLOCK: TIME_FORMAT

@@ -33,7 +33,8 @@
 # START_MODULE_MAP: M-CONTRACTS.natal
 # public_entrypoints:
 #   - NatalPreviewRead, NatalReportRead, NatalReportSectionRead
-#   - NatalContextData, NatalAspectFigure, NatalAspectFigureEdge, NatalGenerateResponse
+#   - NatalContextData, NatalPlanetDignity, NatalMutualReception, NatalHemispheres
+#   - NatalAspectFigure, NatalAspectFigureEdge, NatalGenerateResponse
 #   - All block types: ParagraphBlock, LeadBlock, HeadingBlock, etc.
 # semantic_blocks:
 #   - NATAL_BLOCKS: block type definitions
@@ -350,6 +351,9 @@ class NatalChartPlanet(CamelModel):
     retrograde: bool
     longitude: float
     ruled_houses: list[int] = Field(default_factory=list)
+    essential_dignity: Literal["domicile", "exaltation", "detriment", "fall", "peregrine"] | None = None
+    accidental_strength: Literal["angular", "succedent", "cadent"] | None = None
+    dispositor: str | None = None
 
 
 class NatalChartAngle(CamelModel):
@@ -438,6 +442,33 @@ class ModalitiesBalance(CamelModel):
     mutable: float = 0.0
 
 
+class NatalPlanetDignity(CamelModel):
+    """Structured essential dignity, accidental strength, and dispositor facts for a planet."""
+    planet: str
+    sign: str
+    status: Literal["domicile", "exaltation", "detriment", "fall", "peregrine"]
+    statuses: list[Literal["domicile", "exaltation", "detriment", "fall"]] = Field(default_factory=list)
+    accidental_strength: Literal["angular", "succedent", "cadent"] | None = None
+    dispositor: str | None = None
+
+
+class NatalMutualReception(CamelModel):
+    """Pair of distinct planets mutually placed in each other's ruled or exalted signs."""
+    planet_a: str
+    planet_b: str
+    reception_type: Literal["domicile", "exaltation", "mixed"] = "domicile"
+
+
+class NatalHemispheres(CamelModel):
+    """Planetary distribution across eastern/western and northern/southern hemispheres."""
+    east: int = 0
+    west: int = 0
+    north: int = 0
+    south: int = 0
+    dominant_horizontal: Literal["east", "west", "balanced"] = "balanced"
+    dominant_vertical: Literal["north", "south", "balanced"] = "balanced"
+
+
 class NatalContextData(CamelModel):
     """Deterministic chart context — the single source of truth for preview/day/report.
     This is what gets persisted in NatalChartCache.normalized_context_json."""
@@ -451,6 +482,15 @@ class NatalContextData(CamelModel):
     modalities_balance: ModalitiesBalance = ModalitiesBalance()
     house_system: str = "Placidus"
     chart_ruler: str | None = None
+    chart_mode: Literal["timed", "cosmogram"] = "timed"
+    birth_time_mode: Literal["exact", "bucket", "unknown"] | None = None
+    sect: Literal["day", "night"] | None = None
+    sun_altitude_deg: float | None = None
+    dignities: list[NatalPlanetDignity] = Field(default_factory=list)
+    dispositors: dict[str, str] = Field(default_factory=dict)
+    final_dispositors: list[str] = Field(default_factory=list)
+    mutual_receptions: list[NatalMutualReception] = Field(default_factory=list)
+    hemispheres: NatalHemispheres | None = None
     sphere_scores: dict[str, float] = {}
     top_signals: list[dict] = []
     dominants: list[str] = []
@@ -509,6 +549,8 @@ class SolarSageNatalResponse(CamelModel):
     """
     house_system: str = "Placidus"
     chart_ruler: str | None = None
+    sect: Literal["day", "night"] | None = None
+    sun_altitude_deg: float | None = None
     planets: list[SolarSagePlanetPosition]
     houses: list[SolarSageHouseCusp]
     special_points: list[SolarSageSpecialPoint] = []

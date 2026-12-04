@@ -38,6 +38,7 @@ import {
   formatTargetDateRu,
   getPolarityLabel,
   getPolarityToneClasses,
+  getTimescaleLabel,
   getTodaySphereLabel,
 } from "./today-formatters";
 import { TodayNarrative } from "./today-narrative";
@@ -134,12 +135,15 @@ export function ConvergenceUnifiedList({
                 const facet = readSignalFacet(group);
                 const facetLabel = getFacetLabel(facet);
                 const event = group.eventIds.map((id) => eventById.get(id)).find((e) => e != null);
+                const timescaleLabel = getTimescaleLabel(event?.timescale);
+                const timescaleAttr = timescaleLabel && event?.timescale ? event.timescale : undefined;
                 const timeParts = event ? formatEventTimeParts(event.time, timezone) : null;
                 return (
                   <li
                     key={group.id}
                     data-testid={`unified-signal-${group.id}`}
                     data-polarity={group.polarity}
+                    data-timescale={timescaleAttr}
                     data-facet={facet ?? undefined}
                     data-evidence-level={group.evidenceLevel}
                     className="min-w-0"
@@ -158,6 +162,15 @@ export function ConvergenceUnifiedList({
                         <span className={`rounded-full px-2 py-0.5 text-[12px] leading-[18px] ${getPolarityToneClasses(group.polarity)}`}>
                           {getPolarityLabel(group.polarity)}
                         </span>
+                        {timescaleLabel ? (
+                          <span
+                            data-testid={`unified-signal-timescale-${group.id}`}
+                            data-timescale={timescaleAttr}
+                            className="inline-flex rounded-full border border-border/50 bg-muted/50 px-2 py-0.5 text-[12px] leading-[18px] text-muted-foreground"
+                          >
+                            {timescaleLabel}
+                          </span>
+                        ) : null}
                       </div>
                       {event && timeParts ? (
                         <div className="mt-1.5 flex min-w-0 flex-col gap-1 xl:flex-row xl:items-baseline xl:justify-between xl:gap-x-4">

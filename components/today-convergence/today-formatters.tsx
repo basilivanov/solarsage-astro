@@ -21,19 +21,22 @@
 //   - getTodaySphereLabel
 //   - getPolarityLabel
 //   - getPolarityToneClasses
+//   - getTimescaleLabel
 //   - getDayToneBackgroundClass
 //   - formatTargetDateRu
 //   - formatIsoDateRu
 //   - formatEventTime
 //   - getEventTimeDateTime
 // semantic_blocks:
-//   - CANONICAL_LABELS: product sphere and polarity labels/classes.
+//   - CANONICAL_LABELS: product sphere, polarity, and timescale labels/classes.
 //   - EVENT_TIME: exact, partofday, and date presentation.
 // owned_tests:
+//   - __tests__/components/today-convergence/today-formatters.test.ts
 //   - __tests__/components/today-convergence/today-screen.test.tsx
 // END_MODULE_MAP: M-TODAY-CONVERGENCE-FORMATTERS
 
 import type {
+  TodayConvergenceEvent,
   TodayConvergenceEventTime,
   TodayConvergenceGroup,
   TodayConvergencePayload,
@@ -69,6 +72,13 @@ const PART_OF_DAY_LABELS: Record<"night" | "morning" | "day" | "evening", string
 };
 
 type TodayPolarity = TodayConvergenceGroup["polarity"];
+type TodayEventTimescale = NonNullable<TodayConvergenceEvent["timescale"]>;
+
+const TIMESCALE_LABELS: Record<TodayEventTimescale, string> = {
+  fast_hours: "Быстрый · часы",
+  medium_days: "Средний · дни",
+  slow_months: "Долгий · недели–месяцы",
+};
 
 /**
  * The date-aware backend packet is additive. Keep the UI readable while this
@@ -185,6 +195,23 @@ export function getPolarityToneClasses(polarity: TodayPolarity): string {
   // error_behavior: generated union typing prevents unsupported values.
   // END_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-FORMATTERS.getPolarityToneClasses
   return POLARITY_TONE_CLASSES[polarity];
+}
+
+export function getTimescaleLabel(
+  timescale: TodayConvergenceEvent["timescale"] | string | null | undefined,
+): string | null {
+  // START_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-FORMATTERS.getTimescaleLabel
+  // purpose: Return the human-readable Russian duration hint for an event timescale value.
+  // inputs: timescale — generated event timescale bucket, or null/undefined/unknown.
+  // returns: calm Russian timescale badge text, or null when timescale is absent or unrecognized.
+  // side_effects: none.
+  // emitted_logs: none.
+  // error_behavior: null, undefined, and unknown runtime strings safely return null.
+  // END_FUNCTION_CONTRACT: F-M-TODAY-CONVERGENCE-FORMATTERS.getTimescaleLabel
+  if (timescale && Object.prototype.hasOwnProperty.call(TIMESCALE_LABELS, timescale)) {
+    return TIMESCALE_LABELS[timescale as TodayEventTimescale];
+  }
+  return null;
 }
 
 export function getDayToneBackgroundClass(dayTone: TodayConvergencePayload["dayTone"]): string {

@@ -16,7 +16,7 @@
 # outputs: TodayNarrativeSuccess with canonical content_json, or typed
 #   TodayNarrativeFailure with a stable error code and latency.
 # dependencies: TodaySnapshot JSON shape, Settings, existing LLM provider layer,
-#   and structured backend logging.
+#   today_convergence_units, and structured backend logging.
 # side_effects: one bounded provider call, plus one regeneration only after a
 #   grounding rejection, and three guarded generation-boundary log events; no
 #   database writes, lease transitions, or template fallback.
@@ -94,6 +94,7 @@ from app.services.narrative_sanitizer import (
 )
 from app.services.today_convergence_canon import load_today_convergence_canon
 from app.services.today_convergence_titles import build_today_convergence_event_title
+from app.services.today_convergence_units import classify_unit_timescale
 
 
 _MISSING = object()
@@ -117,11 +118,14 @@ _DAY_STATES = frozenset({"convergence_today", "quiet_day"})
 _DAY_TONES = frozenset({"steady", "supportive", "mixed", "tense"})
 _NARRATIVE_FIELDS = ("summary", "meaning", "action")
 _CAPABILITY_KEYS = ("houses", "angles", "lots", "exact_timing")
+_TIMESCALES = frozenset({"fast_hours", "medium_days", "slow_months"})
 _GROUNDING_RETRY_SUFFIX = """
 Проверка grounding отклонила предыдущую версию: claim должен оставаться в
-разрешённой сфере и соответствовать polarity. Повтори JSON один раз, опираясь
-на title и driverThemes. Если честный summary невозможен, поставь его в null;
-не заменяй его общей фразой и не показывай неподтверждённую сферу.
+разрешённой сфере и соответствовать polarity, а Луна и транзиты должны опираться
+на личный аспект/точку карты или дом (если дома доступны). Повтори JSON один раз,
+опираясь на title и driverThemes. Если честный summary невозможен, поставь его
+в null; не заменяй его общей фразой, общим знаковым штампом Луны или
+неподтверждённой сферой.
 """
 
 
@@ -337,6 +341,7 @@ class _PromptEvent:
     figure_name: str | None = None
     station_direction: str | None = None
     eclipse_kind: str | None = None
+    timescale: str | None = None
 
 
 @dataclass(frozen=True)
@@ -393,6 +398,65 @@ _ANGLE_TEXT_RE = re.compile(
     re.IGNORECASE,
 )
 _LOT_TEXT_RE = re.compile(r"(?<!\w)(?:лот\w*|жреб\w*|lot\w*)", re.IGNORECASE)
+
+_MOON_SIGN_STEMS_RE = (
+    r"\b(?:"
+    r"ов(?:ен|н[ауеы]|ном)|"
+    r"тельц(?:а|у|е|ом|ем|ы|ов|ам|ах|ами)?|телец|"
+    r"близнец(?:ы|ов|ам|ах|ами|а|у|е|ом)?|"
+    r"рак(?:а|у|е|ом)?|"
+    r"л(?:ев|ьв(?:а|у|е|ом)?|еву)|"
+    r"дев(?:а|ы|е|у|ой|ою)|"
+    r"вес(?:ы|ов|ам|ах|ами)|"
+    r"скорпион(?:а|у|е|ом)?|"
+    r"стрельц(?:а|у|е|ом|ем)?|стрелец|"
+    r"козерог(?:а|у|е|ом)?|"
+    r"водоле(?:й|я|ю|е|ем)|"
+    r"рыб(?:ы|ам|ах|ами|а|у|ой)?|"
+    r"(?:огненн|земн|воздушн|водн|кардинальн|фиксированн|мутабельн)\w*\s+знак(?:е|а|у|ом)?|"
+    r"знак(?:е|у)\b"
+    r")\b"
+)
+_MOON_IN_SIGN_MENTION_RE = re.compile(
+    rf"\bлун(?:а|ы|е|у|ой|ою)\s+"
+    rf"(?:(?:сейчас|сегодня|утром|дн[её]м|вечером|ночью|пока)\s+)?"
+    rf"(?:(?:в|во)\s+(?:знаке\s+)?|(?:идёт|идет|проходит|движется|находится|оста[её]тся|входит|вошла|переходит|перешла)\s+(?:по\s+|в\s+|во\s+)?(?:знак[уе]?\s+)?)"
+    rf"{_MOON_SIGN_STEMS_RE}",
+    re.IGNORECASE,
+)
+_NATAL_MOON_POSSESSIVE_PREFIX_RE = re.compile(
+    r"\b(?:тво(?:я|ю|ей|ёй)|натальн(?:ая|ую|ой|ы)|личн(?:ая|ую|ой|ы))\s*$",
+    re.IGNORECASE,
+)
+_PERSONAL_HOUSE_ANCHOR_RE = re.compile(
+    r"(?:"
+    r"\b(?:"
+    r"(?:перв|втор|трет|четв[её]рт|пят|шест|седьм|восьм|девят|десят|одиннадцат|двенадцат)"
+    r"(?:ый|ого|ому|ым|ом)|"
+    r"\d{1,2}(?:-[а-яёА-ЯЁa-zA-Z]+)?"
+    r")\s+дом(?:а|у|е|ом)?\b"
+    r"|\bдом\s+\d{1,2}\b"
+    r"|\b(?:тво[еёйм]\w*|сво[еёйм]\w*|натальн\w+)\s+дом(?:а|у|е|ом)?\b"
+    r")",
+    re.IGNORECASE,
+)
+_PERSONAL_ASPECT_OR_TARGET_ANCHOR_RE = re.compile(
+    r"(?:"
+    r"\b(?:аспект\w*|соединени\w*|соединя\w*|тригон\w*|трин(?:е|ом|у|ы|ов)?|"
+    r"секстил\w*|квадрат\w*|оппозици\w*|квинконс\w*|полусекстил\w*)\b"
+    r"|\b(?:задева\w*|каса\w*|включа\w*|активиру\w*|подсвечива\w*|поддержива\w*|"
+    r"давит\s+на|нажима\w*\s+на|бьёт\s+в|бьет\s+в|резониру\w*\s+с|соприкаса\w*\s+с)"
+    r"[^.!?]{0,48}"
+    r"\b(?:тво\w+|натальн\w+|солнц\w*|меркури\w*|венер\w*|марс\w*|юпитер\w*|сатурн\w*|"
+    r"уран\w*|нептун\w*|плутон\w*|хирон\w*|лилит|селен\w*|уз(?:ел|л\w*)|"
+    r"асцендент\w*|середин\w*\s+неба)\b"
+    r"|\b(?:тво(?:й|я|ё|е|его|ему|им|ем|ём|ю|ей)|натальн\w+)\s+"
+    r"(?:солнц\w*|лун\w*|меркури\w*|венер\w*|марс\w*|юпитер\w*|сатурн\w*|"
+    r"уран\w*|нептун\w*|плутон\w*|хирон\w*|лилит|селен\w*|уз(?:ел|л\w*)|"
+    r"асцендент\w*|десцендент\w*|вертекс\w*|точк\w*|фигур\w*|стеллиум\w*|управител\w*)"
+    r")",
+    re.IGNORECASE,
+)
 
 
 def _mapping(value: object, reason: str) -> Mapping[str, Any]:
@@ -849,7 +913,7 @@ async def load_cached_natal_prompt_summary(
             NatalContextService,
         )
 
-        if not NatalContextService.is_profile_complete(profile):  # type: ignore[arg-type]
+        if NatalContextService.missing_profile_fields(profile, allow_cosmogram=True):  # type: ignore[arg-type]
             return None
         profile_hash = NatalContextService.compute_profile_hash(profile)  # type: ignore[arg-type]
         result = await db.execute(
@@ -1293,6 +1357,21 @@ def _prompt_normalized_enum(unit: Mapping[str, Any], allowed: frozenset[str], *k
     return None
 
 
+def _event_timescale(
+    unit: Mapping[str, Any],
+    selection: Mapping[str, Any] | None = None,
+) -> str | None:
+    for candidate in (
+        unit.get("timescale"),
+        None if selection is None else selection.get("timescale"),
+    ):
+        if isinstance(candidate, str):
+            cleaned = candidate.strip()
+            if cleaned in _TIMESCALES:
+                return cleaned
+    return classify_unit_timescale(unit)
+
+
 def _event_for_selection(
     event_id: str,
     selection: Mapping[str, Any],
@@ -1381,6 +1460,7 @@ def _event_for_selection(
         figure_name=figure_name,
         station_direction=station_direction,
         eclipse_kind=eclipse_kind,
+        timescale=_event_timescale(unit, selection),
     )
 
 
@@ -1658,6 +1738,8 @@ def _prompt_event(event: _PromptEvent, *, include_houses: bool = True) -> dict[s
         label = _ECLIPSE_KIND_LABELS_RU.get(event.eclipse_kind)
         if label is not None:
             result["eclipseKindLabel"] = label
+    if event.timescale is not None:
+        result["timescale"] = event.timescale
     return result
 
 
@@ -1680,7 +1762,39 @@ def _build_v7_instructions(
     serialized_input: str,
     serialized_template: str,
     strict_tail: str,
+    *,
+    has_medium_processes: bool = True,
+    has_long_processes: bool = True,
 ) -> str:
+    if has_long_processes:
+        moon_process_clause = (
+            "и через наложение на активные средние (medium_days) или долгие "
+            "(slow_months / periodBackground) процессы с честным масштабом времени"
+            if has_medium_processes
+            else "и через наложение на активные долгие (slow_months / periodBackground) процессы с честным масштабом времени"
+        )
+        moon_good_example = (
+            "Луна на несколько часов задевает твой Сатурн в 6-м доме: быстрый импульс подсвечивает "
+            "накопившиеся текущие задачи на фоне долгого рабочего переустройства. Разбери одну конкретную задачу без аврала."
+        )
+    elif has_medium_processes:
+        moon_process_clause = (
+            "и только при связи с активными средними (medium_days) процессами соотноси с ними "
+            "с честным масштабом времени (не придумывай долгие процессы — их нет во входе)"
+        )
+        moon_good_example = (
+            "Луна на несколько часов задевает твой Сатурн в 6-м доме: быстрый импульс подсвечивает "
+            "накопившиеся текущие задачи на фоне нескольких рабочих дней. Разбери одну конкретную задачу без аврала."
+        )
+    else:
+        moon_process_clause = (
+            "с честным масштабом времени (не придумывай наложение на средние или долгие процессы — их нет во входе)"
+        )
+        moon_good_example = (
+            "Луна на несколько часов задевает твой Сатурн в 6-м доме: быстрый импульс подсвечивает "
+            "накопившиеся текущие задачи. Разбери одну конкретную задачу без аврала."
+        )
+
     return f"""Ты пишешь короткие персональные тексты для экрана «Сегодня» астрологического приложения, на русском языке. Ты обращаешься к одному конкретному человеку на «ты», живо, точно и тепло — как проницательный друг-астролог, который видит его личную карту, а не сухой справочник.
 
 О человеке (поле person, если передано):
@@ -1694,6 +1808,12 @@ def _build_v7_instructions(
 
 Личные детали события (в evidence / mainEvent / impulses):
 - Учитывай title, driverThemes, а также orbDeg, phase / phaseLabel («точный пик», «нарастает», «спадает»), sourceRetrograde (ретроградность — возврат к прежнему, переосмысление, доделывание), targetSign, targetHouse и targetRuledHouses (какими домами управляет задетая натальная планета — используй ТОЛЬКО при capabilities.houses=true!), figureName (включение натальной фигуры), stationDirection / stationDirectionLabel (разворот планеты) и eclipseKind / eclipseKindLabel (затмение).
+- Учитывай масштаб времени события в поле timescale (если передан):
+  • fast_hours — быстрый импульс на несколько часов (обычно Луна, короткий триггер);
+  • medium_days — влияние на несколько дней (Солнце, Меркурий, Венера, Марс, лунар);
+  • slow_months — долгий процесс на недели–месяцы (Сатурн, Юпитер, высшие планеты, узлы, затмение, смена периода).
+  Передавай честный масштаб времени словами (часы / дни / недели–месяцы), не выдавая быстрый лунный триггер на часы за долгую перемену на месяцы.
+- Персональная подача Луны и транзитов (СТРОГО): никогда не пиши общих гороскопных штампов вида «Луна в Козероге — время дисциплины», «Луна в знаке приносит…» или описаний знака в отрыве от карты человека. Подавай Луну и каждый транзит строго персонально: через личный аспект и натальную точку из title и natalCore, через дом (ТОЛЬКО при capabilities.houses=true!) {moon_process_clause}.
 - Переводи астрологический механизм на язык реальной жизни: например, почему аспект к планете, управляющей твоим домом, или возврат ретро-планеты затрагивает именно эту жизненную ситуацию сегодня. Не перегружай текст сухими цифрами орбисов и табличными терминами.
 
 Формат каждого блока:
@@ -1717,17 +1837,20 @@ def _build_v7_instructions(
   Хорошо: «Венера на твоей Луне в Рыбах на самом пике, и это задевает твой 7-й дом: недосказанность в разговоре с близким человеком выходит наружу. Скажи прямо, что чувствуешь, без обходных намёков.»
 - Плохо: «В финансовой сфере возможна активность, связанная с оценкой приоритетов.»
   Хорошо: «Марс нарастает к твоему Юпитеру, управляющему 2-м домом: велик соблазн потратить больше задуманного. Перед крупной покупкой сверься со своим бюджетом.»
+- Плохо: «Луна в Козероге — время дисциплины и спокойных рабочих задач.»
+  Хорошо: «{moon_good_example}»
 
 Правила источников и capabilities (СТРОГО):
 - Используй только факты из входа ниже; ничего не выдумывай и не добавляй.
 - Не изменяй state, dayTone, сферы, polarity, event IDs или EventTime.
 - В каждом ненулевом claim укажи один или несколько sourceEventIds только из соответствующего блока.
-- Текст claim никогда не должен содержать часы, даты, окна или длительности:
-  EventTime — только display-only данные для интерфейса. Поля grounding с
-  house и planets — внутренние детерминированные источники: называй house
-  только при capabilities.houses=true; не раскрывай planets как машинные
-  идентификаторы. Не упоминай angle или lot, если соответствующая capability
-  не равна true.
+- Текст claim никогда не должен содержать точное время по часам (например, 15:40),
+  календарные даты или точные окна EventTime: EventTime остаётся display-only
+  данными для интерфейса, а допустим только честный общий масштаб процесса из
+  timescale (часы / дни / недели–месяцы). Поля grounding с house и planets —
+  внутренние детерминированные источники: называй house только при
+  capabilities.houses=true; не раскрывай planets как машинные идентификаторы.
+  Не упоминай angle или lot, если соответствующая capability не равна true.
 - Если birthTime.capabilities.houses=false (или mode не равен exact), НИКОГДА не называй дома, номера домов, targetHouse или targetRuledHouses. Если angles=false, НИКОГДА не упоминай Асцендент или углы карты.
 - Только русский язык; живой практичный текст без категоричных предсказаний.
 - Никогда не пиши служебные имена или шаблоны: Transit_, Natal_, Planet, «M, Mars».
@@ -1863,10 +1986,25 @@ def _build_prompt(context: _SnapshotContext, prompt_version: str) -> str:
         "обязательны.\n"
     )
     if prompt_version == "today-narrative-v7":
+        all_events = [
+            *(event for group in context.convergences for event in group.events),
+            *(context.main_event.events if context.main_event is not None else ()),
+            *(event for impulse in context.impulses for event in impulse.events),
+        ]
+        has_medium_processes = any(event.timescale == "medium_days" for event in all_events)
+        has_long_processes = bool(context.period) or any(
+            event.timescale == "slow_months" for event in all_events
+        )
         v7_strict_tail = (
             f"{strict_tail} В каждом присутствующем блоке summary.text, meaning.text и action.text обязательны."
         )
-        return _build_v7_instructions(serialized_input, serialized_template, v7_strict_tail)
+        return _build_v7_instructions(
+            serialized_input,
+            serialized_template,
+            v7_strict_tail,
+            has_medium_processes=has_medium_processes,
+            has_long_processes=has_long_processes,
+        )
     return f"""Ты пишешь короткие персональные тексты для экрана «Сегодня» астрологического приложения, на русском языке. Ты пишешь одному конкретному человеку, на «ты», тепло и по делу — как внимательный друг-астролог, а не как справочник.
 
 О человеке (поле person, если передано):
@@ -2147,6 +2285,25 @@ def _raw_claim_texts(content: Mapping[str, Any]) -> list[str]:
     return texts
 
 
+def _has_generic_moon_sign_cliche(text: str) -> str | None:
+    """Detect generic Moon-in-sign clichés that lack any personal aspect/natal point or house anchor."""
+    has_generic_transit_moon_sign = False
+    for match in _MOON_IN_SIGN_MENTION_RE.finditer(text):
+        prefix = text[max(0, match.start() - 32) : match.start()]
+        if _NATAL_MOON_POSSESSIVE_PREFIX_RE.search(prefix) is not None:
+            continue
+        has_generic_transit_moon_sign = True
+        break
+    if not has_generic_transit_moon_sign:
+        return None
+    if (
+        _PERSONAL_HOUSE_ANCHOR_RE.search(text) is not None
+        or _PERSONAL_ASPECT_OR_TARGET_ANCHOR_RE.search(text) is not None
+    ):
+        return None
+    return "moon_generic_sign_cliche"
+
+
 def _claim(
     value: object,
     allowed_event_ids: frozenset[str],
@@ -2183,22 +2340,31 @@ def _claim(
     if len(source_ids) != len(set(source_ids)) or not set(source_ids).issubset(allowed_event_ids):
         raise _NarrativeValidationError(TodayNarrativeErrorCode.CLAIM_BINDING)
     allowed_spheres, allowed_facets, polarity = _claim_grounding(grounding, source_ids)
-    if has_narrative_grounding_violation(
+    cliche_pattern_id = _has_generic_moon_sign_cliche(clean_text)
+    if cliche_pattern_id is not None or has_narrative_grounding_violation(
         clean_text,
         allowed_spheres=allowed_spheres,
         allowed_facets=allowed_facets,
         polarity=polarity,
     ):
         if allow_grounding_nulls:
-            reason = explain_narrative_grounding_violation(
-                clean_text,
-                allowed_spheres=allowed_spheres,
-                allowed_facets=allowed_facets,
-                polarity=polarity,
-            ) or {
-                "reason_class": "sphere_conflict",
-                "pattern_id": "grounding_violation",
-            }
+            reason = (
+                {
+                    "reason_class": "moon_sign_cliche",
+                    "pattern_id": cliche_pattern_id,
+                }
+                if cliche_pattern_id is not None
+                else explain_narrative_grounding_violation(
+                    clean_text,
+                    allowed_spheres=allowed_spheres,
+                    allowed_facets=allowed_facets,
+                    polarity=polarity,
+                )
+                or {
+                    "reason_class": "sphere_conflict",
+                    "pattern_id": "grounding_violation",
+                }
+            )
             _safe_log_claim_nulled(
                 reason_class=reason["reason_class"],
                 facet=next(iter(allowed_facets), None),

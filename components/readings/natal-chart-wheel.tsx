@@ -142,7 +142,7 @@ export function NatalChartWheel({ chart, birthLabel }: Props) {
     )
   }, [chart])
 
-  if (!chart || chart.planets.length === 0 || chart.houses.length === 0) {
+  if (!chart || chart.planets.length === 0) {
     return (
       <section
         className="mx-5 rounded-lg border border-border/60 bg-card/60 px-4 py-6 text-center"
@@ -154,12 +154,15 @@ export function NatalChartWheel({ chart, birthLabel }: Props) {
     )
   }
 
+  const isCosmogram = chart.houses.length === 0
+  const chartSubtitle = isCosmogram ? "Космограмма" : chart.houseSystem
+
   return (
     <section className="px-5" aria-label="Натальная карта" data-testid="natal-chart">
       <div className="day-chart-surface">
         <div className="day-section-heading">
           <span>Натальная карта</span>
-          <span>{chart.houseSystem}</span>
+          <span>{chartSubtitle}</span>
         </div>
 
         <svg
@@ -351,7 +354,7 @@ export function NatalChartWheel({ chart, birthLabel }: Props) {
             fontSize={8}
             fill="var(--muted-foreground)"
           >
-            {chart.houseSystem}
+            {chartSubtitle}
           </text>
         </svg>
 

@@ -34,6 +34,7 @@ import {
   formatEventTimeParts,
   formatTargetDateRu,
   getEventTimeDateTime,
+  getTimescaleLabel,
   getTodaySphereLabel,
 } from "@/components/today-convergence/today-formatters";
 
@@ -53,6 +54,17 @@ describe("getTodaySphereLabel", () => {
   it("labels canonical keys and degrades unknown keys", () => {
     expect(getTodaySphereLabel("finance")).toBe("Финансы");
     expect(getTodaySphereLabel("quantum")).toBe("Другая сфера");
+  });
+});
+
+describe("getTimescaleLabel", () => {
+  it("returns approved Russian duration hints and hides absent or unknown values", () => {
+    expect(getTimescaleLabel("fast_hours")).toBe("Быстрый · часы");
+    expect(getTimescaleLabel("medium_days")).toBe("Средний · дни");
+    expect(getTimescaleLabel("slow_months")).toBe("Долгий · недели–месяцы");
+    expect(getTimescaleLabel(null)).toBeNull();
+    expect(getTimescaleLabel(undefined)).toBeNull();
+    expect(getTimescaleLabel("instant_minutes")).toBeNull();
   });
 });
 // END_BLOCK: LABELS

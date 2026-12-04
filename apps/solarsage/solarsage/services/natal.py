@@ -11,7 +11,8 @@
 #   - apps/solarsage/solarsage/services/natal.py
 # inputs: birth date, time, timezone, coordinates, house system.
 # outputs: NatalChart model containing 10 planets (with houses), 12 house cusps,
-#   and special points (angles + Vertex + Lilith + Selena + NorthNode + SouthNode).
+#   special points (angles + Vertex + Lilith + Selena + NorthNode + SouthNode),
+#   geometric sect ("day" | "night"), and true solar altitude in degrees.
 # dependencies: solarsage.models.chart, solarsage.utils.ephemeris.
 # side_effects: none (pure ephemeris computation).
 # emitted_logs: none.
@@ -22,6 +23,7 @@
 #   - angle special points (ASC, MC, DSC, IC, ARMC) keep house=None;
 #     non-angle special points (Vertex, Lilith, Selena, NorthNode, SouthNode)
 #     receive integer house 1..12.
+#   - sect is "day" iff true unrefracted solar altitude > 0.0 deg, else "night".
 # failure_policy: propagates validation or Swiss Ephemeris errors fail-closed.
 # END_MODULE_CONTRACT: M-SOLARSAGE-NATAL-SERVICE
 
@@ -38,7 +40,7 @@
 # END_MODULE_MAP: M-SOLARSAGE-NATAL-SERVICE
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from ..models.chart import NatalChart
 from ..utils.ephemeris import (
@@ -46,6 +48,7 @@ from ..utils.ephemeris import (
     calculate_houses_cusps,
     calculate_julian_day,
     calculate_positions,
+    calculate_solar_altitude,
     find_house_for_longitude,
 )
 
@@ -119,6 +122,11 @@ class NatalService:
                 item["house"] = find_house_for_longitude(item["longitude"], houses)
             special_points.append(item)
 
+        # Geometric sect via true solar altitude (positive = above horizon = day)
+        raw_sun_altitude = calculate_solar_altitude(jd, latitude, longitude)
+        sun_altitude_deg = raw_sun_altitude
+        sect: Literal["day", "night"] = "day" if sun_altitude_deg > 0.0 else "night"
+
         # Parse birth datetime for model
         birth_datetime = datetime.strptime(f"{date_str} {time_str}", "%Y-%m-%d %H:%M")
 
@@ -131,5 +139,7 @@ class NatalService:
             special_points=special_points,
             house_system=resolved_house_system,
             chart_ruler=chart_ruler,
+            sect=sect,
+            sun_altitude_deg=sun_altitude_deg,
         )
 # END_BLOCK: NATAL_SERVICE

@@ -105,6 +105,8 @@ def calculate_natal_response(
         special_points=[SpecialPoint(**item) for item in chart.special_points],
         house_system=chart.house_system,
         chart_ruler=chart.chart_ruler,
+        sect=chart.sect,
+        sun_altitude_deg=chart.sun_altitude_deg,
     )
 # END_BLOCK: NATAL
 

@@ -29,7 +29,7 @@ from httpx import AsyncClient
 from sqlalchemy import select
 
 import app.services.profile_service as profile_service_module
-from app.db.models import EveningCheckin, TodaySnapshot, TodaySnapshotNarrative, User
+from app.db.models import EveningCheckin, NatalChartCache, TodaySnapshot, TodaySnapshotNarrative, User
 from app.services.access_service import AccessService
 
 
@@ -260,6 +260,86 @@ async def test_put_profile_invalidates_non_historical_snapshots_and_preserves_hi
         )
     ).scalar_one()
     assert refreshed_checkin.forecast_snapshot_id is None
+
+
+@pytest.mark.asyncio
+async def test_put_profile_invalidates_active_natal_cache_only_on_natal_changes(
+    async_client: AsyncClient, make_initdata, db_session
+) -> None:
+    await _login(async_client, make_initdata, user_id=426)
+    user = (
+        await db_session.execute(select(User).where(User.tg_user_id == 426))
+    ).scalar_one()
+
+    init_resp = await async_client.put(
+        "/api/profile",
+        json={
+            "firstName": "Ada",
+            "gender": "female",
+            "birth": {
+                "birthday": "1990-01-15",
+                "birthTime": "10:00:00",
+                "birthTimeMode": "exact",
+                "birthCity": "London",
+                "birthLat": 51.5074,
+                "birthLon": -0.1278,
+                "birthTz": "Europe/London",
+            },
+        },
+    )
+    assert init_resp.status_code == 200
+
+    cache = NatalChartCache(
+        user_id=user.id,
+        profile_hash="initial-hash",
+        raw_chart_json="{}",
+        normalized_context_json="{}",
+        invalidated_at=None,
+    )
+    db_session.add(cache)
+    await db_session.commit()
+    cache_id = cache.id
+
+    # Non-natal edit (name + currentLocation) must NOT invalidate active natal cache.
+    non_natal_resp = await async_client.put(
+        "/api/profile",
+        json={
+            "firstName": "Ada Updated",
+            "currentLocation": {
+                "city": "Berlin",
+                "lat": 52.52,
+                "lon": 13.405,
+                "tz": "Europe/Berlin",
+            },
+        },
+    )
+    assert non_natal_resp.status_code == 200
+    db_session.expire_all()
+    unchanged_cache = (
+        await db_session.execute(
+            select(NatalChartCache).where(NatalChartCache.id == cache_id)
+        )
+    ).scalar_one()
+    assert unchanged_cache.invalidated_at is None
+
+    # Natal-affecting edit (birthTime change) MUST invalidate active natal cache.
+    natal_resp = await async_client.put(
+        "/api/profile",
+        json={
+            "birth": {
+                "birthTimeMode": "exact",
+                "birthTime": "14:30:00",
+            },
+        },
+    )
+    assert natal_resp.status_code == 200
+    db_session.expire_all()
+    invalidated_cache = (
+        await db_session.execute(
+            select(NatalChartCache).where(NatalChartCache.id == cache_id)
+        )
+    ).scalar_one()
+    assert invalidated_cache.invalidated_at is not None
 
 
 @pytest.mark.asyncio
@@ -772,3 +852,174 @@ async def test_access_returns_active_referral_summary(
     assert body["subscriptionActive"] is False
     assert body["accessStart"] is not None
     assert body["accessUntil"] is not None
+
+
+@pytest.mark.asyncio
+async def test_put_profile_unchanged_decimal_coordinates_does_not_invalidate_natal_cache(
+    async_client: AsyncClient, make_initdata, db_session
+) -> None:
+    from datetime import date, time
+    from decimal import Decimal
+
+    from app.db.models import NatalChartCache, UserProfile
+    from app.services.natal_context_service import (
+        CALCULATION_VERSION,
+        ENGINE_VERSION,
+        HOUSE_SYSTEM_DEFAULT,
+        NatalContextService,
+    )
+
+    await _login(async_client, make_initdata, user_id=707)
+    user = (
+        await db_session.execute(select(User).where(User.tg_user_id == 707))
+    ).scalar_one()
+    profile = (
+        await db_session.execute(select(UserProfile).where(UserProfile.user_id == user.id))
+    ).scalar_one()
+
+    profile.gender = "female"
+    profile.birthday = date(1990, 5, 15)
+    profile.birth_time = time(12, 0, 0)
+    profile.birth_time_mode = "exact"
+    profile.birth_city = "London"
+    profile.birth_lat = Decimal("51.50740")
+    profile.birth_lon = Decimal("-0.12780")
+    profile.birth_tz = "Europe/London"
+    profile.is_onboarded = True
+    await db_session.commit()
+
+    profile_hash = NatalContextService.compute_profile_hash(profile)
+    cache = NatalChartCache(
+        user_id=user.id,
+        profile_hash=profile_hash,
+        engine_version=ENGINE_VERSION,
+        calculation_version=CALCULATION_VERSION,
+        house_system=HOUSE_SYSTEM_DEFAULT,
+        raw_chart_json="{}",
+        normalized_context_json="{}",
+    )
+    db_session.add(cache)
+    await db_session.commit()
+
+    # Sending float coordinates equal to stored Decimal('51.50740') / Decimal('-0.12780')
+    # while changing only birthCity must NOT invalidate the natal cache.
+    r_same = await async_client.put(
+        "/api/profile",
+        json={
+            "birth": {
+                "birthday": "1990-05-15",
+                "birthTimeMode": "exact",
+                "birthTime": "12:00:00",
+                "birthCity": "London, UK",
+                "birthLat": 51.5074,
+                "birthLon": -0.1278,
+                "birthTz": "Europe/London",
+            }
+        },
+    )
+    assert r_same.status_code == 200, r_same.text
+
+    await db_session.refresh(cache)
+    await db_session.refresh(profile)
+    assert cache.invalidated_at is None
+    assert isinstance(profile.birth_lat, Decimal)
+    assert isinstance(profile.birth_lon, Decimal)
+    assert profile.birth_lat == Decimal("51.50740")
+
+    # Actually changing a coordinate MUST invalidate the active natal cache.
+    r_changed = await async_client.put(
+        "/api/profile",
+        json={"birth": {"birthLat": 51.5075, "birthLon": -0.1278}},
+    )
+    assert r_changed.status_code == 200, r_changed.text
+
+    await db_session.refresh(cache)
+    assert cache.invalidated_at is not None
+
+
+@pytest.mark.asyncio
+async def test_put_profile_quantizes_coordinates_to_numeric_5_dp_without_invalidating_cache(
+    async_client: AsyncClient, make_initdata, db_session
+) -> None:
+    from decimal import Decimal
+
+    from app.db.models import NatalChartCache, UserProfile
+    from app.services.natal_context_service import (
+        CALCULATION_VERSION,
+        ENGINE_VERSION,
+        HOUSE_SYSTEM_DEFAULT,
+        NatalContextService,
+    )
+
+    await _login(async_client, make_initdata, user_id=708)
+    user = (
+        await db_session.execute(select(User).where(User.tg_user_id == 708))
+    ).scalar_one()
+
+    # Step 1: submit 6-dp coords via PUT -> quantized to 5 dp (55.75583, 37.61730)
+    r_first = await async_client.put(
+        "/api/profile",
+        json={
+            "gender": "female",
+            "birth": {
+                "birthday": "1990-05-15",
+                "birthTimeMode": "exact",
+                "birthTime": "12:00:00",
+                "birthCity": "Moscow",
+                "birthLat": 55.755826,
+                "birthLon": 37.617304,
+                "birthTz": "Europe/Moscow",
+            },
+        },
+    )
+    assert r_first.status_code == 200, r_first.text
+
+    profile = (
+        await db_session.execute(select(UserProfile).where(UserProfile.user_id == user.id))
+    ).scalar_one()
+    await db_session.refresh(profile)
+    assert profile.birth_lat == Decimal("55.75583")
+    assert profile.birth_lon == Decimal("37.61730")
+
+    profile_hash = NatalContextService.compute_profile_hash(profile)
+    cache = NatalChartCache(
+        user_id=user.id,
+        profile_hash=profile_hash,
+        engine_version=ENGINE_VERSION,
+        calculation_version=CALCULATION_VERSION,
+        house_system=HOUSE_SYSTEM_DEFAULT,
+        raw_chart_json="{}",
+        normalized_context_json="{}",
+    )
+    db_session.add(cache)
+    await db_session.commit()
+
+    # Step 2: resubmit 5-dp rounded values -> must NOT invalidate cache
+    r_round = await async_client.put(
+        "/api/profile",
+        json={
+            "birth": {
+                "birthCity": "Moscow, Russia",
+                "birthLat": 55.75583,
+                "birthLon": 37.6173,
+            }
+        },
+    )
+    assert r_round.status_code == 200, r_round.text
+    await db_session.refresh(cache)
+    assert cache.invalidated_at is None
+
+    # Step 3: even if legacy DB row had unquantized 6-dp Decimal (SQLite/untruncated),
+    # compute_profile_hash and PUT 5-dp compare on quantized 5-dp values without invalidating.
+    profile.birth_lat = Decimal("55.755826")
+    profile.birth_lon = Decimal("37.617304")
+    await db_session.commit()
+    assert NatalContextService.compute_profile_hash(profile) == profile_hash
+
+    r_legacy = await async_client.put(
+        "/api/profile",
+        json={"birth": {"birthLat": 55.75583, "birthLon": 37.6173}},
+    )
+    assert r_legacy.status_code == 200, r_legacy.text
+    await db_session.refresh(cache)
+    assert cache.invalidated_at is None
