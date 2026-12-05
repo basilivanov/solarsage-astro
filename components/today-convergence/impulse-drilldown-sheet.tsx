@@ -668,13 +668,14 @@ export function ImpulseDrilldownSheet({
       onTouchEnd={(event) => event.stopPropagation()}
       onTouchCancel={(event) => event.stopPropagation()}
       className="fixed inset-0 z-50 flex items-end justify-center overscroll-contain md:items-center"
+      style={{ paddingTop: buildTopSafeAreaPaddingTop({ extra: "0.5rem", minPadding: "0.75rem" }) }}
     >
       <div aria-hidden className="absolute inset-0 touch-none bg-foreground/20 backdrop-blur-[2px]" />
-      <section className="relative flex max-h-[88vh] w-full flex-col overflow-hidden rounded-t-[28px] border border-border/70 bg-background shadow-2xl md:max-h-[min(80vh,720px)] md:w-[min(560px,calc(100vw-2rem))] md:rounded-[24px]">
-        <header
-          className="flex shrink-0 touch-none items-start justify-between gap-4 border-b border-border/60 px-5 pb-4"
-          style={{ paddingTop: buildTopSafeAreaPaddingTop({ minPadding: "1.25rem" }) }}
-        >
+      <section className="relative flex max-h-full w-full flex-col overflow-hidden rounded-t-[28px] border border-border/70 bg-background shadow-2xl md:max-h-[min(80vh,720px)] md:w-[min(560px,calc(100vw-2rem))] md:rounded-[24px]">
+        <div aria-hidden className="flex shrink-0 touch-none justify-center pt-2.5 pb-1 md:hidden">
+          <span className="h-1 w-10 rounded-full bg-border/80" />
+        </div>
+        <header className="flex shrink-0 touch-none items-start justify-between gap-4 border-b border-border/60 px-5 pt-2 pb-4 md:pt-5">
           <div>
             <p className="text-[12px] font-medium uppercase tracking-[0.14em] text-muted-foreground">Сегодня</p>
             <h2 id={titleId} className="mt-1 font-serif text-[26px] leading-tight">

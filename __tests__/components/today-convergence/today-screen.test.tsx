@@ -458,9 +458,10 @@ describe("Today Convergence public time and access projections", () => {
     const fact = screen.getByTestId(`impulse-drilldown-fact-${quietSteady.impulses[0].eventId}`);
     expect(dialog.getAttribute("role")).toBe("dialog");
     expect(dialog.getAttribute("aria-modal")).toBe("true");
-    expect(dialog.querySelector("header")?.getAttribute("style")).toContain("--app-tg-top-inset");
-    expect(dialog.querySelector("header")?.getAttribute("style")).toContain("--tg-content-safe-area-inset-top");
-    expect(dialog.querySelector("header")?.getAttribute("style")).toContain("env(safe-area-inset-top)");
+    expect(dialog.getAttribute("style")).toContain("--app-tg-top-inset");
+    expect(dialog.getAttribute("style")).toContain("--tg-content-safe-area-inset-top");
+    expect(dialog.getAttribute("style")).toContain("env(safe-area-inset-top)");
+    expect(dialog.querySelector("header")?.getAttribute("style")).toBeNull();
     expect(screen.getByTestId(`impulse-event-title-${quietSteady.impulses[0].eventId}`).textContent).toBe(event?.title);
     expect(screen.getByTestId(`impulse-drilldown-event-title-${quietSteady.impulses[0].eventId}`).textContent).toBe(event?.title);
     expect(fact).toBeTruthy();
