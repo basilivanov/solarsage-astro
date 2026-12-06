@@ -186,6 +186,11 @@ function buildTodayFixtures(
     "/api/spheres/home_family": { body: emptySpherePagePayload },
   }
 
+  for (const fixture of todayConvergenceFixtures) {
+    if (fixture.snapshotId) {
+      fixtures[`/api/day/snapshots/${fixture.snapshotId}/impression`] = { body: { ok: true } }
+    }
+  }
   if (payload.snapshotId) {
     fixtures[`/api/day/snapshots/${payload.snapshotId}/impression`] = { body: { ok: true } }
   }
