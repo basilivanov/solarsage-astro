@@ -31,30 +31,39 @@
 
 "use client"
 
-import { useState } from "react"
+import { useId, useState } from "react"
 import { ChevronDown, ChevronUp } from "lucide-react"
 import type { NatalPreviewSphere } from "@/lib/contracts/natal"
 
 type Props = {
   spheres: NatalPreviewSphere[]
+  grouped?: boolean
 }
 
 // START_BLOCK: SPHERES_STRIP
-export function SpheresStrip({ spheres }: Props) {
+export function SpheresStrip({ spheres, grouped = false }: Props) {
   const [expanded, setExpanded] = useState(false)
+  const listId = useId()
   if (!spheres.length) return null
 
   const visible = expanded ? spheres : spheres.slice(0, 3)
 
   return (
-    <section className="space-y-3">
-      <div className="text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
-        Сильнее всего у тебя проявлены
+    <section className="overflow-hidden rounded-2xl border border-border/60 bg-card">
+      <div className="flex items-center justify-between border-b border-border/40 px-4 py-3">
+        <div className="text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
+          {grouped ? "Приоритетные сферы" : "Сильнее всего у тебя проявлены"}
+        </div>
+        {spheres.length > 3 ? (
+          <span className="text-[11px] text-muted-foreground/70">
+            {visible.length} из {spheres.length}
+          </span>
+        ) : null}
       </div>
-      <div className="space-y-2">
+      <div id={listId} className="divide-y divide-border/40">
         {visible.map((sphere) => (
-          <div key={sphere.id} className="flex items-start gap-3 rounded-xl border border-border/50 bg-card px-3.5 py-3">
-            <span className="mt-0.5 flex h-6 w-6 flex-none items-center justify-center rounded-full bg-primary/10 text-[11px] font-semibold text-primary">
+          <div key={sphere.id} className="flex items-start gap-3 px-4 py-3">
+            <span className="mt-0.5 flex h-6 w-6 flex-none items-center justify-center rounded-full bg-primary/12 text-[11px] font-semibold text-primary">
               {sphere.rank}
             </span>
             <div className="min-w-0 flex-1">
@@ -68,25 +77,27 @@ export function SpheresStrip({ spheres }: Props) {
           </div>
         ))}
       </div>
-      {spheres.length > 3 && (
+      {spheres.length > 3 ? (
         <button
           type="button"
+          aria-expanded={expanded}
+          aria-controls={listId}
           onClick={() => setExpanded(!expanded)}
-          className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-border/50 bg-card py-2 text-[12px] font-medium text-muted-foreground hover:text-foreground transition active:scale-[0.99]"
+          className="flex w-full items-center justify-center gap-1.5 border-t border-border/40 py-2.5 text-[12px] font-medium text-muted-foreground transition hover:bg-muted/35 hover:text-foreground active:scale-[0.99]"
         >
           {expanded ? (
             <>
-              <ChevronUp className="h-3.5 w-3.5" />
+              <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
               Скрыть
             </>
           ) : (
             <>
-              <ChevronDown className="h-3.5 w-3.5" />
+              <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
               Показать все сферы
             </>
           )}
         </button>
-      )}
+      ) : null}
     </section>
   )
 }

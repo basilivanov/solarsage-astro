@@ -28,7 +28,7 @@
 import { useState } from "react"
 import { ChevronDown, ChevronUp } from "lucide-react"
 import type { SynastrySphereItem } from "@/lib/api/synastry"
-import { normalizeSynastryTone } from "./synastry-tone"
+import { getToneDotClass, normalizeSynastryTone } from "./synastry-tone"
 
 type Props = {
   spheres: SynastrySphereItem[]
@@ -52,10 +52,10 @@ export function SynastrySpheres({ spheres }: Props) {
   return (
     <section className="space-y-3 mx-4" data-testid="synastry-spheres">
       <div className="space-y-0.5">
-        <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#795a86]">
+        <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-primary">
           ПО ЖИЗНИ
         </span>
-        <h2 className="syn-serif text-[22px] font-semibold text-[#3e3347] dark:text-[#f1e9f4]">
+        <h2 className="syn-serif text-[22px] font-semibold text-foreground">
           Где легко, где придётся работать
         </h2>
       </div>
@@ -70,7 +70,7 @@ export function SynastrySpheres({ spheres }: Props) {
           return (
             <div
               key={sphere.id}
-              className="rounded-[18px] border border-[#e8e0e8] bg-white dark:bg-[#2d2233] overflow-hidden transition shadow-sm"
+              className="rounded-[18px] border border-border/70 bg-card overflow-hidden transition shadow-(--syn-shadow)"
             >
               <button
                 type="button"
@@ -81,27 +81,21 @@ export function SynastrySpheres({ spheres }: Props) {
               >
                 <div className="flex items-center gap-2.5 min-w-0">
                   <span
-                    className={`h-2.5 w-2.5 rounded-full flex-none ${
-                      tone === "good"
-                        ? "bg-[#43806d]"
-                        : tone === "bad"
-                        ? "bg-[#a64d59]"
-                        : "bg-[#b07b36]"
-                    }`}
+                    className={`h-2.5 w-2.5 rounded-full flex-none ${getToneDotClass(tone)}`}
                   />
-                  <span className="font-sans text-[14px] font-[820] text-[#3e3347] dark:text-[#f1e9f4] truncate">
+                  <span className="font-sans text-[14px] font-[820] text-foreground truncate">
                     {sphere.title}
                   </span>
                 </div>
 
                 <div className="flex items-center gap-3 flex-none">
-                  <span className="syn-serif text-[22px] font-normal leading-none text-[#3e3347] dark:text-[#f1e9f4]">
+                  <span className="syn-serif text-[22px] font-normal leading-none text-foreground">
                     {sphere.score}
                   </span>
                   {isOpen ? (
-                    <ChevronUp className="h-4 w-4 text-[#7d7284]" />
+                    <ChevronUp className="h-4 w-4 text-muted-foreground" />
                   ) : (
-                    <ChevronDown className="h-4 w-4 text-[#7d7284]" />
+                    <ChevronDown className="h-4 w-4 text-muted-foreground" />
                   )}
                 </div>
               </button>
@@ -109,7 +103,7 @@ export function SynastrySpheres({ spheres }: Props) {
               {isOpen && (
                 <div
                   id={`synastry-sphere-content-${sphere.id}`}
-                  className="px-[14px] pb-[14px] pt-1 text-[13px] leading-[1.48] text-[#5e5262] dark:text-muted-foreground border-t border-[#e8e0e8]/50"
+                  className="px-[14px] pb-[14px] pt-1 text-[13px] leading-[1.48] text-muted-foreground border-t border-border/50"
                 >
                   <p className="m-0">{sphere.description}</p>
                 </div>

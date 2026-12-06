@@ -26,7 +26,7 @@
 "use client"
 
 import type { SynastryAspectItem } from "@/lib/api/synastry"
-import { normalizeSynastryTone } from "./synastry-tone"
+import { getToneBadgeClasses, normalizeSynastryTone } from "./synastry-tone"
 
 type Props = {
   aspect: SynastryAspectItem
@@ -120,31 +120,25 @@ export function SynastryAspectRow({ aspect, onClick }: Props) {
       data-testid="synastry-aspect"
       data-tone={aspect.tone}
       onClick={() => onClick(aspect.id)}
-      className="flex w-full flex-col rounded-[16px] border border-[#e8e0e8] bg-white dark:bg-[#2d2233] p-[11px] text-left transition hover:border-[#795a86]/45 active:scale-[0.99] active:shadow-[0_0_0_3px_rgba(121,90,134,0.07)] space-y-1.5 group"
+      className="flex w-full flex-col rounded-[16px] border border-border/70 bg-card p-[11px] text-left transition hover:border-primary/45 active:scale-[0.99] active:ring-3 active:ring-primary/10 space-y-1.5 group"
     >
       <div className="flex items-center justify-between gap-2 w-full">
         <div className="flex items-center gap-2.5 min-w-0">
           {/* Symbol Square 27x27 r10 font 15px/850 */}
           <div
-            className={`flex h-[27px] w-[27px] flex-none items-center justify-center rounded-[10px] text-[15px] font-[850] ${
-              tone === "good"
-                ? "bg-[#eaf5f0] text-[#43806d] dark:bg-[#1c2b25] dark:text-[#63a893]"
-                : tone === "bad"
-                ? "bg-[#fae9ec] text-[#a64d59] dark:bg-[#2d1c20] dark:text-[#c96b77]"
-                : "bg-[#fbf1de] text-[#b07b36] dark:bg-[#2d261a] dark:text-[#d49a4f]"
-            }`}
+            className={`flex h-[27px] w-[27px] flex-none items-center justify-center rounded-[10px] text-[15px] font-[850] ${getToneBadgeClasses(tone)}`}
           >
             {symbol}
           </div>
 
           {/* Title Inter 13px/830 (NOT serif) */}
-          <h4 className="font-sans text-[13px] font-[830] text-[#3e3347] dark:text-[#f1e9f4]">
+          <h4 className="font-sans text-[13px] font-[830] text-foreground">
             {localizedTitle}
           </h4>
         </div>
 
         {orbText && (
-          <span className="text-[10px] font-bold text-[#7d7284] flex-none">
+          <span className="text-[10px] font-bold text-muted-foreground flex-none">
             {orbText}
           </span>
         )}
@@ -153,12 +147,12 @@ export function SynastryAspectRow({ aspect, onClick }: Props) {
       {/* Human Description & Hint */}
       <div className="pl-[35px] space-y-1">
         {aspect.description && (
-          <p className="text-[12px] leading-[1.4] text-[#7d7284] dark:text-muted-foreground line-clamp-2">
+          <p className="text-[12px] leading-[1.4] text-muted-foreground line-clamp-2">
             {aspect.description}
           </p>
         )}
 
-        <span className="block text-[11px] font-semibold text-[#795a86] dark:text-[#c8a9d6] group-hover:underline">
+        <span className="block text-[11px] font-semibold text-primary group-hover:underline">
           Нажми — подробное значение и примеры
         </span>
       </div>

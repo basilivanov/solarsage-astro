@@ -201,30 +201,30 @@ export function SynastryDetailScreen({ partnerId, onBack }: Props) {
         role="status"
         aria-live="polite"
       >
-        <div className="flex h-16 w-16 items-center justify-center rounded-full bg-[#795a86]/10 text-[#795a86] animate-pulse">
+        <div className="flex h-16 w-16 items-center justify-center rounded-full bg-primary/10 text-primary animate-pulse">
           <Sparkles className="h-8 w-8" />
         </div>
 
         <div className="space-y-1">
-          <h2 className="syn-serif text-[22px] font-semibold text-[#3e3347] dark:text-[#f1e9f4]">
+          <h2 className="syn-serif text-[22px] font-semibold text-foreground">
             Строим карту взаимодействия
           </h2>
-          <p className="text-[13px] text-[#7d7284]">
+          <p className="text-[13px] text-muted-foreground">
             Рассчитываем планеты, аспекты и уникальную динамику пары
           </p>
         </div>
 
         {/* Staged progress items */}
-        <div className="w-full max-w-xs space-y-2.5 text-left text-[13.5px] rounded-[20px] border border-[#e8e0e8] bg-white dark:bg-[#2d2233] p-4 shadow-sm">
-          <div className="flex items-center gap-2.5 text-[#43806d] font-medium">
+        <div className="w-full max-w-xs space-y-2.5 text-left text-[13.5px] rounded-[20px] border border-border/70 bg-card p-4 shadow-sm">
+          <div className="flex items-center gap-2.5 text-(--syn-good-text) font-medium">
             <span>✓</span>
             <span>Сопоставили планеты</span>
           </div>
-          <div className={`flex items-center gap-2.5 ${isCalculating ? "text-[#795a86] font-medium" : "text-[#43806d] font-medium"}`}>
+          <div className={`flex items-center gap-2.5 ${isCalculating ? "text-primary font-medium" : "text-(--syn-good-text) font-medium"}`}>
             <span>{isNarrating ? "✓" : "•"}</span>
             <span>Рассчитываем аспекты</span>
           </div>
-          <div className={`flex items-center gap-2.5 ${isNarrating ? "text-[#795a86] font-medium" : "text-[#7d7284]"}`}>
+          <div className={`flex items-center gap-2.5 ${isNarrating ? "text-primary font-medium" : "text-muted-foreground"}`}>
             <span>•</span>
             <span>Готовим человеческий перевод</span>
           </div>
@@ -239,14 +239,14 @@ export function SynastryDetailScreen({ partnerId, onBack }: Props) {
         <button
           type="button"
           onClick={onBack}
-          className="inline-flex items-center gap-1.5 text-[13px] text-[#7d7284] hover:text-[#3e3347]"
+          className="inline-flex items-center gap-1.5 text-[13px] text-muted-foreground hover:text-foreground transition"
         >
           <ArrowLeft className="h-4 w-4" /> Назад к списку
         </button>
-        <div className="rounded-[18px] border border-destructive/20 bg-destructive/10 p-5 text-center space-y-3" role="alert">
-          <AlertCircle className="mx-auto h-7 w-7 text-destructive" />
+        <div className="rounded-[18px] border border-(--syn-bad)/30 bg-(--syn-bad-bg) p-5 text-center space-y-3" role="alert">
+          <AlertCircle className="mx-auto h-7 w-7 text-(--syn-bad-text)" />
           <h2 className="syn-serif text-[18px] font-semibold text-foreground">Не удалось загрузить отчёт</h2>
-          <p className="text-[13px] text-destructive">{error || "Не удалось загрузить отчёт."}</p>
+          <p className="text-[13px] text-(--syn-bad-text)">{error || "Не удалось загрузить отчёт."}</p>
         </div>
       </div>
     )
@@ -281,17 +281,17 @@ export function SynastryDetailScreen({ partnerId, onBack }: Props) {
 
       {/* 3. INTERACTION MAP (WHEEL & ASPECT LIST) */}
       <section
-        className="mx-4 rounded-[26px] border border-[#e8e0e8] bg-[#fffdf9]/94 dark:bg-[#2d2233]/94 p-[18px] shadow-[0_8px_26px_rgba(73,51,82,0.055)] space-y-4"
+        className="mx-4 rounded-[26px] border border-border/70 bg-card/95 p-[18px] shadow-(--syn-shadow) space-y-4"
         data-testid="synastry-wheel"
       >
         <div className="space-y-0.5">
-          <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#795a86]">
+          <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-primary">
             КАРТА ВЗАИМОДЕЙСТВИЯ
           </span>
-          <h2 className="syn-serif text-[22px] font-semibold text-[#3e3347] dark:text-[#f1e9f4]">
+          <h2 className="syn-serif text-[22px] font-semibold text-foreground">
             Где между вами ток
           </h2>
-          <p className="text-[13px] text-[#7d7284] dark:text-muted-foreground leading-relaxed">
+          <p className="text-[13px] text-muted-foreground leading-relaxed">
             Два кольца — ваши планеты. Зелёные линии поддерживают, жёлтые раскачивают, красные дают трение. Нажми на линию или контакт ниже.
           </p>
         </div>
@@ -326,7 +326,7 @@ export function SynastryDetailScreen({ partnerId, onBack }: Props) {
             aria-expanded={showAllAspects}
             aria-controls="synastry-aspects-list"
             onClick={() => setShowAllAspects(!showAllAspects)}
-            className="flex items-center justify-center gap-1 text-[13px] font-[830] text-[#795a86] hover:underline bg-transparent py-2 w-auto mx-auto border-0 cursor-pointer"
+            className="flex items-center justify-center gap-1 text-[13px] font-[830] text-primary hover:underline bg-transparent py-2 w-auto mx-auto border-0 cursor-pointer"
           >
             {showAllAspects ? (
               <>Скрыть второстепенные аспекты ↑</>

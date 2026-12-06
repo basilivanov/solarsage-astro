@@ -36,7 +36,7 @@ export default function SynastryPage() {
 
   if (selectedPartnerId) {
     return (
-      <div className="mx-auto max-w-xl p-4">
+      <div className="mx-auto min-h-full max-w-xl p-4 syn-ambient-bg">
         <SynastryDetailScreen
           partnerId={selectedPartnerId}
           onBack={() => setSelectedPartnerId(null)}
@@ -46,7 +46,7 @@ export default function SynastryPage() {
   }
 
   return (
-    <div className="mx-auto max-w-xl p-4">
+    <div className="mx-auto min-h-full max-w-xl p-4 syn-ambient-bg">
       <SynastryScreen
         onSelectPartner={(partnerId) => setSelectedPartnerId(partnerId)}
       />

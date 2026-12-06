@@ -33,15 +33,22 @@
 
 type Props = {
   text: string
+  embedded?: boolean
 }
 
 // START_BLOCK: PERSONAL_HOOK
-export function PersonalHook({ text }: Props) {
+export function PersonalHook({ text, embedded = false }: Props) {
   if (!text) return null
 
   return (
-    <blockquote className="rounded-2xl border border-primary/12 bg-gradient-to-br from-primary/[0.04] to-primary/[0.01] px-5 py-4">
-      <p className="font-serif text-[17px] leading-relaxed text-foreground/90">
+    <blockquote
+      className={
+        embedded
+          ? "rounded-2xl bg-primary/[0.045] px-4 py-3.5"
+          : "rounded-2xl border border-primary/12 bg-gradient-to-br from-primary/[0.04] to-primary/[0.01] px-4 py-3.5"
+      }
+    >
+      <p className="font-serif text-[16.5px] leading-[1.6] text-foreground/90">
         {text}
       </p>
     </blockquote>

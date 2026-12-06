@@ -28,6 +28,7 @@ describe("SynastryScreen", () => {
 
     const root = screen.getByTestId("synastry-screen")
     expect(root).toBeDefined()
+    expect(root.getAttribute("style")).toBeNull()
 
     expect(screen.getByTestId("synastry-list-hero")).toBeDefined()
     expect(screen.getByTestId("synastry-search-filters")).toBeDefined()

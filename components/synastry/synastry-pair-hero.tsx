@@ -86,12 +86,12 @@ export function SynastryPairHero({
           type="button"
           aria-label="Назад"
           onClick={onBack}
-          className="flex h-[44px] w-[44px] items-center justify-center rounded-[15px] border border-[#795a86]/16 bg-[#fffdf9]/78 dark:bg-[#2d2233]/78 text-[#3e3347] dark:text-[#f1e9f4] transition active:scale-95 shadow-sm"
+          className="flex h-[44px] w-[44px] items-center justify-center rounded-[15px] border border-primary/20 bg-card/85 text-foreground transition active:scale-95 shadow-sm"
         >
           <ChevronLeft className="h-5 w-5" />
         </button>
 
-        <span className="text-[12px] font-bold uppercase tracking-[0.13em] text-[#3e3347] dark:text-[#f1e9f4]">
+        <span className="text-[12px] font-bold uppercase tracking-[0.13em] text-foreground">
           Совместимость
         </span>
 
@@ -99,24 +99,30 @@ export function SynastryPairHero({
           type="button"
           aria-label="Поделиться (скоро)"
           onClick={() => toast({ title: "Расшаривание заложено, но пока выключено" })}
-          className="flex h-[44px] w-[44px] items-center justify-center rounded-[15px] border border-[#795a86]/16 bg-[#fffdf9]/78 dark:bg-[#2d2233]/78 text-[#7d7284] hover:text-[#3e3347] transition active:scale-95"
+          className="flex h-[44px] w-[44px] items-center justify-center rounded-[15px] border border-primary/20 bg-card/85 text-muted-foreground hover:text-foreground transition active:scale-95"
         >
           <Share2 className="h-4 w-4" />
         </button>
       </div>
 
       {/* Hero Content (Centered) */}
-      <div className="flex flex-col items-center text-center space-y-3 pt-1 pb-2">
+      <div className="relative flex flex-col items-center text-center space-y-3 pt-1 pb-2">
+        {/* Soft radial glow tied to --primary / ambient tokens */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-2 left-1/2 -translate-x-1/2 h-36 w-60 rounded-full blur-2xl syn-pair-glow"
+        />
+
         {/* Overlapping Avatars (74x74, r25, Georgia 29px) */}
-        <div className="flex h-[80px] items-center justify-center relative">
+        <div className="relative z-10 flex h-[80px] items-center justify-center">
           <div
-            className="flex h-[74px] w-[74px] items-center justify-center rounded-[25px] bg-[#f1e9f4] text-[#795a86] syn-serif text-[29px] font-normal shadow-[0_8px_22px_rgba(61,49,74,0.1)] border-[5px] border-[#fbf8f2] dark:border-[#2d2233]"
+            className="flex h-[74px] w-[74px] items-center justify-center rounded-[25px] bg-secondary text-primary syn-serif text-[29px] font-normal shadow-(--syn-shadow) border-[5px] border-background"
             style={{ transform: "translateX(-27px) rotate(-4deg)" }}
           >
             {profile.firstName ? profile.firstName.slice(0, 1).toUpperCase() : "Ты"}
           </div>
           <div
-            className="flex h-[74px] w-[74px] items-center justify-center rounded-[25px] bg-[#3e3347] text-[#f1e9f4] syn-serif text-[29px] font-normal shadow-[0_8px_22px_rgba(61,49,74,0.1)] border-[5px] border-[#fbf8f2] dark:border-[#2d2233]"
+            className="flex h-[74px] w-[74px] items-center justify-center rounded-[25px] bg-foreground text-background syn-serif text-[29px] font-normal shadow-(--syn-shadow) border-[5px] border-background"
             style={{ transform: "translateX(27px) rotate(4deg)" }}
           >
             {partnerName.slice(0, 1).toUpperCase()}
@@ -124,18 +130,18 @@ export function SynastryPairHero({
         </div>
 
         {/* Eyebrow Relation */}
-        <p className="text-[11px] font-extrabold uppercase tracking-[0.12em] text-[#795a86] mb-0">
+        <p className="relative z-10 text-[11px] font-extrabold uppercase tracking-[0.12em] text-primary mb-0">
           {getRelationLabel(relationType).toUpperCase()}
         </p>
 
         {/* H1 Title */}
-        <h1 className="syn-serif text-[34px] font-medium leading-[1.03] tracking-tight text-[#3e3347] dark:text-[#f1e9f4]">
+        <h1 className="relative z-10 syn-serif text-[34px] font-medium leading-[1.03] tracking-tight text-foreground">
           Ты + {partnerName}
         </h1>
 
         {/* Meta Line */}
         {metaLine && (
-          <p className="text-[13px] text-[#7d7284] max-w-[40ch]">
+          <p className="relative z-10 text-[13px] text-muted-foreground max-w-[40ch]">
             {metaLine}
           </p>
         )}
@@ -144,7 +150,7 @@ export function SynastryPairHero({
         {isApproximate && (
           <div
             data-testid="synastry-precision-badge"
-            className="inline-flex items-center gap-1.5 rounded-full bg-[#fbf1de] dark:bg-[#2d261a] border border-[#b07b36]/30 px-3.5 py-1 text-[11.5px] font-medium text-[#b07b36] dark:text-[#d49a4f]"
+            className="relative z-10 inline-flex items-center gap-1.5 rounded-full bg-(--syn-mid-bg) border border-(--syn-mid)/30 px-3.5 py-1 text-[11.5px] font-medium text-(--syn-mid-text)"
           >
             <Info className="h-3.5 w-3.5 flex-none" />
             <span>Примерный расчёт · без ASC и домов партнёра</span>

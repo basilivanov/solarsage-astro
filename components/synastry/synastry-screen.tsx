@@ -103,10 +103,6 @@ export function SynastryScreen({ onSelectPartner }: Props) {
   return (
     <div
       className="space-y-6 pb-20 min-h-screen relative"
-      style={{
-        background:
-          "radial-gradient(circle at 82% -4%, rgba(188, 155, 198, 0.28), transparent 28%), radial-gradient(circle at -10% 16%, rgba(245, 217, 208, 0.38), transparent 24%), #fbf8f2",
-      }}
       data-testid="synastry-screen"
       data-state={stateStr}
     >
@@ -123,10 +119,10 @@ export function SynastryScreen({ onSelectPartner }: Props) {
 
       {/* List Section Header */}
       <div className="flex items-baseline justify-between pt-2 px-4">
-        <h2 className="font-sans text-[20px] font-bold text-[#3e3347] dark:text-[#f1e9f4]">
+        <h2 className="font-sans text-[20px] font-bold text-foreground">
           Твои сравнения
         </h2>
-        <span className="text-[12px] text-[#7d7284]">
+        <span className="text-[12px] text-muted-foreground">
           {filteredPartners.length} из {partners.length}
         </span>
       </div>
@@ -138,9 +134,9 @@ export function SynastryScreen({ onSelectPartner }: Props) {
           <span className="text-[13px] text-muted-foreground">Загружаем список сравнений…</span>
         </div>
       ) : error ? (
-        <div className="rounded-2xl border border-destructive/20 bg-destructive/10 p-5 text-center space-y-3" role="alert">
-          <AlertCircle className="mx-auto h-6 w-6 text-destructive" />
-          <p className="text-[13.5px] text-destructive">{error}</p>
+        <div className="rounded-2xl border border-(--syn-bad)/30 bg-(--syn-bad-bg) p-5 text-center space-y-3" role="alert">
+          <AlertCircle className="mx-auto h-6 w-6 text-(--syn-bad-text)" />
+          <p className="text-[13.5px] text-(--syn-bad-text)">{error}</p>
           <button
             type="button"
             onClick={loadPartners}

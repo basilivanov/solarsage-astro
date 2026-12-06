@@ -30,7 +30,7 @@
 import { useEffect, useState } from "react"
 import { X, AlertCircle } from "lucide-react"
 import { getAspectDrilldown, SynastryApiError, type AspectDrilldownData } from "@/lib/api/synastry"
-import { getToneContactLabel, normalizeSynastryTone } from "./synastry-tone"
+import { getToneBadgeClasses, getToneContactLabel, normalizeSynastryTone } from "./synastry-tone"
 
 type Props = {
   open: boolean
@@ -103,24 +103,24 @@ export function AspectDrilldownSheet({ open, partnerId, aspectId, onClose }: Pro
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[rgba(44,35,48,0.35)] p-0 sm:p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-(--syn-backdrop) backdrop-blur-[2px] p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="aspect-drilldown-title"
       data-testid="aspect-drilldown-sheet"
       data-tone={tone}
     >
-      <div className="relative w-full max-w-lg max-h-[90dvh] flex flex-col rounded-t-[28px] sm:rounded-[28px] bg-[#fbf8f2] dark:bg-[#201826] p-6 shadow-2xl space-y-4 overflow-hidden">
+      <div className="relative w-full max-w-lg max-h-[90dvh] flex flex-col rounded-t-[28px] sm:rounded-[28px] border border-border/70 bg-background p-6 shadow-2xl space-y-4 overflow-hidden">
         {/* Grabber bar */}
-        <div className="mx-auto h-1.5 w-12 rounded-full bg-[#7d7284]/30 flex-none sm:hidden" />
+        <div className="mx-auto h-1.5 w-12 rounded-full bg-muted-foreground/30 flex-none sm:hidden" />
 
         {/* Header: Eyebrow + H2 Tech Signature (exact macro layout) */}
-        <div className="flex items-start justify-between gap-4 border-b border-[#e8e0e8] pb-3 flex-none">
+        <div className="flex items-start justify-between gap-4 border-b border-border/60 pb-3 flex-none">
           <div>
-            <span className="text-[11px] font-extrabold uppercase tracking-[0.14em] text-[#795a86]">
+            <span className="text-[11px] font-extrabold uppercase tracking-[0.14em] text-primary">
               АСТРОЛОГИЧЕСКИЙ КОНТАКТ
             </span>
-            <h2 id="aspect-drilldown-title" className="syn-serif text-[22px] font-medium text-[#3e3347] dark:text-[#f1e9f4] leading-tight">
+            <h2 id="aspect-drilldown-title" className="syn-serif text-[22px] font-medium text-foreground leading-tight">
               {techLine}
             </h2>
           </div>
@@ -128,7 +128,7 @@ export function AspectDrilldownSheet({ open, partnerId, aspectId, onClose }: Pro
             type="button"
             onClick={onClose}
             aria-label="Закрыть"
-            className="flex h-8 w-8 flex-none items-center justify-center rounded-full bg-[#f1e9f4] text-[#3e3347] hover:bg-[#e8e0e8] transition active:scale-95"
+            className="flex h-8 w-8 flex-none items-center justify-center rounded-full bg-secondary text-foreground hover:bg-accent transition active:scale-95"
           >
             <X className="h-4 w-4" />
           </button>
@@ -138,34 +138,28 @@ export function AspectDrilldownSheet({ open, partnerId, aspectId, onClose }: Pro
         <div className="flex-1 overflow-y-auto space-y-5 pr-1">
           {loading ? (
             <div className="flex flex-col items-center justify-center py-12 gap-3" role="status" aria-busy="true">
-              <div className="h-7 w-7 animate-spin rounded-full border-2 border-[#795a86] border-t-transparent" />
-              <span className="text-[13px] text-[#7d7284]">Готовим подробный разбор…</span>
+              <div className="h-7 w-7 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+              <span className="text-[13px] text-muted-foreground">Готовим подробный разбор…</span>
             </div>
           ) : error ? (
-            <div className="rounded-[14px] border border-destructive/20 bg-destructive/10 p-4 text-center space-y-2" role="alert">
-              <AlertCircle className="mx-auto h-6 w-6 text-destructive" />
-              <p className="text-[13px] text-destructive">{error}</p>
+            <div className="rounded-[14px] border border-(--syn-bad)/30 bg-(--syn-bad-bg) p-4 text-center space-y-2" role="alert">
+              <AlertCircle className="mx-auto h-6 w-6 text-(--syn-bad-text)" />
+              <p className="text-[13px] text-(--syn-bad-text)">{error}</p>
             </div>
           ) : data ? (
             <div className="space-y-5 text-[14px] leading-relaxed">
               {/* 1. Hero Summary Card: Tone square + Headline + Meta line (exact macro layout) */}
-              <div className="flex items-center gap-[13px] rounded-[20px] bg-gradient-to-br from-[#f6eef8] to-[#fff8f1] dark:from-[#2a1d2e] dark:to-[#2e241e] p-[14px]">
+              <div className="flex items-center gap-[13px] rounded-[20px] border border-border/40 bg-gradient-to-br from-(--syn-hero-from) to-(--syn-hero-to) p-[14px]">
                 <div
-                  className={`flex h-[50px] w-[50px] flex-none items-center justify-center rounded-[17px] text-[27px] font-[850] ${
-                    tone === "good"
-                      ? "bg-[#eaf5f0] text-[#43806d] dark:bg-[#1c2b25] dark:text-[#63a893]"
-                      : tone === "bad"
-                      ? "bg-[#fae9ec] text-[#a64d59] dark:bg-[#2d1c20] dark:text-[#c96b77]"
-                      : "bg-[#fbf1de] text-[#b07b36] dark:bg-[#2d261a] dark:text-[#d49a4f]"
-                  }`}
+                  className={`flex h-[50px] w-[50px] flex-none items-center justify-center rounded-[17px] text-[27px] font-[850] ${getToneBadgeClasses(tone)}`}
                 >
                   {symbol}
                 </div>
                 <div className="min-w-0 flex-1 space-y-0.5">
-                  <h3 className="font-sans text-[18px] font-bold text-[#3e3347] dark:text-[#f1e9f4] m-0 leading-tight">
+                  <h3 className="font-sans text-[18px] font-bold text-foreground m-0 leading-tight">
                     {headline}
                   </h3>
-                  <div className="text-[11px] text-[#7d7284] dark:text-muted-foreground">
+                  <div className="text-[11px] text-muted-foreground">
                     {kindLabel} {orbStr ? `· ${orbStr}` : ""} · {getToneContactLabel(tone)}
                   </div>
                 </div>
@@ -174,43 +168,43 @@ export function AspectDrilldownSheet({ open, partnerId, aspectId, onClose }: Pro
               {/* 2. What connects (Two Planet Cards .planet-meaning) */}
               {(data.ownerPlanet || data.partnerPlanet) && (
                 <div className="space-y-2">
-                  <h3 className="font-sans text-[11px] font-[850] uppercase tracking-[0.09em] text-[#795a86]">
+                  <h3 className="font-sans text-[11px] font-[850] uppercase tracking-[0.09em] text-primary">
                     ЧТО ИМЕННО СОЕДИНЯЕТСЯ
                   </h3>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {data.ownerPlanet && (
-                      <div className="rounded-[17px] bg-[#f7f2f7] dark:bg-[#2d2233] p-[13px] space-y-1">
-                        <span className="block font-sans text-[9px] font-[850] uppercase tracking-wider text-[#795a86]">
+                      <div className="rounded-[17px] border border-border/50 bg-secondary/75 p-[13px] space-y-1">
+                        <span className="block font-sans text-[9px] font-[850] uppercase tracking-wider text-primary">
                           ТВОЯ КАРТА
                         </span>
                         <div className="flex items-center gap-2">
-                          <span className="syn-serif text-[16px] text-[#3e3347] dark:text-[#f1e9f4]">
+                          <span className="syn-serif text-[16px] text-foreground">
                             {data.ownerPlanet.glyph}
                           </span>
-                          <strong className="text-[14px] font-bold text-[#3e3347] dark:text-[#f1e9f4]">
+                          <strong className="text-[14px] font-bold text-foreground">
                             {data.ownerPlanet.label}
                           </strong>
                         </div>
-                        <p className="text-[11.5px] leading-[1.42] text-[#65596a] dark:text-muted-foreground m-0">
+                        <p className="text-[11.5px] leading-[1.42] text-muted-foreground m-0">
                           {data.ownerPlanet.meaning}
                         </p>
                       </div>
                     )}
 
                     {data.partnerPlanet && (
-                      <div className="rounded-[17px] bg-[#fbf3ed] dark:bg-[#2d261a] p-[13px] space-y-1">
-                        <span className="block font-sans text-[9px] font-[850] uppercase tracking-wider text-[#b07b36]">
+                      <div className="rounded-[17px] border border-(--syn-mid)/20 bg-(--syn-mid-bg)/85 p-[13px] space-y-1">
+                        <span className="block font-sans text-[9px] font-[850] uppercase tracking-wider text-(--syn-mid-text)">
                           КАРТА ПАРТНЁРА
                         </span>
                         <div className="flex items-center gap-2">
-                          <span className="syn-serif text-[16px] text-[#3e3347] dark:text-[#f1e9f4]">
+                          <span className="syn-serif text-[16px] text-foreground">
                             {data.partnerPlanet.glyph}
                           </span>
-                          <strong className="text-[14px] font-bold text-[#3e3347] dark:text-[#f1e9f4]">
+                          <strong className="text-[14px] font-bold text-foreground">
                             {data.partnerPlanet.label}
                           </strong>
                         </div>
-                        <p className="text-[11.5px] leading-[1.42] text-[#65596a] dark:text-muted-foreground m-0">
+                        <p className="text-[11.5px] leading-[1.42] text-muted-foreground m-0">
                           {data.partnerPlanet.meaning}
                         </p>
                       </div>
@@ -222,11 +216,11 @@ export function AspectDrilldownSheet({ open, partnerId, aspectId, onClose }: Pro
               {/* 3. Aspect Mechanics (.meaning-card) */}
               {data.aspectMechanics && (
                 <div className="space-y-1.5">
-                  <h3 className="font-sans text-[11px] font-[850] uppercase tracking-[0.09em] text-[#795a86]">
+                  <h3 className="font-sans text-[11px] font-[850] uppercase tracking-[0.09em] text-primary">
                     КАК РАБОТАЕТ {kindLabel.toUpperCase()}
                   </h3>
-                  <div className="rounded-[17px] border border-[#e8e0e8] bg-white dark:bg-[#2d2233] p-[13px] space-y-1">
-                    <p className="text-[12.5px] leading-[1.5] text-[#5e5262] dark:text-[#d4c8db] m-0">
+                  <div className="rounded-[17px] border border-border/70 bg-card p-[13px] space-y-1">
+                    <p className="text-[12.5px] leading-[1.5] text-foreground/85 m-0">
                       {data.aspectMechanics}
                     </p>
                   </div>
@@ -235,7 +229,7 @@ export function AspectDrilldownSheet({ open, partnerId, aspectId, onClose }: Pro
 
               {/* Explanation / Deep psychological dynamic */}
               {data.explanation && (
-                <div className="rounded-[17px] border border-[#795a86]/20 bg-[#f7f2f7]/50 dark:bg-[#2a1d2e]/50 p-[13px] text-[13px] leading-relaxed syn-serif text-[#3e3347] dark:text-[#f1e9f4]">
+                <div className="rounded-[17px] border border-primary/20 bg-secondary/50 p-[13px] text-[13px] leading-relaxed syn-serif text-foreground">
                   {data.explanation}
                 </div>
               )}
@@ -243,16 +237,16 @@ export function AspectDrilldownSheet({ open, partnerId, aspectId, onClose }: Pro
               {/* 4. Life Scenes (.life-scene) */}
               {data.scenes && data.scenes.length > 0 ? (
                 <div className="space-y-2">
-                  <h3 className="font-sans text-[11px] font-[850] uppercase tracking-[0.09em] text-[#795a86]">
+                  <h3 className="font-sans text-[11px] font-[850] uppercase tracking-[0.09em] text-primary">
                     КАК ЭТО ПРОЯВЛЯЕТСЯ В ЖИЗНИ
                   </h3>
                   <div className="space-y-2">
                     {data.scenes.map((scene, idx) => (
-                      <div key={idx} className="rounded-[16px] bg-[#f8f5f8] dark:bg-[#251b2b] p-[12px] space-y-1">
-                        <strong className="block text-[12px] font-bold text-[#3e3347] dark:text-[#f1e9f4]">
+                      <div key={idx} className="rounded-[16px] border border-border/40 bg-muted/55 p-[12px] space-y-1">
+                        <strong className="block text-[12px] font-bold text-foreground">
                           {scene.title}
                         </strong>
-                        <span className="block text-[12px] leading-[1.45] text-[#65596a] dark:text-[#d4c8db]">
+                        <span className="block text-[12px] leading-[1.45] text-foreground/80">
                           {scene.text}
                         </span>
                       </div>
@@ -261,10 +255,10 @@ export function AspectDrilldownSheet({ open, partnerId, aspectId, onClose }: Pro
                 </div>
               ) : data.scenario ? (
                 <div className="space-y-2">
-                  <h3 className="font-sans text-[11px] font-[850] uppercase tracking-[0.09em] text-[#795a86]">
+                  <h3 className="font-sans text-[11px] font-[850] uppercase tracking-[0.09em] text-primary">
                     КАК ЭТО ПРОЯВЛЯЕТСЯ В ЖИЗНИ
                   </h3>
-                  <div className="rounded-[16px] bg-[#f8f5f8] dark:bg-[#251b2b] p-[12px] text-[12px] leading-[1.45] text-[#65596a] dark:text-[#d4c8db]">
+                  <div className="rounded-[16px] border border-border/40 bg-muted/55 p-[12px] text-[12px] leading-[1.45] text-foreground/80">
                     {data.scenario}
                   </div>
                 </div>
@@ -273,19 +267,19 @@ export function AspectDrilldownSheet({ open, partnerId, aspectId, onClose }: Pro
               {/* 5. Repairs / What helps (.repair-item) */}
               {data.repairs && data.repairs.length > 0 ? (
                 <div className="space-y-2">
-                  <h3 className="font-sans text-[11px] font-[850] uppercase tracking-[0.09em] text-[#795a86]">
+                  <h3 className="font-sans text-[11px] font-[850] uppercase tracking-[0.09em] text-primary">
                     ЧТО ПОМОГАЕТ
                   </h3>
                   <div className="space-y-2">
                     {data.repairs.map((repair, idx) => (
                       <div
                         key={idx}
-                        className="grid grid-cols-[25px_1fr] items-start gap-2.5 rounded-[15px] border border-[#dce9e3] bg-[#f4faf7] dark:bg-[#1a2822] p-[10px]"
+                        className="grid grid-cols-[25px_1fr] items-start gap-2.5 rounded-[15px] border border-(--syn-good)/25 bg-(--syn-good-bg)/80 p-[10px]"
                       >
-                        <span className="flex h-[25px] w-[25px] items-center justify-center rounded-[9px] bg-[#eaf5f0] text-[#43806d] text-[11px] font-[850]">
+                        <span className="flex h-[25px] w-[25px] items-center justify-center rounded-[9px] bg-background/80 text-(--syn-good-text) text-[11px] font-[850]">
                           {idx + 1}
                         </span>
-                        <p className="text-[12px] leading-relaxed text-[#52645d] dark:text-[#9bc9b8] m-0">
+                        <p className="text-[12px] leading-relaxed text-foreground/85 m-0">
                           {repair}
                         </p>
                       </div>
@@ -294,10 +288,10 @@ export function AspectDrilldownSheet({ open, partnerId, aspectId, onClose }: Pro
                 </div>
               ) : data.advice ? (
                 <div className="space-y-2">
-                  <h3 className="font-sans text-[11px] font-[850] uppercase tracking-[0.09em] text-[#795a86]">
+                  <h3 className="font-sans text-[11px] font-[850] uppercase tracking-[0.09em] text-primary">
                     ЧТО ПОМОГАЕТ
                   </h3>
-                  <div className="rounded-[15px] border border-[#dce9e3] bg-[#f4faf7] dark:bg-[#1a2822] p-[10px] text-[12px] leading-relaxed text-[#52645d] dark:text-[#9bc9b8]">
+                  <div className="rounded-[15px] border border-(--syn-good)/25 bg-(--syn-good-bg)/80 p-[10px] text-[12px] leading-relaxed text-foreground/85">
                     {data.advice}
                   </div>
                 </div>
@@ -305,15 +299,15 @@ export function AspectDrilldownSheet({ open, partnerId, aspectId, onClose }: Pro
 
               {/* 6. Not means / Protection from fatalism (.not-means) */}
               {data.notMeans && data.notMeans.length > 0 && (
-                <div className="space-y-2 pt-2 border-t border-[#e8e0e8]">
-                  <h3 className="font-sans text-[11px] font-[850] uppercase tracking-[0.09em] text-[#795a86]">
+                <div className="space-y-2 pt-2 border-t border-border/60">
+                  <h3 className="font-sans text-[11px] font-[850] uppercase tracking-[0.09em] text-primary">
                     ВАЖНО: ЭТО НЕ ОЗНАЧАЕТ
                   </h3>
                   <div className="flex flex-wrap gap-1.5">
                     {data.notMeans.map((item, idx) => (
                       <span
                         key={idx}
-                        className="rounded-full bg-[#f3eff4] dark:bg-[#2d2233] text-[#695d6d] dark:text-[#d4c8db] text-[10px] font-[760] px-[9px] py-[7px]"
+                        className="rounded-full bg-secondary border border-border/40 text-secondary-foreground text-[10px] font-[760] px-[9px] py-[7px]"
                       >
                         {item}
                       </span>
@@ -325,11 +319,11 @@ export function AspectDrilldownSheet({ open, partnerId, aspectId, onClose }: Pro
           ) : null}
         </div>
 
-        {/* Footer CTA: .primary.full plum button */}
+        {/* Footer CTA: .primary.full button */}
         <button
           type="button"
           onClick={onClose}
-          className="w-full h-[50px] rounded-[17px] bg-[#795a86] text-white text-[16px] font-[760] transition active:scale-[0.99] flex-none"
+          className="w-full h-[50px] rounded-[17px] bg-primary text-primary-foreground text-[16px] font-[760] transition active:scale-[0.99] flex-none"
         >
           Понятно
         </button>

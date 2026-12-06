@@ -54,14 +54,14 @@ export function SynastryFeedbackBlock({
 
   return (
     <section
-      className="mx-4 rounded-[26px] border border-[#e8e0e8] bg-[#fffdf9]/94 dark:bg-[#2d2233]/94 p-[18px] shadow-[0_8px_26px_rgba(73,51,82,0.055)] space-y-3"
+      className="mx-4 rounded-[26px] border border-border/70 bg-card/95 p-[18px] shadow-(--syn-shadow) space-y-3"
       data-testid="synastry-feedback"
     >
       <div className="space-y-0.5">
-        <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#795a86]">
+        <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-primary">
           ПРОВЕРКА РЕАЛЬНОСТЬЮ
         </span>
-        <p className="font-sans text-[14px] text-[#3e3347] dark:text-[#f1e9f4]">
+        <p className="font-sans text-[14px] text-foreground">
           Насколько разбор отозвался в вашем личном опыте?
         </p>
       </div>
@@ -78,8 +78,8 @@ export function SynastryFeedbackBlock({
               onClick={() => handleSelect(option)}
               className={`rounded-[14px] border p-[10px_6px] text-[11px] font-[760] transition active:scale-95 text-center ${
                 isSelected
-                  ? "border-[#3e3347] bg-[#3e3347] text-white dark:bg-[#f1e9f4] dark:text-[#3e3347]"
-                  : "border-[#e8e0e8] bg-white text-[#3e3347] dark:bg-[#2d2233] dark:text-[#f1e9f4] dark:border-[#795a86]/30 hover:border-[#795a86]/50"
+                  ? "border-foreground bg-foreground text-background"
+                  : "border-border/70 bg-card text-foreground hover:border-primary/50"
               }`}
             >
               {option.label}
@@ -88,7 +88,7 @@ export function SynastryFeedbackBlock({
         })}
       </div>
 
-      <p className="text-[11.5px] text-[#7d7284] dark:text-muted-foreground text-center italic leading-relaxed m-0 pt-1">
+      <p className="text-[11.5px] text-muted-foreground text-center italic leading-relaxed m-0 pt-1">
         Синастрия описывает астрологические паттерны, а не выносит приговор вашим отношениям.
       </p>
     </section>

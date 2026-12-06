@@ -44,19 +44,19 @@ export function SynastryHouseOverlays({ houseOverlays, houseSystem, isApproximat
     <section className="space-y-3 mx-4" data-testid="synastry-overlays">
       <div className="space-y-0.5">
         <div className="flex items-center justify-between">
-          <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#795a86]">
+          <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-primary">
             НАЛОЖЕНИЕ ДОМОВ
           </span>
           {!isApproximate && (
-            <span className="text-[10px] font-bold text-[#7d7284] uppercase tracking-wider">
+            <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider">
               {systemLabel}
             </span>
           )}
         </div>
-        <h2 className="syn-serif text-[22px] font-semibold text-[#3e3347] dark:text-[#f1e9f4]">
+        <h2 className="syn-serif text-[22px] font-semibold text-foreground">
           Что у кого включается
         </h2>
-        <p className="text-[13px] text-[#7d7284] dark:text-muted-foreground leading-relaxed">
+        <p className="text-[13px] text-muted-foreground leading-relaxed">
           Не просто «планета в доме», а какую часть жизни партнёр реально задевает.
         </p>
       </div>
@@ -64,9 +64,9 @@ export function SynastryHouseOverlays({ houseOverlays, houseSystem, isApproximat
       {isApproximate ? (
         <div
           data-testid="synastry-overlays-approx-notice"
-          className="rounded-[17px] bg-[#f7f2f7] dark:bg-[#2d2233] p-[12px] text-[12px] leading-[1.42] text-[#3e3347] dark:text-[#f1e9f4] space-y-1"
+          className="rounded-[17px] border border-border/50 bg-secondary/75 p-[12px] text-[12px] leading-[1.42] text-foreground space-y-1"
         >
-          <div className="font-bold flex items-center gap-1.5 text-[#795a86]">
+          <div className="font-bold flex items-center gap-1.5 text-primary">
             <Info className="h-4 w-4 flex-none" />
             Дома партнёра не рассчитаны
           </div>
@@ -79,15 +79,15 @@ export function SynastryHouseOverlays({ houseOverlays, houseSystem, isApproximat
           {houseOverlays.map((item, idx) => (
             <div
               key={idx}
-              className="rounded-[17px] bg-[#f7f2f7] dark:bg-[#2d2233] p-[12px] space-y-1 border-0"
+              className="rounded-[17px] border border-border/50 bg-secondary/75 p-[12px] space-y-1"
             >
               {item.tech && (
-                <div className="font-sans text-[11px] font-[850] text-[#795a86] dark:text-[#c8a9d6] uppercase tracking-wide">
+                <div className="font-sans text-[11px] font-[850] text-primary uppercase tracking-wide">
                   {item.tech}
                 </div>
               )}
               {item.text && (
-                <p className="font-sans text-[12px] leading-[1.42] text-[#3e3347] dark:text-[#f1e9f4] m-0">
+                <p className="font-sans text-[12px] leading-[1.42] text-foreground m-0">
                   {item.text}
                 </p>
               )}

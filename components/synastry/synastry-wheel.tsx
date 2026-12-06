@@ -1,7 +1,7 @@
 // ############################################################################
 // AI_HEADER: MODULE_SYNASTRY_WHEEL
 // ROLE: Interactive two-ring SVG interaction wheel for synastry report screen
-// DEPENDENCIES: react, framer-motion, lucide-react, lib/astro/chart-geometry, components/astro/astro-chart-tokens, lib/api/synastry
+// DEPENDENCIES: react, framer-motion, lucide-react, lib/astro/chart-geometry, components/astro/astro-chart-tokens, components/synastry/synastry-tone, lib/api/synastry
 // ############################################################################
 
 // START_MODULE_CONTRACT: M-SYNASTRY-WHEEL
@@ -10,7 +10,7 @@
 //   - components/synastry/synastry-wheel.tsx
 // inputs: ownerPlanets, partnerPlanets, aspects, precision, partnerName, selection, onPlanetSelect, onAspectSelect, onAspectOpen
 // outputs: SynastryWheel TSX render
-// dependencies: lib/astro/chart-geometry, components/astro/astro-chart-tokens, lib/api/synastry
+// dependencies: lib/astro/chart-geometry, components/astro/astro-chart-tokens, components/synastry/synastry-tone, lib/api/synastry
 // side_effects: none
 // emitted_logs: none
 // failure_policy: fallback placeholder if planet data is missing
@@ -38,8 +38,6 @@ import {
   resolveCollisionOffsets,
 } from "@/lib/astro/chart-geometry"
 import {
-  ASPECT_COLORS_BY_TONE,
-  PLANET_COLORS,
   PLANET_MEANINGS,
   PLANET_RU_NAMES,
   PLANET_SYMBOLS,
@@ -47,6 +45,28 @@ import {
   SIGN_RU_NAMES_PREPOSITIONAL,
   SIGN_SYMBOLS,
 } from "@/components/astro/astro-chart-tokens"
+import { getToneDotClass, normalizeSynastryTone } from "./synastry-tone"
+
+const PLANET_VAR_COLORS: Record<string, string> = {
+  Sun: "var(--syn-planet-sun)",
+  Moon: "var(--syn-planet-moon)",
+  Mercury: "var(--syn-planet-mercury)",
+  Venus: "var(--syn-planet-venus)",
+  Mars: "var(--syn-planet-mars)",
+  Jupiter: "var(--syn-planet-jupiter)",
+  Saturn: "var(--syn-planet-saturn)",
+  Uranus: "var(--syn-planet-uranus)",
+  Neptune: "var(--syn-planet-neptune)",
+  Pluto: "var(--syn-planet-pluto)",
+  Ascendant: "var(--primary)",
+  ASC: "var(--primary)",
+}
+
+const ASPECT_VAR_BY_TONE: Record<"good" | "mid" | "bad", string> = {
+  good: "var(--syn-good-text)",
+  mid: "var(--syn-mid-text)",
+  bad: "var(--syn-bad-text)",
+}
 
 export interface SynastryWheelSelection {
   selectedPlanetId: string | null
@@ -187,7 +207,7 @@ export function SynastryWheel({
 
   return (
     <div className="space-y-4" data-testid="synastry-wheel-canvas">
-      <div className="relative w-full max-w-[360px] mx-auto rounded-[24px] bg-gradient-to-b from-[#f1e9f4]/50 to-transparent dark:from-[#2d2233]/40 p-3">
+      <div className="relative w-full max-w-[360px] mx-auto rounded-[24px] bg-gradient-to-b from-secondary/65 via-secondary/20 to-transparent p-3">
         <svg
           viewBox={`0 0 ${size} ${size}`}
           className="w-full h-auto chart-svg-root select-none overflow-visible"
@@ -196,8 +216,9 @@ export function SynastryWheel({
         >
           <defs>
             <radialGradient id="synastry-disk-glow" cx="50%" cy="50%" r="50%">
-              <stop offset="0%" stopColor="#795a86" stopOpacity="0.12" />
-              <stop offset="100%" stopColor="#795a86" stopOpacity="0.0" />
+              <stop offset="0%" stopColor="var(--primary)" stopOpacity="0.16" />
+              <stop offset="65%" stopColor="var(--primary)" stopOpacity="0.05" />
+              <stop offset="100%" stopColor="var(--primary)" stopOpacity="0" />
             </radialGradient>
           </defs>
 
@@ -217,8 +238,8 @@ export function SynastryWheel({
               <g key={sign}>
                 <path
                   d={`${arcPath} L ${center} ${center} Z`}
-                  fill={isEven ? "rgba(121, 90, 134, 0.04)" : "rgba(121, 90, 134, 0.01)"}
-                  stroke="rgba(121, 90, 134, 0.12)"
+                  fill={isEven ? "var(--syn-wheel-sector-even)" : "var(--syn-wheel-sector-odd)"}
+                  stroke="var(--syn-wheel-stroke)"
                   strokeWidth="1"
                 />
                 <text
@@ -235,12 +256,12 @@ export function SynastryWheel({
           })}
 
           {/* Concentric Guide Circles */}
-          <circle cx={center} cy={center} r={zodiacInnerR} fill="none" stroke="rgba(121, 90, 134, 0.2)" strokeWidth="1" />
-          <circle cx={center} cy={center} r={partnerRingR} fill="none" stroke="rgba(121, 90, 134, 0.15)" strokeWidth="1" strokeDasharray="3 3" />
-          <circle cx={center} cy={center} r={ownerRingR} fill="none" stroke="rgba(121, 90, 134, 0.2)" strokeWidth="1" />
+          <circle cx={center} cy={center} r={zodiacInnerR} fill="none" stroke="var(--syn-wheel-stroke)" strokeWidth="1" />
+          <circle cx={center} cy={center} r={partnerRingR} fill="none" stroke="var(--syn-wheel-stroke)" strokeOpacity="0.8" strokeWidth="1" strokeDasharray="3 3" />
+          <circle cx={center} cy={center} r={ownerRingR} fill="none" stroke="var(--syn-wheel-stroke)" strokeWidth="1" />
 
           {/* Center Glow & Title */}
-          <circle cx={center} cy={center} r={55} fill="var(--card)" stroke="rgba(121, 90, 134, 0.25)" strokeWidth="1.5" />
+          <circle cx={center} cy={center} r={55} fill="var(--card)" stroke="var(--syn-wheel-stroke)" strokeWidth="1.5" />
           <text
             x={center}
             y={center - 4}
@@ -276,9 +297,9 @@ export function SynastryWheel({
               (selectedAspectId && !isSelected) ||
               (selectedPlanetId && !isConnectedToSelectedPlanet)
 
-            const strokeColor = ASPECT_COLORS_BY_TONE[asp.tone] || "#b07b36"
+            const strokeColor = ASPECT_VAR_BY_TONE[normalizeSynastryTone(asp.tone)]
             const strokeWidth = isSelected ? 3.5 : isConnectedToSelectedPlanet ? 2.5 : 1.8
-            const opacity = isSelected ? 1.0 : isConnectedToSelectedPlanet ? 0.9 : isDimmed ? 0.08 : 0.55
+            const opacity = isSelected ? 1.0 : isConnectedToSelectedPlanet ? 0.9 : isDimmed ? 0.08 : 0.78
 
             const opNameRu = PLANET_RU_NAMES[ownerNode.planet] || PLANET_RU_NAMES[ownerPlanetName] || ownerPlanetName
             const ppNameRu = PLANET_RU_NAMES[partnerNode.planet] || PLANET_RU_NAMES[partnerPlanetName] || partnerPlanetName
@@ -337,7 +358,7 @@ export function SynastryWheel({
               aspects.some(
                 (a) => a.id === selectedAspectId && (a.ownerPlanetKey === node.id || a.partnerPlanetKey === node.id)
               )
-            const color = PLANET_COLORS[node.planet] || "#795a86"
+            const color = PLANET_VAR_COLORS[node.planet] || "var(--primary)"
             const glyph = PLANET_SYMBOLS[node.planet] || node.planet.slice(0, 2)
             const pRu = PLANET_RU_NAMES[node.planet] || node.planet
             const sRuPrep = SIGN_RU_NAMES_PREPOSITIONAL[node.sign || ""] || node.sign || ""
@@ -395,7 +416,7 @@ export function SynastryWheel({
               aspects.some(
                 (a) => a.id === selectedAspectId && (a.ownerPlanetKey === node.id || a.partnerPlanetKey === node.id)
               )
-            const color = PLANET_COLORS[node.planet] || "#3e3347"
+            const color = PLANET_VAR_COLORS[node.planet] || "var(--foreground)"
             const glyph = PLANET_SYMBOLS[node.planet] || node.planet.slice(0, 2)
             const pRu = PLANET_RU_NAMES[node.planet] || node.planet
             const sRuPrep = SIGN_RU_NAMES_PREPOSITIONAL[node.sign || ""] || node.sign || ""
@@ -449,9 +470,9 @@ export function SynastryWheel({
 
         {/* Legend */}
         <div className="flex items-center justify-center gap-4 text-[11px] text-muted-foreground pt-2">
-          <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-[#43806d]" /> поддержка</span>
-          <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-[#b07b36]" /> неоднозначно</span>
-          <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-[#a64d59]" /> напряжение</span>
+          <span className="flex items-center gap-1.5"><span className={`h-2 w-2 rounded-full ${getToneDotClass("good")}`} /> поддержка</span>
+          <span className="flex items-center gap-1.5"><span className={`h-2 w-2 rounded-full ${getToneDotClass("mid")}`} /> неоднозначно</span>
+          <span className="flex items-center gap-1.5"><span className={`h-2 w-2 rounded-full ${getToneDotClass("bad")}`} /> напряжение</span>
         </div>
       </div>
 
@@ -499,8 +520,8 @@ export function SynastryWheel({
             </p>
 
             {isApproximate && selectedNode.owner === "partner" && !selectedNode.houseReliable && (
-              <div className="flex items-center gap-1 text-[11px] text-amber-800 dark:text-amber-200 italic pt-1">
-                <Info className="h-3 w-3 flex-none" />
+              <div className="inline-flex items-center gap-1.5 rounded-full bg-(--syn-mid-bg) px-2.5 py-1 text-[11px] italic text-foreground/80">
+                <Info className="h-3 w-3 flex-none text-(--syn-mid-text)" />
                 <span>Дом партнёра не рассчитан (время неизвестно)</span>
               </div>
             )}

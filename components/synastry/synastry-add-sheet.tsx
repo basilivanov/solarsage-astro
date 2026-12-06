@@ -115,23 +115,23 @@ export function SynastryAddSheet({ open, onClose, onSuccess }: Props) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[rgba(44,35,48,0.35)] p-0 sm:p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-(--syn-backdrop) backdrop-blur-[2px] p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="synastry-add-title"
       data-testid="synastry-add-sheet"
     >
-      <div className="relative w-full max-w-md max-h-[92dvh] overflow-y-auto rounded-t-[28px] sm:rounded-[28px] bg-[#fbf8f2] dark:bg-[#201826] p-[20px_18px_max(22px,env(safe-area-inset-bottom))] shadow-2xl space-y-4">
+      <div className="relative w-full max-w-md max-h-[92dvh] overflow-y-auto rounded-t-[28px] sm:rounded-[28px] border border-border/70 bg-background p-[20px_18px_max(22px,env(safe-area-inset-bottom))] shadow-2xl space-y-4">
         {/* Grabber bar */}
-        <div className="mx-auto h-1.5 w-12 rounded-full bg-[#7d7284]/30 flex-none sm:hidden" />
+        <div className="mx-auto h-1.5 w-12 rounded-full bg-muted-foreground/30 flex-none sm:hidden" />
 
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-[#e8e0e8] pb-3">
+        <div className="flex items-center justify-between border-b border-border/60 pb-3">
           <div>
-            <span className="text-[11px] font-extrabold uppercase tracking-[0.14em] text-[#795a86]">
+            <span className="text-[11px] font-extrabold uppercase tracking-[0.14em] text-primary">
               НОВОЕ СРАВНЕНИЕ
             </span>
-            <h2 id="synastry-add-title" className="syn-serif text-[24px] font-medium text-[#3e3347] dark:text-[#f1e9f4]">
+            <h2 id="synastry-add-title" className="syn-serif text-[24px] font-medium text-foreground">
               Добавить человека
             </h2>
           </div>
@@ -139,7 +139,7 @@ export function SynastryAddSheet({ open, onClose, onSuccess }: Props) {
             type="button"
             onClick={onClose}
             aria-label="Закрыть"
-            className="flex h-8 w-8 items-center justify-center rounded-full bg-[#f1e9f4] text-[#3e3347] hover:bg-[#e8e0e8] transition active:scale-95"
+            className="flex h-8 w-8 items-center justify-center rounded-full bg-secondary text-foreground hover:bg-accent transition active:scale-95"
           >
             <X className="h-4 w-4" />
           </button>
@@ -147,7 +147,7 @@ export function SynastryAddSheet({ open, onClose, onSuccess }: Props) {
 
         {/* Error Alert */}
         {error && (
-          <div className="rounded-[14px] border border-destructive/20 bg-destructive/10 p-3 flex items-center gap-2 text-[13px] text-destructive" role="alert">
+          <div className="rounded-[14px] border border-(--syn-bad)/30 bg-(--syn-bad-bg) p-3 flex items-center gap-2 text-[13px] text-(--syn-bad-text)" role="alert">
             <AlertCircle className="h-4 w-4 flex-none" />
             <span>{error}</span>
           </div>
@@ -157,7 +157,7 @@ export function SynastryAddSheet({ open, onClose, onSuccess }: Props) {
         <form onSubmit={handleSubmit} className="space-y-4">
           {/* Name */}
           <div className="space-y-1.5">
-            <label htmlFor="partner-name" className="block text-[11px] font-[800] text-[#3e3347] dark:text-[#f1e9f4]">
+            <label htmlFor="partner-name" className="block text-[11px] font-[800] text-foreground">
               Имя
             </label>
             <input
@@ -167,20 +167,20 @@ export function SynastryAddSheet({ open, onClose, onSuccess }: Props) {
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="Например: Максим"
-              className="w-full h-[46px] rounded-[14px] border border-[#e8e0e8] bg-white dark:bg-[#2d2233] px-[13px] text-[14px] text-[#3e3347] dark:text-[#f1e9f4] focus:border-[#795a86] focus:outline-none"
+              className="w-full h-[46px] rounded-[14px] border border-border/70 bg-card px-[13px] text-[14px] text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
             />
           </div>
 
           {/* Relation type */}
           <div className="space-y-1.5">
-            <label htmlFor="partner-relation" className="block text-[11px] font-[800] text-[#3e3347] dark:text-[#f1e9f4]">
+            <label htmlFor="partner-relation" className="block text-[11px] font-[800] text-foreground">
               Тип связи
             </label>
             <select
               id="partner-relation"
               value={relation}
               onChange={(e) => setRelation(e.target.value)}
-              className="w-full h-[46px] rounded-[14px] border border-[#e8e0e8] bg-white dark:bg-[#2d2233] px-[13px] text-[14px] text-[#3e3347] dark:text-[#f1e9f4] focus:border-[#795a86] focus:outline-none"
+              className="w-full h-[46px] rounded-[14px] border border-border/70 bg-card px-[13px] text-[14px] text-foreground [color-scheme:light] dark:[color-scheme:dark] focus:border-primary focus:outline-none"
             >
               <option value="romantic">Романтическая (пара)</option>
               <option value="friend">Друг / Подруга</option>
@@ -191,7 +191,7 @@ export function SynastryAddSheet({ open, onClose, onSuccess }: Props) {
 
           {/* Birth date + time in ONE row with ONE label */}
           <div className="space-y-1.5">
-            <label htmlFor="partner-birth-date" className="block text-[11px] font-[800] text-[#3e3347] dark:text-[#f1e9f4]">
+            <label htmlFor="partner-birth-date" className="block text-[11px] font-[800] text-foreground">
               Дата и время рождения
             </label>
             <div className="grid grid-cols-[1.2fr_0.8fr] gap-[8px]">
@@ -201,7 +201,7 @@ export function SynastryAddSheet({ open, onClose, onSuccess }: Props) {
                 required
                 value={birthDate}
                 onChange={(e) => setBirthDate(e.target.value)}
-                className="w-full h-[46px] rounded-[14px] border border-[#e8e0e8] bg-white dark:bg-[#2d2233] px-[13px] text-[14px] text-[#3e3347] dark:text-[#f1e9f4] focus:border-[#795a86] focus:outline-none"
+                className="w-full h-[46px] rounded-[14px] border border-border/70 bg-card px-[13px] text-[14px] text-foreground [color-scheme:light] dark:[color-scheme:dark] focus:border-primary focus:outline-none"
               />
               <input
                 id="partner-birth-time"
@@ -210,7 +210,7 @@ export function SynastryAddSheet({ open, onClose, onSuccess }: Props) {
                 disabled={unknownTime}
                 value={birthTime}
                 onChange={(e) => setBirthTime(e.target.value)}
-                className="w-full h-[46px] rounded-[14px] border border-[#e8e0e8] bg-white dark:bg-[#2d2233] px-[13px] text-[14px] text-[#3e3347] dark:text-[#f1e9f4] focus:border-[#795a86] focus:outline-none disabled:opacity-40 disabled:cursor-not-allowed"
+                className="w-full h-[46px] rounded-[14px] border border-border/70 bg-card px-[13px] text-[14px] text-foreground [color-scheme:light] dark:[color-scheme:dark] focus:border-primary focus:outline-none disabled:opacity-40 disabled:cursor-not-allowed"
               />
             </div>
           </div>
@@ -218,10 +218,10 @@ export function SynastryAddSheet({ open, onClose, onSuccess }: Props) {
           {/* Unknown time switch row */}
           <div className="flex items-center justify-between gap-3 pt-1">
             <div>
-              <span className="block text-[13px] font-[760] text-[#3e3347] dark:text-[#f1e9f4]">
+              <span className="block text-[13px] font-[760] text-foreground">
                 Точное время неизвестно
               </span>
-              <span className="block text-[11px] text-[#7d7284] dark:text-muted-foreground">
+              <span className="block text-[11px] text-muted-foreground">
                 Можно построить синастрию и без него
               </span>
             </div>
@@ -231,12 +231,14 @@ export function SynastryAddSheet({ open, onClose, onSuccess }: Props) {
               aria-checked={unknownTime}
               onClick={handleToggleUnknownTime}
               className={`relative inline-flex h-6 w-11 flex-none items-center rounded-full transition-colors ${
-                unknownTime ? "bg-[#3e3347]" : "bg-[#e8e0e8]"
+                unknownTime ? "bg-primary" : "bg-border"
               }`}
             >
               <span
-                className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                  unknownTime ? "translate-x-6" : "translate-x-1"
+                className={`inline-block h-4 w-4 transform rounded-full transition-transform ${
+                  unknownTime
+                    ? "translate-x-6 bg-primary-foreground"
+                    : "translate-x-1 bg-card dark:bg-foreground"
                 }`}
               />
             </button>
@@ -244,7 +246,7 @@ export function SynastryAddSheet({ open, onClose, onSuccess }: Props) {
 
           {/* Precision note ALWAYS visible */}
           {unknownTime ? (
-            <div className="rounded-[14px] border border-[#e9d6b5] bg-[#fbf1de] p-3 text-[12px] text-[#b07b36] space-y-1">
+            <div className="rounded-[14px] border border-(--syn-mid)/30 bg-(--syn-mid-bg) p-3 text-[12px] text-(--syn-mid-text) space-y-1">
               <div className="font-semibold flex items-center gap-1.5">
                 <Info className="h-4 w-4 flex-none" />
                 Примерный расчёт: без ASC и домов партнёра
@@ -254,7 +256,7 @@ export function SynastryAddSheet({ open, onClose, onSuccess }: Props) {
               </p>
             </div>
           ) : (
-            <div className="rounded-[14px] border border-[#d2e8de] bg-[#eaf5f0] p-3 text-[12px] text-[#43806d] space-y-1">
+            <div className="rounded-[14px] border border-(--syn-good)/25 bg-(--syn-good-bg) p-3 text-[12px] text-(--syn-good-text) space-y-1">
               <div className="font-semibold flex items-center gap-1.5">
                 <Info className="h-4 w-4 flex-none" />
                 Точный расчёт: аспекты, ASC и наложение домов
@@ -264,7 +266,7 @@ export function SynastryAddSheet({ open, onClose, onSuccess }: Props) {
 
           {/* Birth city */}
           <div className="space-y-1.5">
-            <label className="block text-[11px] font-[800] text-[#3e3347] dark:text-[#f1e9f4]">
+            <label className="block text-[11px] font-[800] text-foreground">
               Место рождения
             </label>
             <CityPicker
@@ -280,7 +282,7 @@ export function SynastryAddSheet({ open, onClose, onSuccess }: Props) {
               type="submit"
               disabled={loading}
               aria-busy={loading}
-              className="w-full h-[50px] rounded-[17px] bg-[#3e3347] text-white font-[760] text-[16px] flex items-center justify-center transition active:scale-[0.99] disabled:opacity-50"
+              className="w-full h-[50px] rounded-[17px] bg-primary text-primary-foreground font-[760] text-[16px] flex items-center justify-center transition active:scale-[0.99] disabled:opacity-50"
             >
               {loading ? "Сохраняем данные…" : "Построить синастрию"}
             </button>

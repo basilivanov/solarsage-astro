@@ -38,8 +38,8 @@ export function SynastryListHero({ onAddClick }: Props) {
         data-testid="synastry-brand-topbar"
         className="flex h-[58px] items-center justify-between pt-[max(10px,env(safe-area-inset-top))] px-4"
       >
-        <div className="flex items-center gap-2 text-[12px] font-extrabold uppercase tracking-[0.13em] text-[#3e3347] dark:text-[#f1e9f4]">
-          <span className="flex h-[25px] w-[25px] items-center justify-center rounded-full bg-[#795a86] text-white text-[13px]">
+        <div className="flex items-center gap-2 text-[12px] font-extrabold uppercase tracking-[0.13em] text-foreground">
+          <span className="flex h-[25px] w-[25px] items-center justify-center rounded-full bg-primary text-primary-foreground text-[13px]">
             ✦
           </span>
           Solar Sage
@@ -50,7 +50,7 @@ export function SynastryListHero({ onAddClick }: Props) {
           disabled
           aria-disabled="true"
           aria-label="О синастрии"
-          className="flex h-[44px] w-[44px] items-center justify-center rounded-[15px] border border-[#795a86]/16 bg-[#fffdf9]/78 dark:bg-[#2d2233]/78 text-[#3e3347] dark:text-[#f1e9f4] font-serif text-[15px] cursor-not-allowed opacity-80"
+          className="flex h-[44px] w-[44px] items-center justify-center rounded-[15px] border border-primary/20 bg-card/85 text-foreground font-serif text-[15px] cursor-not-allowed opacity-80"
         >
           i
         </button>
@@ -59,15 +59,15 @@ export function SynastryListHero({ onAddClick }: Props) {
       {/* Hero Section */}
       <section className="px-4 space-y-4" data-testid="synastry-list-hero">
         <div>
-          <p className="mb-2 text-[11px] font-extrabold uppercase tracking-[0.12em] text-[#795a86]">
+          <p className="mb-2 text-[11px] font-extrabold uppercase tracking-[0.12em] text-primary">
             СИНАСТРИЯ
           </p>
-          <h1 className="syn-serif text-[40px] font-medium leading-[0.98] tracking-[-0.035em] mb-3.5 text-[#3e3347] dark:text-[#f1e9f4]">
+          <h1 className="syn-serif text-[40px] font-medium leading-[0.98] tracking-[-0.035em] mb-3.5 text-foreground">
             Кто тебе<br />подходит?
           </h1>
         </div>
 
-        <p className="text-[15px] leading-[1.55] text-[#7d7284] dark:text-muted-foreground mb-5">
+        <p className="text-[15px] leading-[1.55] text-muted-foreground mb-5">
           Сначала — понятный вывод. Внутри каждого сравнения — полное астрологическое «мясо»: аспекты, орбисы, наложение домов и человеческий перевод.
         </p>
 
@@ -75,7 +75,7 @@ export function SynastryListHero({ onAddClick }: Props) {
           type="button"
           onClick={onAddClick}
           data-testid="synastry-add-btn"
-          className="w-full rounded-[17px] bg-[#795a86] text-white px-[18px] py-[15px] text-[16px] font-[760] flex items-center justify-center gap-2 transition active:scale-[0.99] shadow-none hover:opacity-95"
+          className="w-full rounded-[17px] bg-primary text-primary-foreground px-[18px] py-[15px] text-[16px] font-[760] flex items-center justify-center gap-2 transition active:scale-[0.99] shadow-none hover:opacity-95"
         >
           ＋ Добавить человека
         </button>

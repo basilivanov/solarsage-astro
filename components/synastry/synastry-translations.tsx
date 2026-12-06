@@ -26,7 +26,7 @@
 "use client"
 
 import type { SynastryTranslation } from "@/lib/api/synastry"
-import { localizeTechSignature, normalizeSynastryTone } from "./synastry-tone"
+import { getToneDotClass, localizeTechSignature, normalizeSynastryTone } from "./synastry-tone"
 
 type Props = {
   translations: SynastryTranslation[]
@@ -40,13 +40,13 @@ export function SynastryTranslations({ translations, onOpenAspect }: Props) {
   return (
     <section className="space-y-3 mx-4" data-testid="synastry-translations">
       <div className="space-y-0.5">
-        <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#795a86]">
+        <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-primary">
           ЧЕЛОВЕЧЕСКИЙ ПЕРЕВОД
         </span>
-        <h2 className="syn-serif text-[22px] font-semibold text-[#3e3347] dark:text-[#f1e9f4]">
+        <h2 className="syn-serif text-[22px] font-semibold text-foreground">
           Что это делает с вами
         </h2>
-        <p className="text-[13px] text-[#7d7284] dark:text-muted-foreground leading-relaxed">
+        <p className="text-[13px] text-muted-foreground leading-relaxed">
           Астрологическая причина → узнаваемое поведение → конкретная сцена. Никакой простыни.
         </p>
       </div>
@@ -59,21 +59,15 @@ export function SynastryTranslations({ translations, onOpenAspect }: Props) {
           return (
             <div
               key={idx}
-              className="rounded-[18px] border border-[#e8e0e8] bg-white dark:bg-[#2d2233] p-[14px] space-y-2.5 shadow-sm"
+              className="rounded-[18px] border border-border/70 bg-card p-[14px] space-y-2.5 shadow-(--syn-shadow)"
             >
               {/* Header row: tone dot + H3 + tech signature drilldown link */}
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   <span
-                    className={`h-2.5 w-2.5 rounded-full flex-none ${
-                      tone === "good"
-                        ? "bg-[#43806d]"
-                        : tone === "bad"
-                        ? "bg-[#a64d59]"
-                        : "bg-[#b07b36]"
-                    }`}
+                    className={`h-2.5 w-2.5 rounded-full flex-none ${getToneDotClass(tone)}`}
                   />
-                  <h3 className="font-sans text-[15px] font-bold text-[#3e3347] dark:text-[#f1e9f4] leading-snug">
+                  <h3 className="font-sans text-[15px] font-bold text-foreground leading-snug">
                     {item.title}
                   </h3>
                 </div>
@@ -82,12 +76,12 @@ export function SynastryTranslations({ translations, onOpenAspect }: Props) {
                   <button
                     type="button"
                     onClick={() => onOpenAspect(aspectId)}
-                    className="text-[10px] font-bold text-[#7d7284] underline decoration-dotted hover:text-[#795a86] transition flex-none"
+                    className="text-[10px] font-bold text-muted-foreground underline decoration-dotted hover:text-primary transition flex-none"
                   >
                     {localizeTechSignature(item.tech)} · что значит?
                   </button>
                 ) : item.tech ? (
-                  <span className="text-[10px] font-bold text-[#7d7284] flex-none">
+                  <span className="text-[10px] font-bold text-muted-foreground flex-none">
                     {localizeTechSignature(item.tech)}
                   </span>
                 ) : null}
@@ -95,14 +89,14 @@ export function SynastryTranslations({ translations, onOpenAspect }: Props) {
 
               {/* Main translation text */}
               {item.text && (
-                <p className="text-[13px] leading-[1.46] text-[#3e3347] dark:text-foreground/90 m-0">
+                <p className="text-[13px] leading-[1.46] text-foreground/90 m-0">
                   {item.text}
                 </p>
               )}
 
               {/* Life Scene box */}
               {item.scene && (
-                <div className="rounded-[12px] bg-[#f8f5f8] dark:bg-[#251b2b] px-[10px] py-[9px] text-[12px] leading-[1.42] text-[#65596a] dark:text-[#d4c8db] font-sans">
+                <div className="rounded-[12px] border border-border/40 bg-muted/55 px-[10px] py-[9px] text-[12px] leading-[1.42] text-foreground/80 font-sans">
                   <strong>Сцена:</strong> {item.scene}
                 </div>
               )}

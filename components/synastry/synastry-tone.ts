@@ -19,11 +19,14 @@
 // START_MODULE_MAP: M-SYNASTRY-TONE
 // public_entrypoints:
 //   - normalizeSynastryTone
+//   - getToneBadgeClasses
+//   - getToneDotClass
 //   - getToneStatusLabel
 //   - getToneCounterLabel
 //   - getRelationLabel
 // semantic_blocks: none
-// owned_tests: none
+// owned_tests:
+//   - __tests__/synastry/synastry-tone.test.ts
 // END_MODULE_MAP: M-SYNASTRY-TONE
 
 export type NormalizedSynastryTone = "good" | "mid" | "bad"
@@ -33,6 +36,30 @@ export function normalizeSynastryTone(value: string | null | undefined): Normali
   if (["good", "supportive", "harmony"].includes(str)) return "good"
   if (["bad", "tense", "tension"].includes(str)) return "bad"
   return "mid"
+}
+
+export function getToneBadgeClasses(tone: NormalizedSynastryTone): string {
+  switch (tone) {
+    case "good":
+      return "bg-(--syn-good-bg) text-(--syn-good-text)"
+    case "bad":
+      return "bg-(--syn-bad-bg) text-(--syn-bad-text)"
+    case "mid":
+    default:
+      return "bg-(--syn-mid-bg) text-(--syn-mid-text)"
+  }
+}
+
+export function getToneDotClass(tone: NormalizedSynastryTone): string {
+  switch (tone) {
+    case "good":
+      return "bg-(--syn-good)"
+    case "bad":
+      return "bg-(--syn-bad)"
+    case "mid":
+    default:
+      return "bg-(--syn-mid)"
+  }
 }
 
 export function getToneContactLabel(tone: NormalizedSynastryTone): string {

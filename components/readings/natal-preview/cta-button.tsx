@@ -43,6 +43,7 @@ type Props = {
   errorMessage?: string | null
   onClick?: () => void
   disabled?: boolean
+  isCosmogram?: boolean
 }
 
 // START_BLOCK: CTA_BUTTON
@@ -53,6 +54,7 @@ export function CtaButton({
   errorMessage = null,
   onClick,
   disabled = false,
+  isCosmogram = false,
 }: Props) {
   const price = Math.round(priceKopecks / 100)
   const isDisabled = disabled || busy
@@ -65,7 +67,9 @@ export function CtaButton({
         : `Полный отчёт за ${price} ₽`
   const description = disabled
     ? "Оплата и доступ откроются после подключения выдачи."
-    : "Разбор по точным данным рождения · 13 разделов"
+    : isCosmogram
+      ? "Расчёт без точного времени рождения · Полный разбор карты"
+      : "Разбор по точным данным рождения · Полный разбор карты"
 
   return (
     <div className="space-y-3">
@@ -76,11 +80,11 @@ export function CtaButton({
         aria-disabled={isDisabled}
         data-testid="natal-full-report-cta-button"
         data-state={busy ? "busy" : disabled ? "disabled" : "ready"}
-        className="group relative w-full overflow-hidden rounded-2xl bg-primary px-4 py-4 text-center transition active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-55 disabled:active:scale-100"
+        className="group relative w-full overflow-hidden rounded-2xl bg-primary px-4 py-4 text-center shadow-sm transition hover:brightness-[1.03] active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-55 disabled:shadow-none disabled:hover:brightness-100 disabled:active:scale-100"
       >
         <div className="absolute inset-0 bg-gradient-to-r from-primary to-primary/90" />
         <div className="relative flex items-center justify-center gap-2">
-          <Sparkles className="h-4 w-4 text-primary-foreground/80" />
+          <Sparkles className="h-4 w-4 text-primary-foreground/85" aria-hidden="true" />
           <span className="text-[16px] font-semibold text-primary-foreground">
             {label}
           </span>

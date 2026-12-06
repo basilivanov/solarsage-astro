@@ -39,35 +39,22 @@ type Props = {
 
 // START_BLOCK: CALCULATION_DEPTH
 export function CalculationDepth({ stats }: Props) {
+  const scopeText =
+    stats.housesCount > 0
+      ? "планеты и дома · аспекты и сферы"
+      : "планеты и знаки · аспекты и сферы"
+
   return (
-    <section className="rounded-2xl border border-border/50 bg-card px-4 py-3.5">
-      <div className="text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
-        Глубина расчёта
-      </div>
+    <p className="flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 px-2 text-center text-[11.5px] leading-relaxed text-muted-foreground">
+      <span className="inline-block h-1.5 w-1.5 flex-none rounded-full bg-primary/55" aria-hidden="true" />
       {stats.displayLabel ? (
-        <p className="mt-1.5 text-[14px] font-medium text-foreground">
-          {stats.displayLabel}
-        </p>
+        <>
+          <span className="font-medium text-foreground/80">{stats.displayLabel}</span>
+          <span aria-hidden="true" className="text-muted-foreground/50">·</span>
+        </>
       ) : null}
-      <ul className="mt-2 space-y-1.5">
-        <li className="flex items-center gap-2 text-[12.5px] text-foreground/75">
-          <span className="h-1 w-1 rounded-full bg-primary/50 flex-none" />
-          {stats.housesCount > 0 ? "планеты и дома" : "планеты и знаки"}
-        </li>
-        <li className="flex items-center gap-2 text-[12.5px] text-foreground/75">
-          <span className="h-1 w-1 rounded-full bg-primary/50 flex-none" />
-          аспекты и акценты карты
-        </li>
-        <li className="flex items-center gap-2 text-[12.5px] text-foreground/75">
-          <span className="h-1 w-1 rounded-full bg-primary/50 flex-none" />
-          приоритетные жизненные сферы
-        </li>
-        <li className="flex items-center gap-2 text-[12.5px] text-foreground/75">
-          <span className="h-1 w-1 rounded-full bg-primary/50 flex-none" />
-          сильные и напряжённые зоны
-        </li>
-      </ul>
-    </section>
+      <span>{scopeText}</span>
+    </p>
   )
 }
 // END_BLOCK: CALCULATION_DEPTH

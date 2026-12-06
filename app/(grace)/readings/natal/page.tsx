@@ -26,14 +26,14 @@
 // semantic_blocks:
 //   - PREVIEW_LOAD: fetch and classify preview result.
 //   - STATE_ATTRIBUTES: expose stable screen state contract.
-//   - READY_COMPOSITION: render hero, insights, chart, spheres, planets, locked chapters and CTA.
+//   - READY_COMPOSITION: render 3 visual acts (signature+wheel, dominance, full offer) and sticky CTA.
 // owned_tests:
 //   - __tests__/natal/natal-component-states.test.tsx
 //   - __tests__/natal/natal-no-english.test.tsx
 // END_MODULE_MAP: M-APP-NATAL-PREVIEW-PAGE
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { ChevronLeft } from "lucide-react"
@@ -51,6 +51,7 @@ import { PlanetsRow } from "@/components/readings/natal-preview/planets-row"
 import { ProfileIncompleteCard } from "@/components/readings/natal-preview/profile-incomplete-card"
 import { SalesBullets } from "@/components/readings/natal-preview/sales-bullets"
 import { SpheresStrip } from "@/components/readings/natal-preview/spheres-strip"
+import { StickyCta } from "@/components/readings/natal-preview/sticky-cta"
 import { fetchNatalPreview } from "@/lib/api/natal"
 import { PaymentApiError, paymentErrorMessage, startPurchase } from "@/lib/api/payment"
 import {
@@ -75,6 +76,10 @@ export default function NatalReadingPage() {
   const [state, setState] = useState<State>({ status: "loading" })
   const [ctaPhase, setCtaPhase] = useState<CtaPhase>("idle")
   const [ctaError, setCtaError] = useState<string | null>(null)
+  const [isMainCtaVisible, setIsMainCtaVisible] = useState(true)
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null)
+  const mainCtaRef = useRef<HTMLDivElement | null>(null)
+  const ctaInFlightRef = useRef(false)
 
   const load = useCallback(async () => {
     setState({ status: "loading" })
@@ -94,6 +99,43 @@ export default function NatalReadingPage() {
     void load()
   }, [load])
 
+  const isActionableCta =
+    state.status === "ready" &&
+    (state.data.fullReportAvailable || state.data.fullReportPurchasable)
+
+  useEffect(() => {
+    if (!isActionableCta || typeof IntersectionObserver === "undefined") {
+      setIsMainCtaVisible(true)
+      return
+    }
+    const target = mainCtaRef.current
+    if (!target) return
+    const observeTarget =
+      target.querySelector<HTMLElement>('[data-testid="natal-full-report-cta-button"]') ?? target
+
+    const scrollEl = scrollContainerRef.current
+    const useContainerRoot = Boolean(
+      scrollEl &&
+        scrollEl.clientHeight > 0 &&
+        (scrollEl.scrollHeight > scrollEl.clientHeight || scrollEl.clientHeight < window.innerHeight),
+    )
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[entries.length - 1]
+        if (entry) {
+          setIsMainCtaVisible(entry.isIntersecting)
+        }
+      },
+      {
+        root: useContainerRoot ? scrollEl : null,
+        rootMargin: "0px 0px -60px 0px",
+        threshold: 0.5,
+      },
+    )
+    observer.observe(observeTarget)
+    return () => observer.disconnect()
+  }, [isActionableCta, state.status])
+
   // START_BLOCK: NATAL_CTA_PURCHASE_FLOW
   // Real YooKassa flow: a READY report navigates to it directly; otherwise
   // start the purchase, open the provider checkout Telegram-safe and let the
@@ -105,6 +147,8 @@ export default function NatalReadingPage() {
       router.push(GENERATING_PATH)
       return
     }
+    if (!state.data.fullReportPurchasable || ctaInFlightRef.current) return
+    ctaInFlightRef.current = true
     setCtaPhase("starting")
     setCtaError(null)
     try {
@@ -120,6 +164,7 @@ export default function NatalReadingPage() {
       }
       setCtaPhase("error")
       setCtaError("Оплата не завершена. Попробуй ещё раз, когда будешь готов(а).")
+      mainCtaRef.current?.scrollIntoView?.({ behavior: "smooth", block: "center" })
     } catch (error) {
       if (
         error instanceof PaymentApiError &&
@@ -139,83 +184,194 @@ export default function NatalReadingPage() {
       } else {
         setCtaError(paymentErrorMessage(error))
       }
+      mainCtaRef.current?.scrollIntoView?.({ behavior: "smooth", block: "center" })
+    } finally {
+      ctaInFlightRef.current = false
     }
   }, [state, router])
   // END_BLOCK: NATAL_CTA_PURCHASE_FLOW
 
   const statusAttr = state.status
   const fullReportAvailable = state.status === "ready" ? String(state.data.fullReportAvailable) : undefined
+  const isCosmogram =
+    state.status === "ready" &&
+    !state.data.meta.ascSign &&
+    state.data.calculationStats.housesCount === 0
+  const showStickyCta = isActionableCta && !isMainCtaVisible
 
   return (
-    <div className="flex h-full w-full flex-col bg-background overflow-y-auto" data-testid="natal-preview-screen" data-state={statusAttr} data-full-report-available={fullReportAvailable}>
-      <header
-        className="flex-none px-4 pb-4 border-b border-border/40"
-        style={{ paddingTop: "max(env(safe-area-inset-top), 1rem)" }}
-        data-testid="natal-preview-header"
-      >
-        <Link
-          href="/readings"
-          className="inline-flex items-center gap-1.5 text-[14px] text-muted-foreground hover:text-foreground active:scale-95 transition"
-          data-testid="natal-preview-back-link"
+    <div
+      className="relative flex h-full w-full flex-col bg-background"
+      data-testid="natal-preview-screen"
+      data-state={statusAttr}
+      data-full-report-available={fullReportAvailable}
+    >
+      <div ref={scrollContainerRef} className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
+        <header
+          className="border-b border-border/40 px-4 pb-3.5"
+          style={{ paddingTop: "max(env(safe-area-inset-top), 1rem)" }}
+          data-testid="natal-preview-header"
         >
-          <ChevronLeft className="h-4 w-4" />
-          <span>Разборы</span>
-        </Link>
-      </header>
+          <Link
+            href="/readings"
+            className="inline-flex items-center gap-1.5 text-[14px] text-muted-foreground transition hover:text-foreground active:scale-95"
+            data-testid="natal-preview-back-link"
+          >
+            <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+            <span>Разборы</span>
+          </Link>
+        </header>
 
-      <main className="flex-1 px-5 py-6 space-y-5 max-w-md mx-auto w-full">
-        {state.status === "loading" ? <div data-testid="natal-preview-loading" role="status"><LoadingSkeleton /></div> : null}
-        {state.status === "profile_incomplete" ? <div data-testid="natal-profile-incomplete" role="alert"><ProfileIncompleteCard missingFields={state.missingFields} /></div> : null}
-        {state.status === "error" ? <div data-testid="natal-preview-error" role="alert"><ErrorCard message={state.message} onRetry={() => void load()} /></div> : null}
-        {state.status === "ready" ? (
-          <div data-testid="natal-preview-content">
-          <>
-            {/* 1. Hero */}
-            <div data-testid="natal-hero"><HeroSection
-              name={state.data.meta.name}
-              ascSign={state.data.meta.ascSign}
-              sunSign={state.data.highlights.find((h) => h.title === "Солнце")?.value ?? null}
-              moonSign={state.data.highlights.find((h) => h.title === "Луна")?.value ?? null}
-              birthCity={state.data.meta.birthCity}
-            /></div>
+        <main className={`mx-auto w-full max-w-md px-5 pt-5 ${isActionableCta ? "pb-24" : "pb-8"}`}>
+          {state.status === "loading" ? (
+            <div data-testid="natal-preview-loading" role="status">
+              <LoadingSkeleton />
+            </div>
+          ) : null}
+          {state.status === "profile_incomplete" ? (
+            <div data-testid="natal-profile-incomplete" role="alert">
+              <ProfileIncompleteCard missingFields={state.missingFields} />
+            </div>
+          ) : null}
+          {state.status === "error" ? (
+            <div data-testid="natal-preview-error" role="alert">
+              <ErrorCard message={state.message} onRetry={() => void load()} />
+            </div>
+          ) : null}
+          {state.status === "ready" ? (
+            <div data-testid="natal-preview-content" className="space-y-7">
+              {/* Акт 1 — «Твоя подпись в небе»: Hero + личный хук + колесо карты + подпись глубины */}
+              <section
+                aria-label="Твоя подпись в небе"
+                data-testid="natal-act-signature"
+                className="space-y-3.5"
+              >
+                <div className="rounded-3xl border border-border/60 bg-gradient-to-b from-primary/[0.06] via-card to-card px-5 pt-6 pb-5 shadow-sm">
+                  <div data-testid="natal-hero">
+                    <HeroSection
+                      name={state.data.meta.name}
+                      ascSign={state.data.meta.ascSign}
+                      sunSign={state.data.highlights.find((h) => h.title === "Солнце")?.value ?? null}
+                      moonSign={state.data.highlights.find((h) => h.title === "Луна")?.value ?? null}
+                      birthCity={state.data.meta.birthCity}
+                      isCosmogram={isCosmogram}
+                      embedded
+                    />
+                  </div>
+                  {state.data.personalHook ? (
+                    <div
+                      data-testid="natal-personal-hook"
+                      className="mt-4 border-t border-border/40 pt-4"
+                    >
+                      <PersonalHook text={state.data.personalHook} embedded />
+                    </div>
+                  ) : null}
+                </div>
 
-            {/* 2. «Это про тебя» insight */}
-            <div data-testid="natal-personal-hook"><PersonalHook text={state.data.personalHook} /></div>
+                <div className="-mx-5">
+                  <NatalChartWheel chart={state.data.chart} birthLabel={state.data.meta.birthDate} />
+                </div>
 
-            {/* 3. Compact highlights chips */}
-            <div data-testid="natal-highlights"><HighlightsChips highlights={state.data.highlights} /></div>
+                <div data-testid="natal-calculation-depth">
+                  <CalculationDepth stats={state.data.calculationStats} />
+                </div>
+              </section>
 
-            {/* 4. Глубина расчёта */}
-            <div data-testid="natal-calculation-depth"><CalculationDepth stats={state.data.calculationStats} /></div>
+              {/* Акт 2 — «Что в тебе доминирует»: Highlights + Сферы + Планеты под единым подзаголовком */}
+              {(state.data.highlights.length > 0 ||
+                state.data.spheres.length > 0 ||
+                state.data.planets.length > 0) ? (
+                <section
+                  aria-labelledby="natal-act-2-heading"
+                  data-testid="natal-act-dominance"
+                  className="space-y-4"
+                >
+                  <div className="space-y-1 px-0.5">
+                    <div className="text-[11px] font-medium uppercase tracking-[0.16em] text-muted-foreground">
+                      Доминанты карты
+                    </div>
+                    <h2
+                      id="natal-act-2-heading"
+                      className="font-serif text-[23px] leading-tight tracking-tight text-foreground"
+                    >
+                      Что в тебе доминирует
+                    </h2>
+                  </div>
 
-            {/* 5. Натальная карта */}
-            <NatalChartWheel chart={state.data.chart} birthLabel={state.data.meta.birthDate} />
+                  <div data-testid="natal-highlights">
+                    <HighlightsChips highlights={state.data.highlights} grouped />
+                  </div>
 
-            {/* 6. Сферы (топ-3 по умолчанию) */}
-            <div data-testid="natal-spheres"><SpheresStrip spheres={state.data.spheres} /></div>
+                  <div data-testid="natal-spheres">
+                    <SpheresStrip spheres={state.data.spheres} grouped />
+                  </div>
 
-            {/* 7. Планеты (топ-3 по умолчанию) */}
-            <div data-testid="natal-planets"><PlanetsRow planets={state.data.planets} /></div>
+                  <div data-testid="natal-planets">
+                    <PlanetsRow planets={state.data.planets} grouped />
+                  </div>
+                </section>
+              ) : null}
 
-            {/* 8. Что войдёт в полный отчёт */}
-            <div data-testid="natal-locked-chapters"><LockedChapters chapters={state.data.chapters} /></div>
+              {/* Акт 3 — «Полный разбор»: единая премиальная карточка-оффер */}
+              <section
+                aria-labelledby="natal-act-3-heading"
+                data-testid="natal-act-offer"
+                className="space-y-5 rounded-3xl border border-primary/25 bg-gradient-to-b from-primary/[0.06] via-card to-card p-5 shadow-sm"
+              >
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-medium uppercase tracking-[0.16em] text-primary/85">
+                    {state.data.fullReportAvailable ? "Отчёт открыт" : "Следующий шаг"}
+                  </div>
+                  <h2
+                    id="natal-act-3-heading"
+                    className="font-serif text-[24px] leading-tight tracking-tight text-foreground"
+                  >
+                    Полный разбор
+                  </h2>
+                  <p className="text-[13px] leading-relaxed text-muted-foreground">
+                    {state.data.fullReportAvailable
+                      ? "Твой персональный разбор уже готов — все разделы открыты для чтения."
+                      : "Глубокое чтение характера, отношений, сильных сторон и внутренних сценариев."}
+                  </p>
+                </div>
 
-            {/* 9. Value bullets */}
-            <div data-testid="natal-sales-bullets"><SalesBullets bullets={state.data.salesBullets} /></div>
+                <div data-testid="natal-locked-chapters">
+                  <LockedChapters
+                    chapters={state.data.chapters}
+                    unlocked={state.data.fullReportAvailable}
+                    grouped
+                  />
+                </div>
 
-            {/* 10. CTA */}
-            <div data-testid="natal-full-report-cta"><CtaButton
-              priceKopecks={state.data.fullReportPriceKopecks}
-              hasReport={state.data.fullReportAvailable}
-              busy={ctaPhase === "starting" || ctaPhase === "waiting"}
-              errorMessage={ctaPhase === "error" ? ctaError : null}
-              disabled={!state.data.fullReportAvailable && !state.data.fullReportPurchasable}
-              onClick={() => void onCta()}
-            /></div>
-          </>
-          </div>
-        ) : null}
-      </main>
+                <div data-testid="natal-sales-bullets">
+                  <SalesBullets bullets={state.data.salesBullets} grouped />
+                </div>
+
+                <div ref={mainCtaRef} data-testid="natal-full-report-cta" className="pt-1">
+                  <CtaButton
+                    priceKopecks={state.data.fullReportPriceKopecks}
+                    hasReport={state.data.fullReportAvailable}
+                    busy={ctaPhase === "starting" || ctaPhase === "waiting"}
+                    errorMessage={ctaPhase === "error" ? ctaError : null}
+                    disabled={!state.data.fullReportAvailable && !state.data.fullReportPurchasable}
+                    isCosmogram={isCosmogram}
+                    onClick={() => void onCta()}
+                  />
+                </div>
+              </section>
+            </div>
+          ) : null}
+        </main>
+      </div>
+
+      {showStickyCta && state.status === "ready" ? (
+        <StickyCta
+          priceKopecks={state.data.fullReportPriceKopecks}
+          hasReport={state.data.fullReportAvailable}
+          busy={ctaPhase === "starting" || ctaPhase === "waiting"}
+          onClick={() => void onCta()}
+        />
+      ) : null}
     </div>
   )
 }

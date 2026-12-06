@@ -73,6 +73,12 @@ describe("SynastryWheel", () => {
 
     const partnerPlanetBtn = screen.getByRole("button", { name: /Луна партнёра в Овне/i })
     expect(partnerPlanetBtn).toBeDefined()
+
+    const visibleAspectLine = svg.querySelector('line[stroke="var(--syn-good-text)"]')
+    expect(visibleAspectLine).not.toBeNull()
+    expect(Number(visibleAspectLine?.getAttribute("stroke-opacity"))).toBeGreaterThanOrEqual(0.72)
+    const glowStop = svg.querySelector("radialGradient#synastry-disk-glow stop")
+    expect(glowStop?.getAttribute("stop-color")).toBe("var(--primary)")
   })
 
   it("selecting a planet node calls onPlanetSelect", () => {

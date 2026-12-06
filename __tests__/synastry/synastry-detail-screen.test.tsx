@@ -71,7 +71,10 @@ describe("SynastryDetailScreen", () => {
     const screenRoot = await screen.findByTestId("synastry-detail-screen")
     expect(screenRoot).toBeDefined()
 
-    expect(screen.getByTestId("synastry-hero")).toBeDefined()
+    const hero = screen.getByTestId("synastry-hero")
+    expect(hero).toBeDefined()
+    const glowHalo = hero.querySelector('.syn-pair-glow[aria-hidden="true"]')
+    expect(glowHalo).not.toBeNull()
     expect(screen.getByTestId("synastry-score")).toBeDefined()
     expect(screen.getByTestId("synastry-wheel")).toBeDefined()
     expect(screen.getByTestId("synastry-translations")).toBeDefined()

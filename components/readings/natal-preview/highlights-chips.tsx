@@ -35,31 +35,38 @@ import type { NatalPreviewHighlight } from "@/lib/contracts/natal"
 
 type Props = {
   highlights: NatalPreviewHighlight[]
+  grouped?: boolean
 }
 
 // START_BLOCK: HIGHLIGHTS_CHIPS
-export function HighlightsChips({ highlights }: Props) {
+export function HighlightsChips({ highlights, grouped = false }: Props) {
   if (!highlights.length) return null
 
+  const items = highlights.slice(0, 3)
+  const gridColsClass =
+    items.length === 1 ? "grid-cols-1" : items.length === 2 ? "grid-cols-2" : "grid-cols-3"
+
   return (
-    <section className="space-y-3">
-      <div className="text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
-        Что уже видно по карте
-      </div>
-      <div className="grid grid-cols-3 gap-2.5">
-        {highlights.slice(0, 3).map((item) => (
+    <section className={grouped ? undefined : "space-y-3"}>
+      {!grouped ? (
+        <div className="text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
+          Что уже видно по карте
+        </div>
+      ) : null}
+      <div className={`grid ${gridColsClass} gap-2`}>
+        {items.map((item) => (
           <div
             key={item.id}
-            className="rounded-2xl border border-border/60 bg-card p-3 text-center"
+            className="flex flex-col justify-start rounded-2xl border border-border/45 bg-secondary/45 px-2.5 py-2.5 text-center"
           >
-            <div className="text-[10px] font-medium uppercase tracking-[0.12em] text-muted-foreground">
+            <div className="text-[10px] font-medium uppercase tracking-[0.11em] text-muted-foreground">
               {item.title}
             </div>
-            <div className="mt-1 font-serif text-[18px] leading-tight text-foreground">
+            <div className="mt-1 font-serif text-[16.5px] leading-tight text-foreground">
               {item.value}
             </div>
             {item.description ? (
-              <p className="mt-1 text-[11px] leading-snug text-muted-foreground/80">
+              <p className="mt-1 text-[10.5px] leading-snug text-muted-foreground/85 line-clamp-2">
                 {item.description}
               </p>
             ) : null}

@@ -49,12 +49,36 @@
   /* Synastry tone palette (additive) */
   --syn-good: #43806d;
   --syn-good-bg: #eaf5f0;
+  --syn-good-text: #285e4d;
   --syn-mid: #b07b36;
   --syn-mid-bg: #fbf1de;
+  --syn-mid-text: #7a5219;
   --syn-bad: #a64d59;
   --syn-bad-bg: #fae9ec;
+  --syn-bad-text: #8c3340;
   --syn-ink: #3e3347;
   --syn-lavender: #f1e9f4;
+
+  /* Synastry ambient glow, surfaces, and wheel planet tokens */
+  --syn-glow: rgb(101 85 121 / 0.22);
+  --syn-glow-warm: rgb(244 197 177 / 0.26);
+  --syn-backdrop: rgb(44 35 48 / 0.35);
+  --syn-hero-from: #f6eef8;
+  --syn-hero-to: #fff8f1;
+  --syn-shadow: 0 8px 26px rgb(73 51 82 / 0.055);
+  --syn-wheel-stroke: rgb(101 85 121 / 0.18);
+  --syn-wheel-sector-even: rgb(101 85 121 / 0.04);
+  --syn-wheel-sector-odd: rgb(101 85 121 / 0.01);
+  --syn-planet-sun: #96621c;
+  --syn-planet-moon: #795a86;
+  --syn-planet-mercury: #4b7bec;
+  --syn-planet-venus: #43806d;
+  --syn-planet-mars: #a64d59;
+  --syn-planet-jupiter: #b07b36;
+  --syn-planet-saturn: #57606f;
+  --syn-planet-uranus: #008ecc;
+  --syn-planet-neptune: #3867d6;
+  --syn-planet-pluto: #8854d0;
 
   /* Today Convergence polarity tones: semantic accents on warm paper. */
   --tone-supportive-bg: #e3eee7;
@@ -125,12 +149,36 @@
 
   --syn-good: #63a893;
   --syn-good-bg: #1c2b25;
+  --syn-good-text: #78bda7;
   --syn-mid: #d49a4f;
   --syn-mid-bg: #2d261a;
+  --syn-mid-text: #e0ac68;
   --syn-bad: #c96b77;
   --syn-bad-bg: #2d1c20;
+  --syn-bad-text: #e38d97;
   --syn-ink: #f1e9f4;
   --syn-lavender: #2d2233;
+
+  /* Synastry ambient glow, surfaces, and wheel planet tokens (dark) */
+  --syn-glow: rgb(183 165 205 / 0.16);
+  --syn-glow-warm: rgb(212 160 137 / 0.09);
+  --syn-backdrop: rgb(10 7 14 / 0.62);
+  --syn-hero-from: #2a1d2e;
+  --syn-hero-to: #2e241e;
+  --syn-shadow: 0 8px 26px rgb(0 0 0 / 0.28);
+  --syn-wheel-stroke: rgb(183 165 205 / 0.28);
+  --syn-wheel-sector-even: rgb(183 165 205 / 0.06);
+  --syn-wheel-sector-odd: rgb(183 165 205 / 0.02);
+  --syn-planet-sun: #e5ad63;
+  --syn-planet-moon: #c4a3d6;
+  --syn-planet-mercury: #7ca2f8;
+  --syn-planet-venus: #63a893;
+  --syn-planet-mars: #d47a86;
+  --syn-planet-jupiter: #d49a4f;
+  --syn-planet-saturn: #9aa3b2;
+  --syn-planet-uranus: #4cc2ff;
+  --syn-planet-neptune: #6f94ee;
+  --syn-planet-pluto: #b089ec;
 
   /* Today Convergence polarity tones, dark: same hues, dimmed bg + light fg. */
   --tone-supportive-bg: #1e2f27;
@@ -144,6 +192,31 @@
   --sidebar-accent-foreground: oklch(0.96 0.005 85);
   --sidebar-border: oklch(0.3 0.02 300);
   --sidebar-ring: oklch(0.55 0.05 305);
+}
+
+/* Fallback for older WebKit / Android WebView where oklch() is unsupported */
+@supports not (color: oklch(0 0 0)) {
+  .dark {
+    --background: #121018;
+    --foreground: #f3f2ee;
+    --card: #1b1921;
+    --card-foreground: #f3f2ee;
+    --popover: #1b1921;
+    --popover-foreground: #f3f2ee;
+    --primary: #b7a5cd;
+    --primary-foreground: #121018;
+    --secondary: #2b2631;
+    --secondary-foreground: #f3f2ee;
+    --muted: #2b2631;
+    --muted-foreground: #9f9caa;
+    --accent: #362f3f;
+    --accent-foreground: #f3f2ee;
+    --destructive: #a83630;
+    --destructive-foreground: #f2f2f2;
+    --border: #2f2c37;
+    --input: #2f2c37;
+    --ring: #786a89;
+  }
 }
 
 @theme inline {
@@ -394,6 +467,23 @@
 
 .syn-serif {
   font-family: Georgia, "Times New Roman", serif;
+}
+
+.syn-ambient-bg {
+  background-color: var(--background);
+  background-image:
+    radial-gradient(circle at 82% -4%, var(--syn-glow), transparent 34%),
+    radial-gradient(circle at -10% 16%, var(--syn-glow-warm), transparent 28%);
+  background-repeat: no-repeat;
+}
+
+.syn-pair-glow {
+  background: radial-gradient(
+    circle at 50% 45%,
+    var(--syn-glow) 0%,
+    var(--syn-glow-warm) 52%,
+    transparent 76%
+  );
 }
 
 .no-scrollbar {
