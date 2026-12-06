@@ -1397,7 +1397,7 @@ JSON:"""
         if context.aspect_figures:
             figure_entries = []
             for fig in context.aspect_figures:
-                entry: dict[str, object] = {
+                figure_entry: dict[str, object] = {
                     "type": fig.type,
                     "title_ru": fig.title_ru,
                     "bodies": fig.bodies,
@@ -1407,10 +1407,10 @@ JSON:"""
                     "element_or_modality": fig.element_or_modality,
                 }
                 if fig.sign is not None:
-                    entry["sign"] = fig.sign
+                    figure_entry["sign"] = fig.sign
                 if fig.span_deg is not None:
-                    entry["span_deg"] = fig.span_deg
-                figure_entries.append(entry)
+                    figure_entry["span_deg"] = fig.span_deg
+                figure_entries.append(figure_entry)
             chart_data["aspect_figures"] = figure_entries
 
         birth_payload: dict[str, object] = {

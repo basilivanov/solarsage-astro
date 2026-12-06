@@ -882,23 +882,23 @@ def _period_synthesis(
     else:
         bridge = "Разные по длине циклы складываются в один вектор"
 
-    focus: str | None = None
+    multi_focus: str | None = None
     candidate_planets = (
         [major_planet, *ordered_planets] if major_planet is not None else ordered_planets
     )
     for planet_key in candidate_planets:
         if planet_key and (sphere_key, planet_key) in _SPHERE_PLANET_FOCUS:
-            focus = _SPHERE_PLANET_FOCUS[(sphere_key, planet_key)]
+            multi_focus = _SPHERE_PLANET_FOCUS[(sphere_key, planet_key)]
             break
-    if focus is None:
+    if multi_focus is None:
         for planet_key in candidate_planets:
             if planet_key and planet_key in _PLANET_FALLBACK_STYLE:
-                focus = _PLANET_FALLBACK_STYLE[planet_key]
+                multi_focus = _PLANET_FALLBACK_STYLE[planet_key]
                 break
-    if focus is None:
-        focus = fallback_effect
+    if multi_focus is None:
+        multi_focus = fallback_effect
 
-    return f"{opening} сейчас {verb} {count_label}{voices_clause} {bridge}: {focus}."[:600]
+    return f"{opening} сейчас {verb} {count_label}{voices_clause} {bridge}: {multi_focus}."[:600]
 
 
 def _period_item_id(technique: str, target: str, active_from: date) -> str:

@@ -668,7 +668,7 @@ export function ImpulseDrilldownSheet({
       onTouchEnd={(event) => event.stopPropagation()}
       onTouchCancel={(event) => event.stopPropagation()}
       className="fixed inset-0 z-50 flex items-end justify-center overscroll-contain md:items-center"
-      style={{ paddingTop: buildTopSafeAreaPaddingTop({ extra: "0.5rem", minPadding: "0.75rem" }) }}
+      style={{ paddingTop: buildTopSafeAreaPaddingTop({ extraPadding: "0.5rem", minPadding: "0.75rem" }) }}
     >
       <div aria-hidden className="absolute inset-0 touch-none bg-foreground/20 backdrop-blur-[2px]" />
       <section className="relative flex max-h-full w-full flex-col overflow-hidden rounded-t-[28px] border border-border/70 bg-background shadow-2xl md:max-h-[min(80vh,720px)] md:w-[min(560px,calc(100vw-2rem))] md:rounded-[24px]">

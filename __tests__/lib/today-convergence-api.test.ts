@@ -38,7 +38,6 @@ vi.mock("@/lib/log/instrumented-fetch", () => ({
 
 import {
   retryTodayConvergence,
-  TodayConvergenceApiError,
 } from "@/lib/api/today-convergence";
 
 beforeEach(() => {
@@ -86,7 +85,7 @@ describe("retryTodayConvergence", () => {
 
     await expect(
       retryTodayConvergence("2026-08-01", undefined, { force: true }),
-    ).rejects.toMatchObject<Partial<TodayConvergenceApiError>>({
+    ).rejects.toMatchObject({
       name: "TodayConvergenceApiError",
       kind: "invalid",
       status: 502,

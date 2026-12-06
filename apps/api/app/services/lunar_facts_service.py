@@ -391,7 +391,7 @@ class LunarFactsService:
 
                     flight_future: asyncio.Future[_ChunkFlightOutcome] = loop.create_future()
                     _register_in_flight_future(loop, chunk_key, flight_future)
-                    outcome: _ChunkFlightOutcome | None = None
+                    flight_outcome: _ChunkFlightOutcome | None = None
                     try:
                         payload: Any
                         try:
@@ -410,7 +410,7 @@ class LunarFactsService:
                                 chunk_start=chunk_start,
                                 chunk_end=chunk_end,
                             )
-                            outcome = _ChunkFlightOutcome(days={}, failed=True)
+                            flight_outcome = _ChunkFlightOutcome(days={}, failed=True)
                             aborted = True
                             break
 
@@ -420,7 +420,7 @@ class LunarFactsService:
                                 chunk_start=chunk_start,
                                 chunk_end=chunk_end,
                             )
-                            outcome = _ChunkFlightOutcome(days={}, failed=True)
+                            flight_outcome = _ChunkFlightOutcome(days={}, failed=True)
                             aborted = True
                             break
 
@@ -433,7 +433,7 @@ class LunarFactsService:
                                 chunk_start=chunk_start,
                                 chunk_end=chunk_end,
                             )
-                            outcome = _ChunkFlightOutcome(days={}, failed=True)
+                            flight_outcome = _ChunkFlightOutcome(days={}, failed=True)
                             aborted = True
                             break
 
@@ -460,17 +460,17 @@ class LunarFactsService:
                                 chunk_end=chunk_end,
                             )
 
-                        outcome = _ChunkFlightOutcome(days=chunk_days, failed=False)
+                        flight_outcome = _ChunkFlightOutcome(days=chunk_days, failed=False)
                         chunk_start = chunk_end + timedelta(days=1)
                     finally:
                         _release_in_flight_future(loop, chunk_key, flight_future)
                         if not flight_future.done():
-                            if outcome is None:
+                            if flight_outcome is None:
                                 flight_future.set_result(
                                     _ChunkFlightOutcome(days={}, failed=False, cancelled=True)
                                 )
                             else:
-                                flight_future.set_result(outcome)
+                                flight_future.set_result(flight_outcome)
 
         for day in requested_dates:
             if day not in results:

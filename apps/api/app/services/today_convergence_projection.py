@@ -1067,17 +1067,17 @@ def _active_period_context(
                 break
         lord_ru = PLANET_NOMINATIVE_RU.get(lord_of_year) if lord_of_year else None
         if prof_house is not None and lord_ru:
-            title: str | None = f"Главная тема года: {prof_house}-й дом (планета года — {lord_ru})"
+            prof_title: str | None = f"Главная тема года: {prof_house}-й дом (планета года — {lord_ru})"
         elif prof_house is not None:
-            title = f"Главная тема года: {prof_house}-й дом"
+            prof_title = f"Главная тема года: {prof_house}-й дом"
         elif lord_ru:
-            title = f"Главная тема года: планета года — {lord_ru}"
+            prof_title = f"Главная тема года: планета года — {lord_ru}"
         else:
-            title = None
+            prof_title = None
         rep = sorted(profection_units, key=lambda u: str(u.get("canonical_event_id") or ""))[0]
         sphere = _period_sphere(rep, canon, house_override=prof_house, planet_override=lord_of_year)
-        if title and sphere in _SPHERES:
-            clean_title = sanitize_narrative_text(title)
+        if prof_title and sphere in _SPHERES:
+            clean_title = sanitize_narrative_text(prof_title)
             if clean_title:
                 active_from, active_until = _period_dates(rep, snapshot.target_date, timezone)
                 digest = hashlib.sha256(f"profection:{prof_house}:{lord_of_year}".encode("utf-8")).hexdigest()[:16]

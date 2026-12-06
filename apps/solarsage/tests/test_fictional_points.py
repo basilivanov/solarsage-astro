@@ -1211,6 +1211,7 @@ def test_real_north_node_station_multi_pass_solver_and_activation_layer(
         assert len(act.debug["timing"]["exact_hits_in_window"]) >= len(gt_roots)
 
 
+@pytest.mark.usefixtures("moshier_mode")
 def test_day_min_orb_checks_all_exact_hits_in_window(monkeypatch: pytest.MonkeyPatch) -> None:
     """day_min_orb drops to 0.0 when any exact hit in window (not only exact_at_utc) hits target_local_date."""
     from dataclasses import replace
