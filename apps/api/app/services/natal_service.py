@@ -135,10 +135,34 @@ _ELEMENT_RU = {
     "water": "Вода",
 }
 
+_TO_IN_SIGN_RU: dict[str, str] = {
+    **{k: ("во Льве" if k == "Leo" else f"в {v}") for k, v in _SIGN_RU.items()},
+    **{v: ("во Льве" if k == "Leo" else f"в {_SIGN_RU[k]}") for k, v in _SIGN_NOM.items()},
+    **{v: ("во Льве" if k == "Leo" else f"в {v}") for k, v in _SIGN_RU.items()},
+}
+
+
+def _in_sign(sign: str) -> str:
+    if not sign or sign == "—":
+        return "—"
+    return _TO_IN_SIGN_RU.get(sign, f"во {sign}" if sign in ("Лев", "Льве") else f"в {sign}")
+
+
+def _pluralize_factor_ru(n: int) -> str:
+    mod100 = abs(n) % 100
+    mod10 = abs(n) % 10
+    if 11 <= mod100 <= 14:
+        return "факторов"
+    if mod10 == 1:
+        return "фактор"
+    if 2 <= mod10 <= 4:
+        return "фактора"
+    return "факторов"
+
 
 def _gender_forms(gender: str) -> dict[str, str]:
     return {
-        "assembled": "ты собран" if gender == "male" else "ты собрана",
+        "assembled": "Ты собран" if gender == "male" else "Ты собрана",
         "feels": "чувствуешь",
         "manifested": "проявлен" if gender == "male" else "проявлена",
     }
@@ -190,7 +214,7 @@ def _build_chapters(gender: str) -> list[NatalChapterPreview]:
             id="relationships",
             eyebrow="Полный разбор",
             title="Отношения и близость",
-            description=f"Покажем, как в отношениях {forms['manifested']} твой стиль привязанности и контакта.",
+            description="Покажем, как в отношениях проявлен твой стиль привязанности и контакта.",
         ),
         NatalChapterPreview(
             id="purpose",
@@ -214,13 +238,13 @@ def _build_chapters(gender: str) -> list[NatalChapterPreview]:
             id="health",
             eyebrow="Полный разбор",
             title="Здоровье и энергия тела",
-            description=f"Разберём, как у тебя {forms['manifested']} ритм восстановления, запас энергии и телесная устойчивость.",
+            description="Разберём, как у тебя устроены ритм восстановления, запас энергии и телесная устойчивость.",
         ),
         NatalChapterPreview(
             id="family",
             eyebrow="Полный разбор",
             title="Семья и род",
-            description=f"Покажем, как в теме семьи и корней {forms['manifested']} твои базовые сценарии опоры и близости.",
+            description="Покажем, как в теме семьи и корней проявлены твои базовые сценарии опоры и близости.",
         ),
         NatalChapterPreview(
             id="creativity",
@@ -232,7 +256,7 @@ def _build_chapters(gender: str) -> list[NatalChapterPreview]:
             id="spiritual_path",
             eyebrow="Полный разбор",
             title="Духовный путь и трансформация",
-            description=f"Разберём, где глубже всего {forms['manifested']} твой внутренний рост, смысл и точки личной трансформации.",
+            description="Разберём, где глубже всего проявляются твой внутренний рост, смысл и точки личной трансформации.",
         ),
     ]
 
@@ -246,16 +270,16 @@ def _build_personal_hook(meta, highlights, spheres, gender: str) -> str:
     top_sphere = spheres[0].title if spheres else "ключевая сфера"
     if asc:
         return (
-            f"{forms['assembled']}: с ASC в {asc} и Солнцем в {sun} у тебя особенно "
+            f"{forms['assembled']}: с ASC {_in_sign(asc)} и Солнцем {_in_sign(sun)} у тебя особенно "
             f"заметна тема «{top_sphere}», через неё ярче всего читается твой личный стиль."
         )
     if moon:
         return (
-            f"{forms['assembled']}: по космограмме с Солнцем в {sun} и Луной в {moon} "
+            f"{forms['assembled']}: по космограмме с Солнцем {_in_sign(sun)} и Луной {_in_sign(moon)} "
             f"у тебя особенно заметна тема «{top_sphere}», через неё ярче всего читается твой личный стиль."
         )
     return (
-        f"{forms['assembled']}: с Солнцем в {sun} у тебя особенно заметна тема "
+        f"{forms['assembled']}: с Солнцем {_in_sign(sun)} у тебя особенно заметна тема "
         f"«{top_sphere}», через неё ярче всего читается твой личный стиль."
     )
 
@@ -484,19 +508,19 @@ class NatalService:
         highlights: list[NatalHighlight] = []
 
         if asc:
-            sign = _SIGN_RU.get(asc.sign, asc.sign)
+            sign = _SIGN_NOM.get(asc.sign, asc.sign)
             highlights.append(NatalHighlight(
                 id="asc", title="Асцендент", value=sign,
                 description="Как ты входишь в контакт и проявляешься внешне.",
             ))
         if sun:
-            sign = _SIGN_RU.get(sun.sign, sun.sign)
+            sign = _SIGN_NOM.get(sun.sign, sun.sign)
             highlights.append(NatalHighlight(
                 id="sun-sign", title="Солнце", value=sign,
-                description=f"Твой базовый вектор личности: через что {_gender_forms(gender)['manifested']} сильнее всего.",
+                description=f"Твой базовый вектор личности: через что ты {_gender_forms(gender)['manifested']} сильнее всего.",
             ))
         if moon:
-            sign = _SIGN_RU.get(moon.sign, moon.sign)
+            sign = _SIGN_NOM.get(moon.sign, moon.sign)
             highlights.append(NatalHighlight(
                 id="moon-sign", title="Луна", value=sign,
                 description=f"Эмоциональный отклик: как ты {_gender_forms(gender)['feels']} мир и восстанавливаешься.",
@@ -555,7 +579,7 @@ class NatalService:
             name = planet.name
             sign_en = planet.sign
             sign_nom = _SIGN_NOM.get(sign_en, sign_en)
-            sign_prep = _SIGN_RU.get(sign_en, sign_en)
+            sign_in = _in_sign(sign_en)
             house_text = f"{planet.house} дом" if planet.house is not None else ""
             hint = _planet_hints.get(name, f"{_planet_label(name)} — важный элемент твоей карты.")
             planets.append(NatalPlanetPreview(
@@ -564,7 +588,7 @@ class NatalService:
                 sign=sign_nom,
                 house=planet.house,
                 score=None,
-                description=f"{_planet_label(name)} в {sign_prep}, {house_text}. {hint}" if house_text else f"{_planet_label(name)} в {sign_prep}. {hint}",
+                description=f"{_planet_label(name)} {sign_in}, {house_text}. {hint}" if house_text else f"{_planet_label(name)} {sign_in}. {hint}",
             ))
         return planets
 
@@ -613,7 +637,7 @@ class NatalService:
         elif total_factors_count >= 200:
             display_label = "200+ факторов карты"
         else:
-            display_label = f"{total_factors_count} факторов карты"
+            display_label = f"{total_factors_count} {_pluralize_factor_ru(total_factors_count)} карты"
         return NatalCalculationStats(
             planets_count=planets_count,
             houses_count=houses_count,

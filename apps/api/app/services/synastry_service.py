@@ -563,6 +563,11 @@ class SynastryService:
                     })
 
         # 2. Owner planets into Partner's houses (if partner houses available and exact)
+        OWNER_POSSESSIVE_RU = {
+            "Sun": "Твоё",
+            "Moon": "Твоя",
+            "Venus": "Твоя",
+        }
         if houses_avail and partner_houses:
             for op in sidecar_data.get("owner_planets", []):
                 p_lon = float(op.get("longitude", 0.0))
@@ -571,7 +576,8 @@ class SynastryService:
                     h_num = find_house(p_lon, partner_houses)
                     if h_num:
                         p_ru = PLANET_RU_NAME.get(p_name, p_name)
-                        tech = f"Твоя {p_ru} → его {h_num} дом"
+                        poss = OWNER_POSSESSIVE_RU.get(p_name, "Твой")
+                        tech = f"{poss} {p_ru} → его {h_num} дом"
                         house_overlays.append({
                             "tech": tech,
                             "planet": p_name,

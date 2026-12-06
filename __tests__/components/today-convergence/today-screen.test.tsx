@@ -287,7 +287,9 @@ describe("Today Convergence screen fixture matrix", () => {
     const onRetry = vi.fn();
     renderToday(stateUnavailable, { onRetry });
     const root = screen.getByTestId("today-screen");
-    expect(screen.getByTestId("today-unavailable").getAttribute("role")).toBe("alert");
+    const unavailable = screen.getByTestId("today-unavailable");
+    expect(unavailable.getAttribute("role")).toBe("alert");
+    expect(unavailable.querySelector("p")?.textContent).toBe("Не удалось рассчитать день.");
     expect(screen.queryByTestId("convergence-unified-list")).toBeNull();
     expect(screen.queryByTestId("impulses-list")).toBeNull();
     expect(screen.queryByTestId("today-narrative")).toBeNull();
@@ -374,13 +376,33 @@ describe("Today Convergence transport, access, and accessibility contract", () =
     const content = document.getElementById("today-calculation-details");
     const copy = content?.textContent ?? "";
     expect(content?.querySelectorAll("p")).toHaveLength(4);
-    expect(screen.getByTestId("how-calculated-stats").textContent).toContain("физических факта неба");
+    expect(screen.getByTestId("how-calculated-stats").textContent).toContain("собрано 0 физических фактов неба");
+    expect(screen.getByTestId("how-calculated-stats").textContent).toContain("отобрано 0 публичных сигналов");
     expect(copy).toContain("День считается относительно твоей натальной карты");
     expect(copy).toContain("Пик — точный момент события");
     expect(copy).toContain("окно — период его заметного действия");
     expect(copy).toContain("ориентир для наблюдения");
     expect(copy).toContain("не гарантия");
     expect(copy).not.toMatch(/Swiss Ephemeris|snapshot|LLM/iu);
+  });
+
+  it("pluralizes physical facts and public signals in how-calculated stats for 1 and 2 items", () => {
+    renderToday({
+      ...quietSteady,
+      events: quietSteady.events.slice(0, 1),
+      impulses: quietSteady.impulses.slice(0, 1),
+    });
+    expect(screen.getByTestId("how-calculated-stats").textContent).toContain("собран 1 физический факт неба");
+    expect(screen.getByTestId("how-calculated-stats").textContent).toContain("отобран 1 публичный сигнал");
+
+    cleanup();
+    renderToday({
+      ...quietSteady,
+      events: quietSteady.events.slice(0, 2),
+      impulses: quietSteady.impulses.slice(0, 2),
+    });
+    expect(screen.getByTestId("how-calculated-stats").textContent).toContain("собрано 2 физических факта неба");
+    expect(screen.getByTestId("how-calculated-stats").textContent).toContain("отобрано 2 публичных сигнала");
   });
 
   it("dismisses the birth-time banner through the parent callback", () => {
@@ -1191,7 +1213,7 @@ describe("Today Convergence public time and access projections", () => {
     expect(quietPeriod.getAttribute("data-kind")).toBe("active_period");
     expect(screen.getByTestId("period-context-sphere").textContent).toBe("Работа");
     expect(quietPeriod.textContent).toContain("Длительный рабочий фон");
-    expect(screen.getByTestId("period-context-dates").textContent).toBe("Активен с 27 июля 2026 по 5 августа 2026.");
+    expect(screen.getByTestId("period-context-dates").textContent).toBe("Действует с 27 июля 2026 по 5 августа 2026.");
 
     cleanup();
 
@@ -1212,12 +1234,34 @@ describe("Today Convergence public time and access projections", () => {
     expect(heroPeriod.getAttribute("data-kind")).toBe("active_period");
     expect(screen.getByTestId("period-context-sphere").textContent).toBe("Работа");
     expect(heroPeriod.textContent).toContain("Фон профессионального роста");
-    expect(screen.getByTestId("period-context-dates").textContent).toBe("Активен с 15 июля 2026 по 20 августа 2026.");
+    expect(screen.getByTestId("period-context-dates").textContent).toBe("Действует с 15 июля 2026 по 20 августа 2026.");
     expect(Array.from(screen.getByTestId("today-layout-rail").children).map((child) => child.getAttribute("data-testid"))).toEqual([
       "period-context",
       "sphere-navigator",
       "how-calculated",
     ]);
+
+    cleanup();
+    renderToday({
+      ...quietGeneralBackground,
+      periodContext: {
+        ...quietGeneralBackground.periodContext!,
+        activeFrom: "2026-07-15",
+        activeUntil: null,
+      },
+    });
+    expect(screen.getByTestId("period-context-dates").textContent).toBe("Действует с 15 июля 2026.");
+
+    cleanup();
+    renderToday({
+      ...quietGeneralBackground,
+      periodContext: {
+        ...quietGeneralBackground.periodContext!,
+        activeFrom: null,
+        activeUntil: "2026-08-20",
+      },
+    });
+    expect(screen.getByTestId("period-context-dates").textContent).toBe("Действует до 20 августа 2026.");
   });
 
   it("renders main-event timescale badges and hides them when null or absent", () => {

@@ -270,5 +270,33 @@ describe("CalendarScreen access and selected-day action", () => {
     fireEvent.click(screen.getByTestId("calendar-day-2026-08-04"))
     expect(screen.getByTestId("calendar-selected-lunar").textContent).toContain("без курса")
   })
+
+  it("pluralizes month day count in LunarCalendarStrip (31 день vs 30 дней)", async () => {
+    const { LunarCalendarStrip } = await import("@/components/calendar/lunar-calendar-strip")
+    const makeDays = (count: number) =>
+      Array.from({ length: count }, (_, idx) => ({
+        date: `2026-08-${String(idx + 1).padStart(2, "0")}`,
+        dayNumber: idx + 1,
+        disabled: false,
+        isCurrentMonth: true,
+        isToday: idx === 0,
+        lunar: {
+          phase: "full_moon" as const,
+          phaseIndex: 4,
+          phaseLabel: "полнолуние",
+          illumination: 98,
+          lunarDay: 17,
+          moonSign: "Capricorn",
+          moonSignLabel: "Козерог",
+          voidOfCourse: false,
+        },
+      }))
+
+    const { rerender } = render(<LunarCalendarStrip days={makeDays(31)} />)
+    expect(screen.getByTestId("lunar-calendar-strip").textContent).toContain("31 день")
+
+    rerender(<LunarCalendarStrip days={makeDays(30)} />)
+    expect(screen.getByTestId("lunar-calendar-strip").textContent).toContain("30 дней")
+  })
 })
 // END_BLOCK: ACCESS_AND_NAVIGATION

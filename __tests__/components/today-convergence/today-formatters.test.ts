@@ -133,6 +133,12 @@ describe("Russian period and signal pluralization", () => {
     expect(normalizePeriodSynthesisCopy("Активны 5 периода и ещё 12 периода.")).toBe(
       "Активны 5 периодов и ещё 12 периодов.",
     );
+    expect(normalizePeriodSynthesisCopy("Активны 1 периода и 21 периода.")).toBe(
+      "Активны 1 период и 21 период.",
+    );
+    expect(normalizePeriodSynthesisCopy("1 периода 21 периода 11 периода")).toBe(
+      "1 период 21 период 11 периодов",
+    );
     expect(normalizePeriodSynthesisCopy("В течение 1 периода ритм остаётся ровным.")).toBe(
       "В течение 1 периода ритм остаётся ровным.",
     );

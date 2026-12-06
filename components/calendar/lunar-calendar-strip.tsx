@@ -117,6 +117,15 @@ function hasLunarFacts(day: CalendarDayReadModel): boolean {
     || lunar.voidOfCourse != null
 }
 
+function pluralizeDays(n: number): string {
+  const abs = Math.abs(Math.trunc(n))
+  const mod10 = abs % 10
+  const mod100 = abs % 100
+  if (mod10 === 1 && mod100 !== 11) return "день"
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return "дня"
+  return "дней"
+}
+
 // START_BLOCK: LUNAR_CALENDAR_STRIP_COMPONENT
 export function LunarCalendarStrip({ days }: Props) {
   const lunarDays = days.filter((day) => day.isCurrentMonth && hasLunarFacts(day))
@@ -155,7 +164,7 @@ export function LunarCalendarStrip({ days }: Props) {
           </div>
           <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground/70">
             <CalendarDays className="h-3 w-3" strokeWidth={1.75} />
-            <span>{currentMonthDays.length} дней</span>
+            <span>{currentMonthDays.length} {pluralizeDays(currentMonthDays.length)}</span>
           </div>
         </div>
 

@@ -68,7 +68,7 @@ describe("SynastryWheel", () => {
     const svg = screen.getByRole("img", { name: /Карта взаимодействия с Максим/i })
     expect(svg).toBeDefined()
 
-    const ownerPlanetBtn = screen.getByRole("button", { name: /Твоё Солнце в Льве/i })
+    const ownerPlanetBtn = screen.getByRole("button", { name: /Твоё Солнце во Льве/i })
     expect(ownerPlanetBtn).toBeDefined()
 
     const partnerPlanetBtn = screen.getByRole("button", { name: /Луна партнёра в Овне/i })
@@ -92,7 +92,7 @@ describe("SynastryWheel", () => {
       />
     )
 
-    const ownerPlanetBtn = screen.getByRole("button", { name: /Твоё Солнце в Льве/i })
+    const ownerPlanetBtn = screen.getByRole("button", { name: /Твоё Солнце во Льве/i })
     fireEvent.click(ownerPlanetBtn)
 
     expect(onPlanetSelect).toHaveBeenCalledWith("owner_sun")
@@ -142,5 +142,66 @@ describe("SynastryWheel", () => {
 
     expect(onAspectSelect).toHaveBeenCalledWith("sun_trine_moon")
     expect(onAspectOpen).toHaveBeenCalledWith("sun_trine_moon")
+  })
+
+  it("applies Russian planet gender, 'во Льве', partner possessive, and popover close aria-label", () => {
+    const ownerPlanets: SynastryPlanetPoint[] = [
+      { id: "owner_moon", owner: "user", planet: "Moon", longitude: 125, sign: "Leo", retrograde: false, house: null, houseReliable: false },
+      { id: "owner_mars", owner: "user", planet: "Mars", longitude: 10, sign: "Aries", retrograde: false, house: null, houseReliable: false },
+    ]
+    const partnerPlanets: SynastryPlanetPoint[] = [
+      { id: "partner_venus", owner: "partner", planet: "Venus", longitude: 130, sign: "Leo", retrograde: false, house: 7, houseReliable: true },
+    ]
+    const aspects: SynastryAspectItem[] = [
+      {
+        id: "moon_conj_venus",
+        title: "Луна соединение Венера",
+        tone: "good",
+        score: 92,
+        description: "Тепло",
+        techSignature: "Moon conjunction Venus",
+        ownerPlanetKey: "owner_moon",
+        partnerPlanetKey: "partner_venus",
+        aspectSymbol: "☌",
+        orbDegrees: 1.5,
+        orbLabel: "1°30′",
+      },
+    ]
+
+    const { rerender } = render(
+      <SynastryWheel
+        ownerPlanets={ownerPlanets}
+        partnerPlanets={partnerPlanets}
+        aspects={aspects}
+        precision="exact"
+        partnerName="Анна"
+        selection={{ selectedPlanetId: "owner_moon", selectedAspectId: null }}
+        onPlanetSelect={vi.fn()}
+        onAspectSelect={vi.fn()}
+        onAspectOpen={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByRole("button", { name: "Твоя Луна во Льве" })).toBeDefined()
+    expect(screen.getByRole("button", { name: "Твой Марс в Овне" })).toBeDefined()
+    expect(screen.getByRole("button", { name: "Венера партнёра во Льве, 7 дом" })).toBeDefined()
+    expect(screen.getByRole("button", { name: "Твоя Луна — Луна соединение Венера — Венера партнёра" })).toBeDefined()
+    expect(screen.getByRole("button", { name: "Закрыть информацию о планете" })).toBeDefined()
+    expect(screen.getByRole("heading", { name: "Твоя Луна" })).toBeDefined()
+
+    rerender(
+      <SynastryWheel
+        ownerPlanets={ownerPlanets}
+        partnerPlanets={partnerPlanets}
+        aspects={aspects}
+        precision="exact"
+        partnerName="Анна"
+        selection={{ selectedPlanetId: "partner_venus", selectedAspectId: null }}
+        onPlanetSelect={vi.fn()}
+        onAspectSelect={vi.fn()}
+        onAspectOpen={vi.fn()}
+      />,
+    )
+    expect(screen.getByRole("heading", { name: "Венера партнёра" })).toBeDefined()
   })
 })

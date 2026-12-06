@@ -68,7 +68,7 @@ export function HoraryCard({ horary }: Props) {
             Кредиты на разборы
           </div>
           <div className="mt-1 font-serif text-[19px] leading-tight tracking-tight text-foreground">
-            Осталось {total} {pluralRazbor(total)}
+            {remainingVerb(total)} {total} {pluralRazbor(total)}
           </div>
           <div className="mt-2 text-[13px] leading-snug text-muted-foreground space-y-1">
             {weeklyFreeAvailable ? (
@@ -102,6 +102,11 @@ export function HoraryCard({ horary }: Props) {
   )
 }
 // END_BLOCK: HORARY_CARD_COMPONENT
+
+function remainingVerb(n: number) {
+  const abs = Math.abs(Math.trunc(n))
+  return abs % 10 === 1 && abs % 100 !== 11 ? "Остался" : "Осталось"
+}
 
 function pluralRazbor(n: number) {
   const mod10 = n % 10

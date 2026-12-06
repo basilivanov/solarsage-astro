@@ -30,6 +30,7 @@ import { Trash2, Info, Loader2 } from "lucide-react"
 import type { SynastryPartnerListItem } from "@/lib/api/synastry"
 import {
   getRelationLabel,
+  getToneCounterLabel,
   getToneStatusLabel,
   normalizeSynastryTone,
 } from "./synastry-tone"
@@ -55,6 +56,9 @@ export function SynastryPartnerCard({
   const isApproximate = partner.precision === "approximate"
 
   const counters = partner.counters || { good: 0, mid: 0, bad: 0 }
+  const goodCount = counters.good || 0
+  const midCount = counters.mid || 0
+  const badCount = counters.bad || 0
 
   return (
     <article
@@ -147,13 +151,13 @@ export function SynastryPartnerCard({
         {!isPending && (
           <div className="grid grid-cols-3 gap-[6px] pt-1" data-testid="synastry-card-counters">
             <div className="rounded-[10px] bg-[var(--syn-good-bg)] px-2 py-[7px] text-center text-[10px] font-[780] text-[var(--syn-good)]">
-              {counters.good || 0} поддерживают
+              {goodCount} {getToneCounterLabel("good", goodCount)}
             </div>
             <div className="rounded-[10px] bg-[var(--syn-mid-bg)] px-2 py-[7px] text-center text-[10px] font-[780] text-[var(--syn-mid)]">
-              {counters.mid || 0} неоднозначны
+              {midCount} {getToneCounterLabel("mid", midCount)}
             </div>
             <div className="rounded-[10px] bg-[var(--syn-bad-bg)] px-2 py-[7px] text-center text-[10px] font-[780] text-[var(--syn-bad)]">
-              {counters.bad || 0} напрягают
+              {badCount} {getToneCounterLabel("bad", badCount)}
             </div>
           </div>
         )}

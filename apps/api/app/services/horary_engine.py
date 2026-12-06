@@ -115,6 +115,43 @@ _ASPECT_RU: dict[str, str] = {
     "sextile": "секстиль",
 }
 
+_ASPECT_PREPOSITIONAL_RU: dict[str, str] = {
+    "conjunction": "соединении",
+    "opposition": "оппозиции",
+    "trine": "тригоне",
+    "square": "квадратуре",
+    "sextile": "секстиле",
+}
+
+_ASPECT_ACCUSATIVE_RU: dict[str, str] = {
+    "conjunction": "соединение",
+    "opposition": "оппозицию",
+    "trine": "тригон",
+    "square": "квадратуру",
+    "sextile": "секстиль",
+}
+
+_PLANET_GENITIVE_RU: dict[str, str] = {
+    "Sun": "Солнца", "Moon": "Луны",
+    "Mercury": "Меркурия", "Venus": "Венеры", "Mars": "Марса",
+    "Jupiter": "Юпитера", "Saturn": "Сатурна",
+    "Uranus": "Урана", "Neptune": "Нептуна", "Pluto": "Плутона",
+}
+
+_PLANET_DATIVE_RU: dict[str, str] = {
+    "Sun": "Солнцу", "Moon": "Луне",
+    "Mercury": "Меркурию", "Venus": "Венере", "Mars": "Марсу",
+    "Jupiter": "Юпитеру", "Saturn": "Сатурну",
+    "Uranus": "Урану", "Neptune": "Нептуну", "Pluto": "Плутону",
+}
+
+_PLANET_INSTRUMENTAL_RU: dict[str, str] = {
+    "Sun": "Солнцем", "Moon": "Луной",
+    "Mercury": "Меркурием", "Venus": "Венерой", "Mars": "Марсом",
+    "Jupiter": "Юпитером", "Saturn": "Сатурном",
+    "Uranus": "Ураном", "Neptune": "Нептуном", "Pluto": "Плутоном",
+}
+
 
 def _clean_planet(name: str | None) -> str:
     if not name:
@@ -132,8 +169,28 @@ def _planet_ru(name: str) -> str:
     return table.get(name, name)
 
 
+def _planet_gen_ru(name: str) -> str:
+    return _PLANET_GENITIVE_RU.get(name, _planet_ru(name))
+
+
+def _planet_dat_ru(name: str) -> str:
+    return _PLANET_DATIVE_RU.get(name, _planet_ru(name))
+
+
+def _planet_inst_ru(name: str) -> str:
+    return _PLANET_INSTRUMENTAL_RU.get(name, _planet_ru(name))
+
+
 def _aspect_phrase(a: str) -> str:
     return _ASPECT_RU.get(a, a)
+
+
+def _aspect_prepositional(a: str) -> str:
+    return _ASPECT_PREPOSITIONAL_RU.get(a, _aspect_phrase(a))
+
+
+def _aspect_accusative(a: str) -> str:
+    return _ASPECT_ACCUSATIVE_RU.get(a, _aspect_phrase(a))
 
 
 def _find_main_aspect(
@@ -165,12 +222,13 @@ def _find_moon_testimony(signals: list[AstroSignal]) -> EvidenceItem | None:
         p2 = _clean_planet(sig.target_planet)
         if "Moon" in (p1, p2) and sig.aspect_type in ("trine", "sextile", "conjunction"):
             other = p2 if p1 == "Moon" else p1
-            aspect = _aspect_phrase(sig.aspect_type)
+            aspect_prep = _aspect_prepositional(sig.aspect_type)
+            aspect_acc = _aspect_accusative(sig.aspect_type)
             return EvidenceItem(
                 type="moon_testimony",
-                title=f"Луна в {aspect}е с {_planet_ru(other)}",
+                title=f"Луна в {aspect_prep} с {_planet_inst_ru(other)}",
                 explanation=(
-                    f"Луна делает {aspect} к {_planet_ru(other)} — это поддерживает "
+                    f"Луна делает {aspect_acc} к {_planet_dat_ru(other)} — это поддерживает "
                     "движение ситуации в благоприятную сторону."
                 ),
                 weight=0.3,
@@ -190,12 +248,12 @@ def _find_moon_blocking_testimony(signals: list[AstroSignal]) -> EvidenceItem | 
         p2 = _clean_planet(sig.target_planet)
         if "Moon" in (p1, p2) and sig.aspect_type in ("square", "opposition"):
             other = p2 if p1 == "Moon" else p1
-            aspect = _aspect_phrase(sig.aspect_type)
+            aspect_prep = _aspect_prepositional(sig.aspect_type)
             return EvidenceItem(
                 type="moon_testimony",
-                title=f"Луна в {aspect}е с {_planet_ru(other)}",
+                title=f"Луна в {aspect_prep} с {_planet_inst_ru(other)}",
                 explanation=(
-                    f"Луна в {aspect}е с {_planet_ru(other)} — это создаёт трение "
+                    f"Луна в {aspect_prep} с {_planet_inst_ru(other)} — это создаёт трение "
                     "и тормозит развитие ситуации."
                 ),
                 weight=-0.3,
@@ -216,7 +274,7 @@ def _find_combustion(signals: list[AstroSignal], asc_ruler: str) -> EvidenceItem
         if {p1, p2} == {asc_ruler, "Sun"} and sig.aspect_type == "conjunction":
             return EvidenceItem(
                 type="combustion",
-                title=f"Сожжение {_planet_ru(asc_ruler)}",
+                title=f"Сожжение {_planet_gen_ru(asc_ruler)}",
                 explanation=(
                     f"{_planet_ru(asc_ruler)} слишком близко к Солнцу — это ослабляет "
                     "сигнификатор вопроса."
@@ -450,16 +508,17 @@ class HoraryEngine:
         neutral_factors: list[EvidenceItem] = []
 
         if main_signal is not None and main_score > 0:
-            aspect = _aspect_phrase(main_signal.aspect_type or "")
+            aspect_prep = _aspect_prepositional(main_signal.aspect_type or "")
+            aspect_acc = _aspect_accusative(main_signal.aspect_type or "")
             testimonies_for.append(
                 EvidenceItem(
                     type="main_aspect",
                     title=(
-                        f"{_planet_ru(asc_ruler)} в {aspect}е с {_planet_ru(significator)}"
+                        f"{_planet_ru(asc_ruler)} в {aspect_prep} с {_planet_inst_ru(significator)}"
                     ),
                     explanation=(
                         f"Главный сигнификатор {_planet_ru(asc_ruler)} и управитель темы "
-                        f"{_planet_ru(significator)} образуют {aspect} — это основное "
+                        f"{_planet_ru(significator)} образуют {aspect_acc} — это основное "
                         "свидетельство в пользу положительного ответа."
                     ),
                     weight=main_score,
@@ -470,16 +529,17 @@ class HoraryEngine:
                 )
             )
         elif main_signal is not None and main_score < 0:
-            aspect = _aspect_phrase(main_signal.aspect_type or "")
+            aspect_prep = _aspect_prepositional(main_signal.aspect_type or "")
+            aspect_acc = _aspect_accusative(main_signal.aspect_type or "")
             testimonies_against.append(
                 EvidenceItem(
                     type="main_aspect",
                     title=(
-                        f"{_planet_ru(asc_ruler)} в {aspect}е с {_planet_ru(significator)}"
+                        f"{_planet_ru(asc_ruler)} в {aspect_prep} с {_planet_inst_ru(significator)}"
                     ),
                     explanation=(
                         f"Главный сигнификатор {_planet_ru(asc_ruler)} и управитель темы "
-                        f"{_planet_ru(significator)} образуют {aspect} — это основное "
+                        f"{_planet_ru(significator)} образуют {aspect_acc} — это основное "
                         "свидетельство против."
                     ),
                     weight=main_score,

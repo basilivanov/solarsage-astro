@@ -124,7 +124,7 @@ describe("Today Wave 5 moon strip, hero phrase, and practical focus", () => {
 
     const strip = screen.getByTestId("today-moon-strip");
     expect(strip.getAttribute("data-voc")).toBe("true");
-    expect(screen.getByTestId("today-moon-strip-facts").textContent).toContain("Луна в знаке Лев");
+    expect(screen.getByTestId("today-moon-strip-facts").textContent).toContain("Луна в знаке Льва");
     expect(screen.getByTestId("today-moon-strip-facts").textContent).toContain("растущая Луна");
     expect(screen.getByTestId("today-moon-strip-facts").textContent).toContain("10-й дом");
     expect(screen.getByTestId("today-moon-strip-facts").textContent).toContain("74%");
@@ -142,6 +142,28 @@ describe("Today Wave 5 moon strip, hero phrase, and practical focus", () => {
       "sphere-navigator",
       "how-calculated",
     ]);
+
+    cleanup();
+    render(
+      <TodayScreen
+        payload={{
+          ...heroSupportive,
+          dailyRhythm: { moonSign: "Virgo", phaseIndex: 2 },
+        } as unknown as TodayConvergencePayload}
+      />,
+    );
+    expect(screen.getByTestId("today-moon-strip-facts").textContent).toContain("Луна в знаке Девы");
+
+    cleanup();
+    render(
+      <TodayScreen
+        payload={{
+          ...heroSupportive,
+          dailyRhythm: { moonSign: "Pisces", phaseIndex: 6 },
+        } as unknown as TodayConvergencePayload}
+      />,
+    );
+    expect(screen.getByTestId("today-moon-strip-facts").textContent).toContain("Луна в знаке Рыб");
   });
 
   it("extracts Hero phrase and Practical Focus directly from today-narrative-v8 block fields without root keys", () => {

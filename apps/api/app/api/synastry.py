@@ -428,7 +428,7 @@ async def get_synastry_report(
         precision=partner.precision,
         score=det.get("score", 50),
         status=det.get("status", "mid"),
-        verdict=nar.get("verdict", "Анализ совместимости пара"),
+        verdict=nar.get("verdict", "Анализ совместимости пары"),
         summary=nar.get("summary", "Отчёт формируется."),
         hero_title=nar.get("hero_title"),
         hero_description=nar.get("hero_description"),

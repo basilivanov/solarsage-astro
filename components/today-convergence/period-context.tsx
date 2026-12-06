@@ -36,9 +36,9 @@ type Props = { context: TodayConvergencePeriodContext };
 function formatActiveRange(activeFrom: string | null | undefined, activeUntil: string | null | undefined): string | null {
   const from = formatIsoDateRu(activeFrom);
   const until = formatIsoDateRu(activeUntil);
-  if (from && until) return `Активен с ${from} по ${until}.`;
-  if (from) return `Активен с ${from}.`;
-  if (until) return `Активен до ${until}.`;
+  if (from && until) return `Действует с ${from} по ${until}.`;
+  if (from) return `Действует с ${from}.`;
+  if (until) return `Действует до ${until}.`;
   return null;
 }
 

@@ -318,13 +318,15 @@ def build_event_title(factor: Any) -> tuple[str, str | None]:
         # key their target as the house number), else the semantic id segment.
         house_num_raw = _get_field(factor, "house") or (tgt_raw if target_type == "house" else "") or (parts[3] if len(parts) >= 4 else "")
         try:
-            h_int = int(house_num_raw)
+            h_int: int | None = int(house_num_raw)
             h_ord = HOUSE_ORDINAL_RU.get(h_int, f"{h_int}-м")
         except (TypeError, ValueError):
+            h_int = None
             h_ord = f"{house_num_raw}"
 
         human = f"{src_nom} в твоём {h_ord} доме"
-        return human, f"{src_nom} в {house_num_raw} доме"
+        prep = "во" if h_int == 2 else "в"
+        return human, f"{src_nom} {prep} {h_ord} доме"
 
     # Default clean fallback
     human = f"{src_nom} {tgt_nom}".strip() or factor_id

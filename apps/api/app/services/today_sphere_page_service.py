@@ -843,7 +843,7 @@ def _period_synthesis(
         return f"{lead}: {focus}."[:600]
 
     count_label = _ru_period_count(len(cycles))
-    verb = "сходится" if len(cycles) % 10 == 1 and len(cycles) % 100 != 11 else "сходятся"
+    verb = "сходятся" if len(cycles) % 10 in (2, 3, 4) and len(cycles) % 100 not in (12, 13, 14) else "сходится"
     techniques = {technique for technique, _planet in cycles}
     annual_count = sum(
         1 for technique, _planet in cycles if technique in {"annual_profection", "solar_return"}

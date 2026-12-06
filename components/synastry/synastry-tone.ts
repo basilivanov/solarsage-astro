@@ -20,6 +20,7 @@
 // public_entrypoints:
 //   - normalizeSynastryTone
 //   - getToneStatusLabel
+//   - getToneCounterLabel
 //   - getRelationLabel
 // semantic_blocks: none
 // owned_tests: none
@@ -89,6 +90,20 @@ export function getToneStatusLabel(tone: NormalizedSynastryTone): string {
     case "mid":
     default:
       return "Нормально"
+  }
+}
+
+export function getToneCounterLabel(tone: NormalizedSynastryTone, count: number): string {
+  const abs = Math.abs(Math.trunc(count))
+  const isSingular = abs % 10 === 1 && abs % 100 !== 11
+  switch (tone) {
+    case "good":
+      return isSingular ? "поддерживает" : "поддерживают"
+    case "bad":
+      return isSingular ? "напрягает" : "напрягают"
+    case "mid":
+    default:
+      return isSingular ? "неоднозначен" : "неоднозначны"
   }
 }
 

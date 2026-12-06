@@ -36,6 +36,11 @@
 import { Sparkles } from "lucide-react"
 import { useRouter } from "next/navigation"
 
+function remainingVerb(n: number): string {
+  const abs = Math.abs(Math.trunc(n))
+  return abs % 10 === 1 && abs % 100 !== 11 ? "Остался" : "Осталось"
+}
+
 function pluralizeDays(n: number): string {
   const abs = Math.abs(n) % 100
   const lastDigit = abs % 10
@@ -59,7 +64,7 @@ export function TrialBanner({ daysLeft }: { daysLeft: number }) {
           14 дней бесплатного доступа
         </div>
         <div className="text-[11.5px] text-muted-foreground">
-          Осталось {daysLeft} {pluralizeDays(daysLeft)}
+          {remainingVerb(daysLeft)} {daysLeft} {pluralizeDays(daysLeft)}
         </div>
       </div>
       <button

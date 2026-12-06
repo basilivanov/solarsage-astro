@@ -1,9 +1,32 @@
-import { describe, it, expect, vi } from "vitest"
-import { render, screen, fireEvent } from "@testing-library/react"
+import { describe, it, expect, vi, afterEach } from "vitest"
+import { render, screen, fireEvent, act } from "@testing-library/react"
 import React from "react"
 import { ElectionForm } from "@/components/readings/election/election-form"
+import { ElectionProcessingCard } from "@/components/readings/election/election-processing-card"
 
 describe("ElectionForm v2", () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it("renders typo-free subtitle 'рассчитаем подлинное астрологическое окно'", () => {
+    render(<ElectionForm onSubmit={vi.fn()} />)
+    expect(
+      screen.getByText("Выбери событие и интервал — рассчитаем подлинное астрологическое окно"),
+    ).toBeTruthy()
+  })
+
+  it("renders punctuated delayed notice in ElectionProcessingCard", () => {
+    vi.useFakeTimers()
+    render(<ElectionProcessingCard />)
+    act(() => {
+      vi.advanceTimersByTime(30000)
+    })
+    expect(screen.getByRole("status").textContent).toBe(
+      "Готовится дольше обычного — пожалуйста, подождите...",
+    )
+  })
+
   it("renders 6 base categories in grid", () => {
     render(<ElectionForm onSubmit={vi.fn()} />)
     expect(screen.getByTestId("election-category-card-relations")).toBeTruthy()

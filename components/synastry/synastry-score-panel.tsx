@@ -26,6 +26,7 @@
 "use client"
 
 import {
+  getToneCounterLabel,
   getToneStatusLabel,
   normalizeSynastryTone,
 } from "./synastry-tone"
@@ -56,6 +57,9 @@ export function SynastryScorePanel({
   const displayHeadline = verdict || heroTitle || statusLabel
   const displaySummary = summary || heroDescription || "Анализ взаимодействия завершён."
   const showStatusPill = displayHeadline.trim() !== statusLabel
+  const goodCount = counters.good || 0
+  const midCount = counters.mid || 0
+  const badCount = counters.bad || 0
 
   return (
     <section
@@ -106,26 +110,26 @@ export function SynastryScorePanel({
       <div className="grid grid-cols-3 gap-[7px] pt-1" data-testid="synastry-score-counters">
         <div className="rounded-[14px] bg-[#eaf5f0] dark:bg-[#1c2b25] px-[7px] py-[10px] text-center">
           <strong className="block font-sans text-[18px] font-[760] text-[#43806d] dark:text-[#63a893] leading-none mb-0.5">
-            {counters.good || 0}
+            {goodCount}
           </strong>
           <span className="block text-[10px] font-[760] text-[#43806d] dark:text-[#63a893]">
-            поддерживают
+            {getToneCounterLabel("good", goodCount)}
           </span>
         </div>
         <div className="rounded-[14px] bg-[#fbf1de] dark:bg-[#2d261a] px-[7px] py-[10px] text-center">
           <strong className="block font-sans text-[18px] font-[760] text-[#b07b36] dark:text-[#d49a4f] leading-none mb-0.5">
-            {counters.mid || 0}
+            {midCount}
           </strong>
           <span className="block text-[10px] font-[760] text-[#b07b36] dark:text-[#d49a4f]">
-            неоднозначны
+            {getToneCounterLabel("mid", midCount)}
           </span>
         </div>
         <div className="rounded-[14px] bg-[#fae9ec] dark:bg-[#2d1c20] px-[7px] py-[10px] text-center">
           <strong className="block font-sans text-[18px] font-[760] text-[#a64d59] dark:text-[#c96b77] leading-none mb-0.5">
-            {counters.bad || 0}
+            {badCount}
           </strong>
           <span className="block text-[10px] font-[760] text-[#a64d59] dark:text-[#c96b77]">
-            напрягают
+            {getToneCounterLabel("bad", badCount)}
           </span>
         </div>
       </div>

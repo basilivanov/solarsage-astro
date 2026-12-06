@@ -176,7 +176,19 @@ def test_house_angle_lot_titles():
     }
     human, tech = build_event_title(f_house)
     assert human == "Марс в твоём 10-м доме"
-    assert tech == "Марс в 10 доме"
+    assert tech == "Марс в 10-м доме"
+
+    # House 2 -> preposition "во"
+    f_house_2 = {
+        "factor_id": "sig:house:MARS:2",
+        "source_key": "MARS",
+        "target_key": "2",
+        "target_type": "house",
+        "house": 2,
+    }
+    human2, tech2 = build_event_title(f_house_2)
+    assert human2 == "Марс в твоём 2-м доме"
+    assert tech2 == "Марс во 2-м доме"
 
     # Angle
     f_angle = {

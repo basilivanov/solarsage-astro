@@ -32,6 +32,7 @@ import { ChevronDown } from "lucide-react";
 import type { TodayConvergencePayload } from "@/packages/contracts/today-convergence";
 import type { NatalPreviewChart } from "@/lib/contracts/natal";
 import { NatalChartWheel } from "@/components/readings/natal-chart-wheel";
+import { pluralizeRu } from "./today-formatters";
 
 type Props = {
   payload?: TodayConvergencePayload;
@@ -69,6 +70,11 @@ export function HowCalculated({ payload, chart }: Props) {
       : payload.impulses.length + (payload.mainEvent ? 1 : 0)
     : 0;
 
+  const factsVerb = factsCount % 10 === 1 && factsCount % 100 !== 11 ? "собран" : "собрано";
+  const factsLabel = pluralizeRu(factsCount, ["физический факт", "физических факта", "физических фактов"]);
+  const signalsVerb = signalsCount % 10 === 1 && signalsCount % 100 !== 11 ? "отобран" : "отобрано";
+  const signalsLabel = pluralizeRu(signalsCount, ["публичный сигнал", "публичных сигнала", "публичных сигналов"]);
+
   return (
     <section data-testid="how-calculated" className="rounded-[24px] border border-border/40 bg-card shadow-(--shadow-card)">
       <button
@@ -87,8 +93,8 @@ export function HowCalculated({ payload, chart }: Props) {
       <div id={contentId} hidden={!open} className="space-y-3 border-t border-border/50 px-4 py-3 text-[13px] leading-5 text-muted-foreground">
         {payload ? (
           <p data-testid="how-calculated-stats">
-            Для этого дня собрано {factsCount} физических факта неба; из них по правилам
-            доказательности отобрано {signalsCount} публичных сигнала. {birthTimeNote(payload)}
+            Для этого дня {factsVerb} {factsCount} {factsLabel} неба; из них по правилам
+            доказательности {signalsVerb} {signalsCount} {signalsLabel}. {birthTimeNote(payload)}
           </p>
         ) : null}
         <p>

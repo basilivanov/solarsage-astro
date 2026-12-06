@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import { SynastryPartnerCard } from "@/components/synastry/synastry-partner-card"
+import { SynastryScorePanel } from "@/components/synastry/synastry-score-panel"
 import type { SynastryPartnerListItem } from "@/lib/api/synastry"
 
 describe("SynastryPartnerCard", () => {
@@ -76,5 +77,33 @@ describe("SynastryPartnerCard", () => {
     const deleteBtn = screen.getByTestId("synastry-delete-btn")
     fireEvent.click(deleteBtn)
     expect(onDelete).toHaveBeenCalledWith("p-1")
+  })
+
+  it("agrees counter verbs with singular counts (1, 21) vs plural (0, 2+) in partner card and score panel", () => {
+    render(
+      <SynastryPartnerCard
+        partner={{ ...samplePartner, counters: { good: 1, mid: 21, bad: 1 } }}
+        onSelect={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+    )
+    const cardCounters = screen.getByTestId("synastry-card-counters")
+    expect(cardCounters.textContent).toContain("1 поддерживает")
+    expect(cardCounters.textContent).toContain("21 неоднозначен")
+    expect(cardCounters.textContent).toContain("1 напрягает")
+
+    render(
+      <SynastryScorePanel
+        score={75}
+        status="good"
+        verdict="Хорошая гармония"
+        summary="Краткий разбор"
+        counters={{ good: 1, mid: 0, bad: 21 }}
+      />,
+    )
+    const scoreCounters = screen.getByTestId("synastry-score-counters")
+    expect(scoreCounters.textContent).toContain("1поддерживает")
+    expect(scoreCounters.textContent).toContain("0неоднозначны")
+    expect(scoreCounters.textContent).toContain("21напрягает")
   })
 })

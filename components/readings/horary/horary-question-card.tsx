@@ -58,7 +58,7 @@ export function HoraryQuestionCard({ question }: Props) {
     iconClass = "text-destructive"
     StatusIcon = XCircle
   } else if (status === "refunded") {
-    verdictText = "Возвращен"
+    verdictText = "Кредит возвращён"
     iconClass = "text-muted-foreground"
     StatusIcon = HelpCircle
   } else if (status === "answered" && answer) {
@@ -143,7 +143,11 @@ export function HoraryQuestionCard({ question }: Props) {
 
           <div className="mt-2 flex items-center justify-between gap-3 text-[13px] text-muted-foreground">
             <div className="min-w-0">
-              <span>Ответ: <strong className="text-foreground" data-testid="horary-verdict-text">{verdictText}</strong></span>
+              {status === "refunded" ? (
+                <strong className="text-foreground" data-testid="horary-verdict-text">{verdictText}</strong>
+              ) : (
+                <span>Ответ: <strong className="text-foreground" data-testid="horary-verdict-text">{verdictText}</strong></span>
+              )}
               {(status === "failed" || status === "expired") && creditRefunded ? (
                 <p className="mt-1 text-[12px] text-emerald-600 dark:text-emerald-400">
                   Списание возвращено

@@ -137,4 +137,15 @@ describe("NatalReadingPage — no English signs in UI", () => {
     expect(body).toContain("Лев");
     expect(body).toContain("Весы");
   });
+
+  it("renders Latin 'LLM' (not Cyrillic homoglyph) in NatalGeneratingScreen", async () => {
+    const { NatalGeneratingScreen } = await import(
+      "@/components/readings/natal-preview/natal-generating-screen"
+    );
+    render(<NatalGeneratingScreen name="Анна" />);
+    expect(
+      screen.getByText("Анна, LLM бережно анализирует каждый фактор твоей карты"),
+    ).toBeTruthy();
+    expect(screen.queryByText(/ЛLM/)).toBeNull();
+  });
 });

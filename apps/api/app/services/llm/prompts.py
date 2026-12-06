@@ -32,7 +32,14 @@
 #   - _build_full_context
 # END_MODULE_MAP: M-LLM-PROMPTS
 
-from app.services.llm.russian import _planet, _HOUSE_RU, _ASPECT_RU, _SPHERE_RU
+from app.services.llm.russian import (
+    _ASPECT_RU,
+    _SPHERE_RU,
+    _aspect_prep,
+    _house_in_ru,
+    _planet,
+    _planet_inst,
+)
 
 
 # LLM must NOT compute astrology — only interpret pre-computed backend data.
@@ -51,15 +58,15 @@ def _build_signal_descriptions(signals: list, limit: int = 5) -> str:
     for s in signals[:limit]:
         p = _planet(s.planet)
         if s.type == "planet_in_house":
-            h = _HOUSE_RU.get(s.house or 0, f"{s.house} дом")
+            h = _house_in_ru(s.house)
             lines.append(
-                f"- {p} в {h} (сила {s.strength:.2f})"
+                f"- {p} {h} (сила {s.strength:.2f})"
             )
         elif s.type == "aspect" and s.aspect_type and s.target_planet:
-            a = _ASPECT_RU.get(s.aspect_type, s.aspect_type)
-            t = _planet(s.target_planet)
+            a = _aspect_prep(s.aspect_type)
+            t = _planet_inst(s.target_planet)
             lines.append(
-                f"- {p} в {a}е с {t} (орб {s.orb:.1f}°, сила {s.strength:.2f})"
+                f"- {p} в {a} с {t} (орб {s.orb:.1f}°, сила {s.strength:.2f})"
             )
     return "\n".join(lines) if lines else "— нет ярко выраженных сигналов"
 
@@ -124,8 +131,9 @@ def _build_full_context(
     for i, s in enumerate(top_signals[:5]):
         p = _planet(s.planet)
         if s.type == "planet_in_house":
+            prep = "во" if s.house == 2 else "в"
             parts.append(
-                f"{i+1}. [сила {s.strength:.2f}] {p} в {s.house} доме"
+                f"{i+1}. [сила {s.strength:.2f}] {p} {prep} {s.house}-м доме"
             )
         elif s.type == "aspect" and s.aspect_type and s.target_planet:
             a = _ASPECT_RU.get(s.aspect_type, s.aspect_type)

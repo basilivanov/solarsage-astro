@@ -80,6 +80,28 @@ const ZODIAC_SIGNS = [
   "Pisces",
 ]
 
+function possessiveYourPlanet(planet: string): "Твой" | "Твоя" | "Твоё" {
+  const key = planet.trim().toLowerCase()
+  if (key === "sun" || key === "солнце") return "Твоё"
+  if (
+    key === "moon" ||
+    key === "луна" ||
+    key === "venus" ||
+    key === "венера" ||
+    key === "lilith" ||
+    key === "лилит"
+  ) {
+    return "Твоя"
+  }
+  return "Твой"
+}
+
+function formatInSignRu(sign: string | null | undefined, signPrepRu: string): string {
+  if (!signPrepRu) return ""
+  if (sign === "Leo" || signPrepRu === "Льве") return "во Льве"
+  return `в ${signPrepRu}`
+}
+
 // START_BLOCK: SYNASTRY_WHEEL
 export function SynastryWheel({
   ownerPlanets = [],
@@ -258,9 +280,9 @@ export function SynastryWheel({
             const strokeWidth = isSelected ? 3.5 : isConnectedToSelectedPlanet ? 2.5 : 1.8
             const opacity = isSelected ? 1.0 : isConnectedToSelectedPlanet ? 0.9 : isDimmed ? 0.08 : 0.55
 
-            const opNameRu = PLANET_RU_NAMES[ownerPlanetName] || ownerPlanetName
-            const ppNameRu = PLANET_RU_NAMES[partnerPlanetName] || partnerPlanetName
-            const aspectAriaLabel = `Твой ${opNameRu} — ${asp.title} — ${ppNameRu} партнёра`
+            const opNameRu = PLANET_RU_NAMES[ownerNode.planet] || PLANET_RU_NAMES[ownerPlanetName] || ownerPlanetName
+            const ppNameRu = PLANET_RU_NAMES[partnerNode.planet] || PLANET_RU_NAMES[partnerPlanetName] || partnerPlanetName
+            const aspectAriaLabel = `${possessiveYourPlanet(ownerNode.planet)} ${opNameRu} — ${asp.title} — ${ppNameRu} партнёра`
 
             const handleLineClick = () => {
               onAspectSelect(asp.id)
@@ -319,8 +341,9 @@ export function SynastryWheel({
             const glyph = PLANET_SYMBOLS[node.planet] || node.planet.slice(0, 2)
             const pRu = PLANET_RU_NAMES[node.planet] || node.planet
             const sRuPrep = SIGN_RU_NAMES_PREPOSITIONAL[node.sign || ""] || node.sign || ""
+            const inSignStr = formatInSignRu(node.sign, sRuPrep)
 
-            const ariaLabel = `Твоё ${pRu}${sRuPrep ? ` в ${sRuPrep}` : ""}`
+            const ariaLabel = `${possessiveYourPlanet(node.planet)} ${pRu}${inSignStr ? ` ${inSignStr}` : ""}`
 
             return (
               <g
@@ -376,9 +399,10 @@ export function SynastryWheel({
             const glyph = PLANET_SYMBOLS[node.planet] || node.planet.slice(0, 2)
             const pRu = PLANET_RU_NAMES[node.planet] || node.planet
             const sRuPrep = SIGN_RU_NAMES_PREPOSITIONAL[node.sign || ""] || node.sign || ""
+            const inSignStr = formatInSignRu(node.sign, sRuPrep)
             const houseStr = node.houseReliable && node.house ? `, ${node.house} дом` : ""
 
-            const ariaLabel = `${pRu} партнёра${sRuPrep ? ` в ${sRuPrep}` : ""}${houseStr}`
+            const ariaLabel = `${pRu} партнёра${inSignStr ? ` ${inSignStr}` : ""}${houseStr}`
 
             return (
               <g
@@ -444,7 +468,7 @@ export function SynastryWheel({
           >
             <button
               type="button"
-              aria-label="Закрыть информацию планете"
+              aria-label="Закрыть информацию о планете"
               onClick={() => onPlanetSelect(null)}
               className="absolute top-3 right-3 text-muted-foreground hover:text-foreground p-1"
             >
@@ -457,8 +481,9 @@ export function SynastryWheel({
               </span>
               <div>
                 <h4 className="font-serif text-[16px] font-semibold text-foreground leading-snug">
-                  {selectedNode.owner === "user" ? "Твоё" : "Партнёра"}{" "}
-                  {PLANET_RU_NAMES[selectedNode.planet] || selectedNode.planet}
+                  {selectedNode.owner === "user"
+                    ? `${possessiveYourPlanet(selectedNode.planet)} ${PLANET_RU_NAMES[selectedNode.planet] || selectedNode.planet}`
+                    : `${PLANET_RU_NAMES[selectedNode.planet] || selectedNode.planet} партнёра`}
                 </h4>
                 <div className="text-[12px] text-muted-foreground">
                   Знак: {SIGN_RU_NAMES[selectedNode.sign || ""] || selectedNode.sign || "—"}

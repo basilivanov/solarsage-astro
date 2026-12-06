@@ -227,6 +227,38 @@ export function CycleProgressBar({
 // END_BLOCK: SIGNAL_BADGES
 
 // START_BLOCK: DAILY_BANDS
+const SIGN_GENITIVE_RU: Record<string, string> = {
+  aries: "Овна",
+  овен: "Овна",
+  taurus: "Тельца",
+  телец: "Тельца",
+  gemini: "Близнецов",
+  близнецы: "Близнецов",
+  cancer: "Рака",
+  рак: "Рака",
+  leo: "Льва",
+  лев: "Льва",
+  virgo: "Девы",
+  дева: "Девы",
+  libra: "Весов",
+  весы: "Весов",
+  scorpio: "Скорпиона",
+  скорпион: "Скорпиона",
+  sagittarius: "Стрельца",
+  стрелец: "Стрельца",
+  capricorn: "Козерога",
+  козерог: "Козерога",
+  aquarius: "Водолея",
+  водолей: "Водолея",
+  pisces: "Рыб",
+  рыбы: "Рыб",
+};
+
+function formatMoonSignGenitive(rawSign: string): string {
+  const trimmed = rawSign.trim();
+  return SIGN_GENITIVE_RU[trimmed.toLowerCase()] ?? trimmed;
+}
+
 export function DailyMoonRhythmStrip({ rhythm }: { rhythm: DailyRhythmInfo | null }) {
   // START_FUNCTION_CONTRACT: F-M-TODAY-SIGNAL-INDICATORS.DailyMoonRhythmStrip
   // purpose: Render the compact lunar rhythm strip right under the date header (phase, sign, natal house, VoC).
@@ -239,7 +271,7 @@ export function DailyMoonRhythmStrip({ rhythm }: { rhythm: DailyRhythmInfo | nul
   if (!rhythm) return null;
 
   const parts: string[] = [];
-  if (rhythm.moonSign) parts.push(`Луна в знаке ${rhythm.moonSign}`);
+  if (rhythm.moonSign) parts.push(`Луна в знаке ${formatMoonSignGenitive(rhythm.moonSign)}`);
   if (rhythm.phaseName) parts.push(rhythm.phaseName);
   if (rhythm.natalHouse !== null) parts.push(`${rhythm.natalHouse}-й дом`);
   if (rhythm.illumination !== null) parts.push(`${rhythm.illumination}%`);

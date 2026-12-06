@@ -100,7 +100,7 @@ function buildVariant(
       tone: "active",
       label: "Доступ",
       title: "Доступ активен",
-      subtitle: `Осталось ${days} ${pluralDays(days)}${ending ? ` · ${ending}` : ""}`,
+      subtitle: `${remainingVerb(days)} ${days} ${pluralDays(days)}${ending ? ` · ${ending}` : ""}`,
       footnote:
         "Сначала расходуются бонусные дни. Подписка продлит доступ без перерыва.",
       ...(billing && !billing.unavailable && billing.ready ? subscribeButtons(billing) : unavailableButtons),
@@ -198,6 +198,11 @@ function buildVariant(
       "Открой доступ подпиской — или пригласи друга: вы оба получите 14 дней бесплатно.",
     ...(billing && !billing.unavailable && billing.ready ? subscribeButtons(billing) : unavailableButtons),
   }
+}
+
+function remainingVerb(n: number) {
+  const abs = Math.abs(Math.trunc(n))
+  return abs % 10 === 1 && abs % 100 !== 11 ? "Остался" : "Осталось"
 }
 
 function pluralDays(n: number) {

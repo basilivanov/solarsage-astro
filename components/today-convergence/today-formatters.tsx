@@ -170,12 +170,20 @@ export function normalizePeriodSynthesisCopy(text: string): string {
   );
   return withAgreement.replace(
     /(^|[^\p{L}\p{N}_])(\d+)\s+периода(?![\p{L}\p{N}_])/giu,
-    (match, lead: string, rawCount: string) => {
+    (match, lead: string, rawCount: string, offset: number, source: string) => {
       const count = Number(rawCount);
-      if (pluralizeRu(count, ["период", "периода", "периодов"]) === "периодов") {
-        return `${lead}${rawCount} периодов`;
+      const pluralForm = pluralizeRu(count, ["период", "периода", "периодов"]);
+      if (pluralForm === "период") {
+        const beforeNumber = source.slice(0, offset + lead.length);
+        if (
+          /(?:^|[^\p{L}\p{N}_])(?:в\s+течение|на\s+протяжении|во\s+время|в\s+рамках|в\s+ходе|после|до|для|из|без|около|внутри)\s+$/iu.test(
+            beforeNumber,
+          )
+        ) {
+          return match;
+        }
       }
-      return match;
+      return `${lead}${rawCount} ${pluralForm}`;
     },
   );
 }

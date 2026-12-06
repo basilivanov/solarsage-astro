@@ -84,7 +84,7 @@ export function ElectionProcessingCard() {
         </p>
         {isDelayed && (
           <p className="text-[13px] text-amber-500 font-medium mt-2" role="status">
-            Готовится дольше обычного, пожалуйста подождите...
+            Готовится дольше обычного — пожалуйста, подождите...
           </p>
         )}
       </div>

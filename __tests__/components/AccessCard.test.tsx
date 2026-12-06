@@ -294,4 +294,38 @@ describe("AccessCard billing contract", () => {
     expect((button as HTMLButtonElement).disabled).toBe(true)
     expect(onSubscribe).not.toHaveBeenCalled()
   })
+
+  it("uses singular verb 'Остался' for 1 and 21 trial days in both AccessCards", () => {
+    const { rerender } = render(
+      <ProfileAccessCard
+        access={{ ...access, state: "trial", hasAccess: true, daysLeft: 1 }}
+        currentState="trial"
+      />,
+    )
+    expect(screen.getByText(/Остался 1 день/)).toBeTruthy()
+
+    rerender(
+      <ProfileAccessCard
+        access={{ ...access, state: "trial", hasAccess: true, daysLeft: 21 }}
+        currentState="trial"
+      />,
+    )
+    expect(screen.getByText(/Остался 21 день/)).toBeTruthy()
+
+    rerender(
+      <ProfileAccessCard
+        access={{ ...access, state: "trial", hasAccess: true, daysLeft: 2 }}
+        currentState="trial"
+      />,
+    )
+    expect(screen.getByText(/Осталось 2 дня/)).toBeTruthy()
+
+    render(
+      <MonetizationAccessCard
+        access={{ ...access, state: "trial", hasAccess: true, daysLeft: 1 }}
+        currentState="trial"
+      />,
+    )
+    expect(screen.getAllByText(/Остался 1 день/).length).toBeGreaterThanOrEqual(1)
+  })
 })

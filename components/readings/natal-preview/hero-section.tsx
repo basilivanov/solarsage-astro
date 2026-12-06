@@ -41,23 +41,38 @@ type Props = {
   birthCity?: string | null
 }
 
-const SIGN_RU: Record<string, string> = {
-  Aries: "Овне", Taurus: "Тельце", Gemini: "Близнецах",
-  Cancer: "Раке", Leo: "Льве", Virgo: "Деве",
-  Libra: "Весах", Scorpio: "Скорпионе", Sagittarius: "Стрельце",
-  Capricorn: "Козероге", Aquarius: "Водолее", Pisces: "Рыбах",
+const SIGN_IN_RU: Record<string, string> = {
+  aries: "в Овне", овен: "в Овне", овне: "в Овне",
+  taurus: "в Тельце", телец: "в Тельце", тельце: "в Тельце",
+  gemini: "в Близнецах", близнецы: "в Близнецах", близнецах: "в Близнецах",
+  cancer: "в Раке", рак: "в Раке", раке: "в Раке",
+  leo: "во Льве", лев: "во Льве", льве: "во Льве",
+  virgo: "в Деве", дева: "в Деве", деве: "в Деве",
+  libra: "в Весах", весы: "в Весах", весах: "в Весах",
+  scorpio: "в Скорпионе", скорпион: "в Скорпионе", скорпионе: "в Скорпионе",
+  sagittarius: "в Стрельце", стрелец: "в Стрельце", стрельце: "в Стрельце",
+  capricorn: "в Козероге", козерог: "в Козероге", козероге: "в Козероге",
+  aquarius: "в Водолее", водолей: "в Водолее", водолее: "в Водолее",
+  pisces: "в Рыбах", рыбы: "в Рыбах", рыбах: "в Рыбах",
+}
+
+function formatInSign(sign: string | null | undefined): string | null {
+  const trimmed = sign?.trim()
+  if (!trimmed) return null
+  if (/^(?:в|во)\s+/iu.test(trimmed)) return trimmed
+  return SIGN_IN_RU[trimmed.toLowerCase()] ?? `в ${trimmed}`
 }
 
 // START_BLOCK: HERO_SECTION
 export function HeroSection({ ascSign, sunSign, moonSign, birthCity }: Props) {
-  const ascLabel = ascSign ? SIGN_RU[ascSign] ?? ascSign : null
-  const sunLabel = sunSign ? SIGN_RU[sunSign] ?? sunSign : null
-  const moonLabel = moonSign ? SIGN_RU[moonSign] ?? moonSign : null
+  const ascInSign = formatInSign(ascSign)
+  const sunInSign = formatInSign(sunSign)
+  const moonInSign = formatInSign(moonSign)
 
   const badges = [
-    ascLabel ? { label: `ASC в ${ascLabel}` } : null,
-    sunLabel ? { label: `Солнце в ${sunLabel}` } : null,
-    moonLabel ? { label: `Луна в ${moonLabel}` } : null,
+    ascInSign ? { label: `ASC ${ascInSign}` } : null,
+    sunInSign ? { label: `Солнце ${sunInSign}` } : null,
+    moonInSign ? { label: `Луна ${moonInSign}` } : null,
   ].filter(Boolean) as { label: string }[]
 
   return (

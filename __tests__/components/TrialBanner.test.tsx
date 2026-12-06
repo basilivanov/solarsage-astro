@@ -40,15 +40,16 @@ vi.mock('lucide-react', () => ({
 }))
 
 import { TrialBanner } from '@/components/monetization/trial-banner'
+import { TrialBanner as RootTrialBanner } from '@/components/trial-banner'
 
 /** Helper: the component splits text across multiple React text nodes,
- *  so getByText('Осталось N …') fails.  We match on the sub-container's
+ *  so getByText('Осталось/Остался N …') fails.  We match on the sub-container's
  *  textContent instead. */
 function getDaysLeftText(daysLeft: number): string | null {
   const { container } = render(<TrialBanner daysLeft={daysLeft} />)
-  // The "Осталось N …" text is inside the second child div (.min-w-0 > div:nth-child(2))
+  // The "Осталось/Остался N …" text is inside the second child div (.min-w-0 > div:nth-child(2))
   const subDivs = container.querySelectorAll('.min-w-0 > div')
-  const daysDiv = subDivs[1] // second div = "Осталось N день/дня/дней"
+  const daysDiv = subDivs[1] // second div = "Осталось/Остался N день/дня/дней"
   if (!daysDiv) return null
   const text = daysDiv.textContent ?? ''
   return text.replace(/\s+/g, ' ').trim()
@@ -62,7 +63,12 @@ describe('TrialBanner', () => {
 
   it('renders days left with correct pluralization for 1', () => {
     render(<TrialBanner daysLeft={1} />)
-    expect(screen.getByText('Осталось 1 день')).toBeTruthy()
+    expect(screen.getByText('Остался 1 день')).toBeTruthy()
+  })
+
+  it('renders days left with correct agreement on root TrialBanner as well', () => {
+    render(<RootTrialBanner daysLeft={1} />)
+    expect(screen.getByText('Остался 1 день')).toBeTruthy()
   })
 
   it('renders days left with correct pluralization for 3', () => {
@@ -92,7 +98,7 @@ describe('TrialBanner', () => {
 
   it('renders "21 день" for daysLeft=21 (correct Russian plural)', () => {
     const text = getDaysLeftText(21)
-    expect(text).toBe('Осталось 21 день')
+    expect(text).toBe('Остался 21 день')
   })
 
   it('renders "22 дня" for daysLeft=22', () => {
@@ -107,7 +113,7 @@ describe('TrialBanner', () => {
 
   it('renders "101 день" for daysLeft=101', () => {
     const text = getDaysLeftText(101)
-    expect(text).toBe('Осталось 101 день')
+    expect(text).toBe('Остался 101 день')
   })
 
   it('navigates to /profile#credits when clicking Subscription button', () => {

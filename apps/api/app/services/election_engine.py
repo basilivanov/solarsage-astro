@@ -38,6 +38,44 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 CANON_PATH = REPO_ROOT / "grace" / "canon" / "election_rules.v1.yml"
 
 
+_SIGN_PREPOSITIONAL_RU: dict[str, str] = {
+    "aries": "в Овне",
+    "taurus": "в Тельце",
+    "gemini": "в Близнецах",
+    "cancer": "в Раке",
+    "leo": "во Льве",
+    "virgo": "в Деве",
+    "libra": "в Весах",
+    "scorpio": "в Скорпионе",
+    "sagittarius": "в Стрельце",
+    "capricorn": "в Козероге",
+    "aquarius": "в Водолее",
+    "pisces": "в Рыбах",
+    "овен": "в Овне",
+    "телец": "в Тельце",
+    "близнецы": "в Близнецах",
+    "рак": "в Раке",
+    "лев": "во Льве",
+    "дева": "в Деве",
+    "весы": "в Весах",
+    "скорпион": "в Скорпионе",
+    "стрелец": "в Стрельце",
+    "козерог": "в Козероге",
+    "водолей": "в Водолее",
+    "рыбы": "в Рыбах",
+}
+
+
+def _moon_in_sign_ru(moon_sign: str, moon_sign_ru: str) -> str:
+    prep = _SIGN_PREPOSITIONAL_RU.get(moon_sign.strip().lower())
+    if prep:
+        return prep
+    prep_from_ru = _SIGN_PREPOSITIONAL_RU.get(moon_sign_ru.strip().lower())
+    if prep_from_ru:
+        return prep_from_ru
+    return f"в {moon_sign_ru}" if moon_sign_ru else "в знаке"
+
+
 def _load_canon() -> dict[str, Any]:
     if not CANON_PATH.exists():
         raise FileNotFoundError(f"Canon file not found: {CANON_PATH}")
@@ -126,15 +164,16 @@ async def scan(
 
         moon_sign = day.get("moon_sign", "")
         moon_sign_ru = moon_signs_ru.get(moon_sign, day.get("moon_sign_ru", moon_sign))
+        moon_in_sign = _moon_in_sign_ru(moon_sign, moon_sign_ru)
 
         if moon_sign in preferred_signs:
             score += pref_bonus
-            reasons.append(f"Луна в {moon_sign_ru} — благоприятный знак для события")
+            reasons.append(f"Луна {moon_in_sign} — благоприятный знак для события")
         elif moon_sign in disfavored_signs:
             score += dis_penalty
-            reasons.append(f"Луна в {moon_sign_ru} — нежелательный знак для события")
+            reasons.append(f"Луна {moon_in_sign} — нежелательный знак для события")
         else:
-            reasons.append(f"Луна в {moon_sign_ru} — нейтральный фон")
+            reasons.append(f"Луна {moon_in_sign} — нейтральный фон")
 
         waxing = bool(day.get("waxing"))
         if waxing:

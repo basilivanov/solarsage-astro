@@ -860,3 +860,22 @@ describe("CalculationDepth — houses vs cosmogram depth items", () => {
     expect(cosmogram.container.textContent).not.toContain("дома")
   })
 })
+
+describe("Natal preview Russian grammar & typography", () => {
+  it("formats HeroSection signs with 'во Льве' and accepts both English and Russian nominative keys", async () => {
+    const { HeroSection } = await import("@/components/readings/natal-preview/hero-section")
+
+    const { rerender } = render(
+      <HeroSection ascSign="Leo" sunSign="Лев" moonSign="Рыбы" birthCity="Москва" />,
+    )
+    const badges = screen.getByTestId("natal-hero-badges")
+    expect(badges.textContent).toContain("ASC во Льве")
+    expect(badges.textContent).toContain("Солнце во Льве")
+    expect(badges.textContent).toContain("Луна в Рыбах")
+
+    rerender(<HeroSection ascSign="Телец" sunSign="Овен" moonSign="Leo" />)
+    expect(badges.textContent).toContain("ASC в Тельце")
+    expect(badges.textContent).toContain("Солнце в Овне")
+    expect(badges.textContent).toContain("Луна во Льве")
+  })
+})

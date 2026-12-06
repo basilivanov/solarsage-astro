@@ -70,7 +70,7 @@ function buildVariant(
       tone: "active",
       label: "Доступ",
       title: "Доступ активен",
-      subtitle: `Осталось ${days} ${pluralDays(days)}${ending ? ` · ${ending}` : ""}`,
+      subtitle: `${remainingVerb(days)} ${days} ${pluralDays(days)}${ending ? ` · ${ending}` : ""}`,
       footnote:
         "Сначала расходуются бонусные дни. Оплата и подписка появятся после подключения реального платежного подтверждения.",
       primary: { label: "Подписка скоро появится", icon: ArrowRight, disabled: true },
@@ -120,6 +120,11 @@ function buildVariant(
     primary: { label: "Подписка скоро появится", icon: ArrowRight, disabled: true },
     secondary: { label: "Пригласить друга", onClick: onInvite, icon: Gift },
   }
+}
+
+function remainingVerb(n: number) {
+  const abs = Math.abs(Math.trunc(n))
+  return abs % 10 === 1 && abs % 100 !== 11 ? "Остался" : "Осталось"
 }
 
 function pluralDays(n: number) {

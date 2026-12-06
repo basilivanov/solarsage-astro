@@ -155,9 +155,9 @@ describe("HoraryQuestionCard", () => {
   });
 
   // -------------------------------------------------------------------------
-  // 4. Refunded status — HelpCircle icon, verdict "Возвращен"
+  // 4. Refunded status — HelpCircle icon, verdict "Кредит возвращён"
   // -------------------------------------------------------------------------
-  it("renders HelpCircle icon and verdict 'Возвращен' for refunded status", () => {
+  it("renders HelpCircle icon and 'Кредит возвращён' without 'Ответ:' prefix for refunded status", () => {
     renderCard({ status: "refunded", answer: null });
 
     const card = getCardLink();
@@ -166,8 +166,9 @@ describe("HoraryQuestionCard", () => {
     expect(iconEl?.tagName.toLowerCase()).toBe("svg");
 
     expect(screen.getByTestId("horary-verdict-text").textContent).toBe(
-      "Возвращен"
+      "Кредит возвращён"
     );
+    expect(card.textContent).not.toContain("Ответ:");
   });
 
   // -------------------------------------------------------------------------

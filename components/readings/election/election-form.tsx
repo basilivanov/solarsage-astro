@@ -139,7 +139,7 @@ export function ElectionForm({ onSubmit, disabled = false, disabledReason }: Pro
           Лучшие дни по звёздам
         </h2>
         <p className="text-[13px] text-muted-foreground mt-1">
-          Выбери событие и интервал — рассчитем подлинное астрологическое окно
+          Выбери событие и интервал — рассчитаем подлинное астрологическое окно
         </p>
       </div>
 

@@ -269,8 +269,8 @@ async def test_natal_preview_male_gender_wording(async_client: AsyncClient, make
         *(item["description"] for item in body["chapters"]),
         *body["salesBullets"],
     ])
-    assert "ты собран" in text
-    assert "ты собрана" not in text
+    assert "Ты собран" in text
+    assert "Ты собрана" not in text
 
 
 @pytest.mark.asyncio
@@ -301,8 +301,8 @@ async def test_natal_preview_female_gender_wording(async_client: AsyncClient, ma
         *(item["description"] for item in body["chapters"]),
         *body["salesBullets"],
     ])
-    assert "ты собрана" in text
-    assert "ты собран:" not in text
+    assert "Ты собрана" in text
+    assert "Ты собран:" not in text
 
 
 @pytest.mark.asyncio

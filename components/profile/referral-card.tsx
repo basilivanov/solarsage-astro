@@ -36,6 +36,15 @@ type Props = {
   referral: ReferralMeta
 }
 
+function pluralDays(n: number): string {
+  const abs = Math.abs(Math.trunc(n))
+  const mod10 = abs % 10
+  const mod100 = abs % 100
+  if (mod10 === 1 && mod100 !== 11) return "день"
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return "дня"
+  return "дней"
+}
+
 // START_BLOCK: REFERRAL_CARD_COMPONENT
 export function ReferralCard({ referral }: Props) {
   const share = useShareInvite()
@@ -54,7 +63,7 @@ export function ReferralCard({ referral }: Props) {
             Пригласи друга
           </div>
           <div className="mt-1 text-[13px] leading-snug text-muted-foreground">
-            Вы оба получите {referral.rewardDays} дней доступа
+            Вы оба получите {referral.rewardDays} {pluralDays(referral.rewardDays)} доступа
           </div>
         </div>
       </div>

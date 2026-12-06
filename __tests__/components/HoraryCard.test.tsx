@@ -48,4 +48,21 @@ describe("HoraryCard / Shared Credits Card", () => {
     expect(screen.getByText(/Бесплатный еженедельный: потрачен/i)).toBeDefined()
     expect(screen.getByText(/Следующий бесплатный:/i)).toBeDefined()
   })
+
+  it("uses singular verb 'Остался' when 1 credit remains", () => {
+    render(
+      <HoraryCard
+        horary={{
+          weeklyFreeAvailable: true,
+          weeklyFreeExpiresAt: null,
+          nextWeeklyFreeAt: null,
+          bonusCredits: 0,
+          paidCredits: 0,
+          canPurchase: true,
+        }}
+      />
+    )
+
+    expect(screen.getByText(/Остался 1 разбор/i)).toBeDefined()
+  })
 })
