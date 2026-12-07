@@ -66,36 +66,68 @@ from app.schemas.natal import (
 
 _SPHERE_TITLES = {
     "love": "Отношения",
-    "money": "Деньги",
-    "career": "Карьера",
-    "health": "Ресурс",
-    "family": "Семья",
+    "money": "Финансы",
+    "career": "Работа и карьера",
+    "health": "Здоровье",
+    "family": "Дом и семья",
     "self": "Личность",
+    "personal": "Личная жизнь",
+    "spirituality": "Внутренний путь",
+    "work": "Работа и карьера",
+    "finance": "Финансы",
+    "documents": "Документы и дела",
+    "relationships": "Отношения",
+    "sport": "Спорт и тонус",
+    "communication": "Общение",
+    "home_family": "Дом и семья",
+    "travel": "Поездки и горизонты",
+    "creativity": "Творчество",
+    "study": "Учёба и навыки",
+    "friends_goals": "Друзья и планы",
 }
 
 _SPHERE_TITLES_CAP = {
-    "thinking_speech_learning": "Мысли · речь · учёба",
-    "work_status_achievement": "Работа · статус · достижения",
-    "relationships_partnership": "Отношения · партнёрство",
-    "body_energy_health": "Тело · энергия · здоровье",
-    "money_security_resources": "Деньги · ресурсы",
-    "emotions_inner_world": "Эмоции · внутренний мир",
-    "family_roots_ancestors": "Семья · корни · предки",
-    "creativity_self_expression": "Творчество · самовыражение",
-    "spirit_meaning_transformation": "Дух · смысл · трансформация",
+    "thinking_speech_learning": "Мышление и общение",
+    "work_status_achievement": "Работа и карьера",
+    "relationships_partnership": "Отношения",
+    "body_energy_health": "Здоровье",
+    "money_security_resources": "Финансы",
+    "home_family_roots": "Дом и семья",
+    "inner_background_unconscious": "Внутренний мир",
+    "crisis_transformation_control": "Трансформация и сила",
+    "meaning_expansion_vector": "Смыслы и развитие",
+    "emotions_inner_world": "Эмоции и внутренний мир",
+    "family_roots_ancestors": "Дом и семья",
+    "creativity_self_expression": "Творчество и самовыражение",
+    "spirit_meaning_transformation": "Смыслы и развитие",
 }
 
 _PLANET_TITLES = {
-    "Sun": "Солнце",
-    "Moon": "Луна",
-    "Mercury": "Меркурий",
-    "Venus": "Венера",
-    "Mars": "Марс",
-    "Jupiter": "Юпитер",
-    "Saturn": "Сатурн",
-    "Uranus": "Уран",
-    "Neptune": "Нептун",
-    "Pluto": "Плутон",
+    "sun": "Солнце",
+    "moon": "Луна",
+    "mercury": "Меркурий",
+    "venus": "Венера",
+    "mars": "Марс",
+    "jupiter": "Юпитер",
+    "saturn": "Сатурн",
+    "uranus": "Уран",
+    "neptune": "Нептун",
+    "pluto": "Плутон",
+    "northnode": "Северный узел",
+    "northnodetrue": "Северный узел",
+    "northnodemean": "Северный узел",
+    "truenode": "Северный узел",
+    "meannode": "Северный узел",
+    "rahu": "Северный узел",
+    "southnode": "Южный узел",
+    "southnodetrue": "Южный узел",
+    "southnodemean": "Южный узел",
+    "ketu": "Южный узел",
+    "chiron": "Хирон",
+    "lilith": "Лилит",
+    "blackmoon": "Лилит",
+    "selena": "Селена",
+    "whitemoon": "Селена",
 }
 
 _SIGN_RU = {
@@ -145,7 +177,11 @@ _TO_IN_SIGN_RU: dict[str, str] = {
 def _in_sign(sign: str) -> str:
     if not sign or sign == "—":
         return "—"
-    return _TO_IN_SIGN_RU.get(sign, f"во {sign}" if sign in ("Лев", "Льве") else f"в {sign}")
+    cleaned = sign.strip()
+    mapped = _TO_IN_SIGN_RU.get(cleaned) or _TO_IN_SIGN_RU.get(cleaned.title())
+    if mapped:
+        return mapped
+    return f"во {cleaned}" if cleaned in ("Лев", "Льве") else f"в {cleaned}"
 
 
 def _pluralize_factor_ru(n: int) -> str:
@@ -162,39 +198,89 @@ def _pluralize_factor_ru(n: int) -> str:
 
 def _gender_forms(gender: str) -> dict[str, str]:
     return {
-        "assembled": "Ты собран" if gender == "male" else "Ты собрана",
         "feels": "чувствуешь",
         "manifested": "проявлен" if gender == "male" else "проявлена",
     }
 
 
+def _normalize_planet_key(name: str | None) -> str:
+    return (name or "").strip().lower().replace("_", "").replace("-", "").replace(" ", "")
+
+
 def _planet_label(name: str | None) -> str:
-    if not name:
+    raw = (name or "").strip()
+    if not raw:
         return "Планета"
-    return _PLANET_TITLES.get(name, name)
+    mapped = _PLANET_TITLES.get(_normalize_planet_key(raw))
+    if mapped:
+        return mapped
+    has_cyrillic = any("а" <= ch.lower() <= "я" or ch.lower() == "ё" for ch in raw)
+    has_latin = any("a" <= ch.lower() <= "z" for ch in raw)
+    if has_cyrillic and not has_latin:
+        return raw
+    return "Планета"
+
+
+def _normalize_sphere_key(sphere_id: str | None) -> str:
+    return (sphere_id or "").strip().lower().replace("-", "_").replace(" ", "_")
 
 
 def _sphere_label(sphere_id: str) -> str:
-    return _SPHERE_TITLES_CAP.get(sphere_id) or _SPHERE_TITLES.get(sphere_id) or sphere_id.replace("_", " ").title()
+    raw = (sphere_id or "").strip()
+    if not raw:
+        return "Ключевая сфера"
+    normalized = _normalize_sphere_key(raw)
+    mapped = _SPHERE_TITLES_CAP.get(normalized) or _SPHERE_TITLES.get(normalized)
+    if mapped:
+        return mapped
+    has_cyrillic = any("а" <= ch.lower() <= "я" or ch.lower() == "ё" for ch in raw)
+    has_latin = any("a" <= ch.lower() <= "z" for ch in raw)
+    if has_cyrillic and not has_latin:
+        return raw
+    return "Ключевая сфера"
 
 
 def _build_spheres(scores, gender: str) -> list[NatalSpherePreview]:
     ranked = sorted(scores.get("sphere_scores", {}).items(), key=lambda item: item[1], reverse=True)
     _sphere_hints = {
-        "thinking_speech_learning": "Твой ум активно ищет информацию, обмен и новые знания.",
+        "thinking_speech_learning": "Твой ум активно ищет идеи, живое общение и новые знания.",
         "work_status_achievement": "Здесь заложен твой потенциал роста, статуса и профессионального признания.",
         "relationships_partnership": "Отношения — твоя важная опора и зеркало внутренних сценариев.",
-        "body_energy_health": "Телесный тонус, энергия и базовый ресурс — твоя фундаментальная опора.",
-        "money_security_resources": "Материальная стабильность и чувство безопасности тесно связаны в карте.",
+        "body_energy_health": "Телесный тонус, энергия и способность восстанавливаться — твоя фундаментальная опора.",
+        "money_security_resources": "Материальная устойчивость, доход и чувство опоры тесно связаны в твоей карте.",
+        "home_family_roots": "Дом, близкие и чувство корней формируют твою главную внутреннюю базу.",
+        "inner_background_unconscious": "Тонкая интуиция, уединение и глубина чувств дают тебе верную навигацию.",
+        "crisis_transformation_control": "У тебя сильный внутренний стержень — способность проходить перемены и обновляться.",
+        "meaning_expansion_vector": "Тебя ведут большие смыслы, поиск ориентиров и расширение горизонтов.",
+        "work": "Здесь заложен твой потенциал роста, статуса и профессионального признания.",
+        "career": "Здесь заложен твой потенциал роста, статуса и профессионального признания.",
+        "finance": "Материальная устойчивость, доход и чувство опоры тесно связаны в твоей карте.",
+        "money": "Материальная устойчивость, доход и чувство опоры тесно связаны в твоей карте.",
+        "documents": "Оформление дел, договоры и порядок в бумагах требуют ясности и внимания.",
+        "relationships": "Отношения — твоя важная опора и зеркало внутренних сценариев.",
+        "love": "Отношения — твоя важная опора и зеркало внутренних сценариев.",
+        "sport": "Телесная активность, движение и регулярный ритм дают тебе прилив сил.",
+        "communication": "Диалоги, договорённости и обмен идеями помогают тебе быстрее находить решения.",
+        "health": "Телесный тонус, энергия и способность восстанавливаться — твоя фундаментальная опора.",
+        "home_family": "Дом, близкие и чувство корней формируют твою главную внутреннюю базу.",
+        "family": "Дом, близкие и чувство корней формируют твою главную внутреннюю базу.",
+        "travel": "Дороги, смена обстановки и новые впечатления расширяют твои возможности.",
+        "creativity": "Творчество и самовыражение — твой естественный способ проявить себя.",
+        "study": "Обучение, новые навыки и живой интерес помогают тебе уверенно расти.",
+        "friends_goals": "Единомышленники, дружеский круг и долгосрочные цели дают тебе вдохновение.",
+        "self": "Личные качества, самоощущение и внутренний вектор особенно выражены в карте.",
+        "personal": "Личные желания, близость и внутренний отклик занимают заметное место в карте.",
+        "spirituality": "Тонкая интуиция, уединение и глубина чувств дают тебе верную навигацию.",
         "emotions_inner_world": "Внутренний мир, эмоции и интуиция — твоя глубинная навигация.",
-        "family_roots_ancestors": "Семья, род и корни формируют базовые сценарии опоры и близости.",
+        "family_roots_ancestors": "Дом, близкие и чувство корней формируют твою главную внутреннюю базу.",
         "creativity_self_expression": "Творчество и самовыражение — твой естественный способ проявить себя.",
-        "spirit_meaning_transformation": "Духовный рост, поиск смысла и глубокая трансформация — твой путь.",
+        "spirit_meaning_transformation": "Тебя ведут большие смыслы, поиск ориентиров и расширение горизонтов.",
     }
     result: list[NatalSpherePreview] = []
     for index, (sphere_id, score) in enumerate(ranked[:7], start=1):
         title = _sphere_label(sphere_id)
-        hint = _sphere_hints.get(sphere_id, f"Сфера «{title}» заметно выражена в карте.")
+        normalized = _normalize_sphere_key(sphere_id)
+        hint = _sphere_hints.get(normalized, f"Сфера «{title}» заметно выражена в карте.")
         result.append(
             NatalSpherePreview(
                 id=sphere_id,
@@ -262,39 +348,78 @@ def _build_chapters(gender: str) -> list[NatalChapterPreview]:
 
 
 def _build_personal_hook(meta, highlights, spheres, gender: str) -> str:
-    forms = _gender_forms(gender)
     by_id = {h.id: h.value for h in highlights}
     asc = by_id.get("asc")
-    sun = by_id.get("sun-sign", "—")
+    sun = by_id.get("sun-sign")
     moon = by_id.get("moon-sign")
-    top_sphere = spheres[0].title if spheres else "ключевая сфера"
-    if asc:
-        return (
-            f"{forms['assembled']}: с ASC {_in_sign(asc)} и Солнцем {_in_sign(sun)} у тебя особенно "
-            f"заметна тема «{top_sphere}», через неё ярче всего читается твой личный стиль."
-        )
-    if moon:
-        return (
-            f"{forms['assembled']}: по космограмме с Солнцем {_in_sign(sun)} и Луной {_in_sign(moon)} "
-            f"у тебя особенно заметна тема «{top_sphere}», через неё ярче всего читается твой личный стиль."
-        )
-    return (
-        f"{forms['assembled']}: с Солнцем {_in_sign(sun)} у тебя особенно заметна тема "
-        f"«{top_sphere}», через неё ярче всего читается твой личный стиль."
+    top_sphere = spheres[0].title if spheres else None
+
+    asc_in = _in_sign(asc) if asc and asc != "—" else None
+    sun_in = _in_sign(sun) if sun and sun != "—" else None
+    moon_in = _in_sign(moon) if moon and moon != "—" else None
+    is_cosmogram_meta = (
+        meta is not None
+        and getattr(meta, "asc_sign", None) is None
+        and getattr(meta, "birth_time", None) is None
     )
+
+    if asc_in:
+        first_sentence = (
+            f"Асцендент {asc_in} задаёт то, как тебя считывают люди, "
+            f"а Солнце {sun_in} отражает твой внутренний стержень."
+            if sun_in
+            else f"Асцендент {asc_in} задаёт то, как тебя считывают люди, и твой естественный стиль проявления в мире."
+        )
+        if top_sphere:
+            return (
+                f"{first_sentence} Главный акцент карты — сфера «{top_sphere}»: "
+                "именно в ней ты естественнее всего раскрываешь свою силу."
+            )
+        return first_sentence
+
+    if moon_in:
+        first_sentence = (
+            f"По космограмме Солнце {sun_in} задаёт твой главный вектор, а Луна {moon_in} — "
+            "то, как ты переживаешь эмоции и восстанавливаешь силы."
+            if sun_in
+            else f"По космограмме Луна {moon_in} показывает, как ты переживаешь эмоции и восстанавливаешь силы."
+        )
+        if top_sphere:
+            return (
+                f"{first_sentence} Особенно ярко в карте выделяется сфера «{top_sphere}» — "
+                "в ней скрыт твой главный ресурс."
+            )
+        return first_sentence
+
+    if sun_in:
+        prefix = f"По космограмме Солнце {sun_in}" if is_cosmogram_meta else f"Солнце {sun_in}"
+        if top_sphere:
+            return (
+                f"{prefix} задаёт твой характер и природный ритм действий. "
+                f"Сильнее всего в карте выражена сфера «{top_sphere}» — "
+                "именно в ней ты естественнее всего раскрываешь свой потенциал."
+            )
+        return f"{prefix} задаёт твой характер, ценности и природный ритм действий."
+
+    if top_sphere:
+        return (
+            f"В твоей карте особенно ярко звучит сфера «{top_sphere}» — "
+            "именно в ней сосредоточен твой главный ресурс."
+        )
+    return "Твоя карта показывает уникальный баланс характера, чувств и природных точек опоры."
 
 
 def _build_sales_bullets(gender: str, *, is_cosmogram: bool = False) -> list[str]:
-    forms = _gender_forms(gender)
-    third_bullet = (
-        "Получишь полный разбор планет, аспектов, достоинств и жизненных тем."
+    format_bullet = (
+        "8 персональных глав: детальный разбор по космограмме, планетам и аспектам без общих заготовок."
         if is_cosmogram
-        else "Получишь полный разбор планет, домов и жизненных тем."
+        else "8 персональных глав: детальный разбор по всем домам, планетам и аспектам твоей карты."
     )
     return [
-        f"Поймёшь, где в карте ты уже {forms['manifested']} сильнее всего.",
-        "Увидишь приоритетные сферы, а не разрозненные факты.",
-        third_bullet,
+        format_bullet,
+        "Разбор повторяющихся жизненных сценариев и понятные рекомендации для решений на каждый день.",
+        "Личная динамика в паре, карьере и финансах — развёрнутые выводы строго по карте без общих шаблонов.",
+        "Готовый отчёт остаётся в профиле навсегда, а как только всё соберётся — сразу напишем в Телеграм.",
     ]
 
 
@@ -508,19 +633,19 @@ class NatalService:
         highlights: list[NatalHighlight] = []
 
         if asc:
-            sign = _SIGN_NOM.get(asc.sign, asc.sign)
+            sign = _SIGN_NOM.get(asc.sign) or _SIGN_NOM.get(asc.sign.strip().title(), asc.sign)
             highlights.append(NatalHighlight(
                 id="asc", title="Асцендент", value=sign,
                 description="Как ты входишь в контакт и проявляешься внешне.",
             ))
         if sun:
-            sign = _SIGN_NOM.get(sun.sign, sun.sign)
+            sign = _SIGN_NOM.get(sun.sign) or _SIGN_NOM.get(sun.sign.strip().title(), sun.sign)
             highlights.append(NatalHighlight(
                 id="sun-sign", title="Солнце", value=sign,
                 description=f"Твой базовый вектор личности: через что ты {_gender_forms(gender)['manifested']} сильнее всего.",
             ))
         if moon:
-            sign = _SIGN_NOM.get(moon.sign, moon.sign)
+            sign = _SIGN_NOM.get(moon.sign) or _SIGN_NOM.get(moon.sign.strip().title(), moon.sign)
             highlights.append(NatalHighlight(
                 id="moon-sign", title="Луна", value=sign,
                 description=f"Эмоциональный отклик: как ты {_gender_forms(gender)['feels']} мир и восстанавливаешься.",
@@ -563,32 +688,36 @@ class NatalService:
     def _build_planets_from_context(context: NatalContextData, gender: str) -> list[NatalPlanetPreview]:
         """Build planet previews from NatalContextData."""
         _planet_hints = {
-            "Sun": "Твоё Солнце показывает базовый вектор личности и главный источник жизненной силы.",
-            "Moon": "Луна раскрывает эмоциональные потребности, интуицию и способ восстановления.",
-            "Mercury": "Меркурий определяет стиль мышления, речи и обработки информации.",
-            "Venus": "Венера показывает твой стиль любви, красоты, ценностей и привязанностей.",
-            "Mars": "Марс — это твоя воля, активность, инициатива и способ действия.",
-            "Jupiter": "Юпитер указывает на зоны роста, удачи и естественного расширения.",
-            "Saturn": "Сатурн показывает твои опоры, границы, ответственность и зоны дисциплины.",
-            "Uranus": "Уран отвечает за оригинальность, свободу и нестандартные решения.",
-            "Neptune": "Нептун связан с интуицией, мечтами, вдохновением и размытием границ.",
-            "Pluto": "Плутон — зона глубинной трансформации, силы и перерождения.",
+            "sun": "Твоё Солнце показывает базовый вектор личности и главный источник жизненной силы.",
+            "moon": "Луна раскрывает эмоциональные потребности, интуицию и способ восстановления.",
+            "mercury": "Меркурий определяет стиль мышления, речи и обработки информации.",
+            "venus": "Венера показывает твой стиль любви, красоты, ценностей и привязанностей.",
+            "mars": "Марс — это твоя воля, активность, инициатива и способ действия.",
+            "jupiter": "Юпитер указывает на зоны роста, удачи и естественного расширения.",
+            "saturn": "Сатурн показывает твои опоры, границы, ответственность и зоны дисциплины.",
+            "uranus": "Уран отвечает за оригинальность, свободу и нестандартные решения.",
+            "neptune": "Нептун связан с интуицией, мечтами, вдохновением и размытием границ.",
+            "pluto": "Плутон — зона глубинной трансформации, силы и перерождения.",
         }
         planets: list[NatalPlanetPreview] = []
         for planet in context.planets:
             name = planet.name
+            label = _planet_label(name)
             sign_en = planet.sign
-            sign_nom = _SIGN_NOM.get(sign_en, sign_en)
+            sign_nom = _SIGN_NOM.get(sign_en) or _SIGN_NOM.get((sign_en or "").strip().title(), sign_en)
             sign_in = _in_sign(sign_en)
             house_text = f"{planet.house} дом" if planet.house is not None else ""
-            hint = _planet_hints.get(name, f"{_planet_label(name)} — важный элемент твоей карты.")
+            hint = _planet_hints.get(
+                _normalize_planet_key(name),
+                f"{label} — важный элемент твоей карты.",
+            )
             planets.append(NatalPlanetPreview(
                 id=name.lower(),
-                name=_planet_label(name),
+                name=label,
                 sign=sign_nom,
                 house=planet.house,
                 score=None,
-                description=f"{_planet_label(name)} {sign_in}, {house_text}. {hint}" if house_text else f"{_planet_label(name)} {sign_in}. {hint}",
+                description=f"{label} {sign_in}, {house_text}. {hint}" if house_text else f"{label} {sign_in}. {hint}",
             ))
         return planets
 

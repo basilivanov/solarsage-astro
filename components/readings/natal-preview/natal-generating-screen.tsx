@@ -35,6 +35,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link"
 import { ChevronLeft, Check, Sparkles, Send } from "lucide-react"
 
+import { useTelegramSafeArea } from "@/hooks/use-telegram-safe-area"
+import { buildTopSafeAreaPaddingTop } from "@/lib/telegram/safe-area"
+
 /**
  * Красивый экран генерации натального отчёта.
  *
@@ -86,6 +89,7 @@ export function NatalGeneratingScreen({
   onComplete,
   isLive = false,
 }: Props) {
+  const telegramSafeArea = useTelegramSafeArea()
   const [completedIds, setCompletedIds] = useState<Set<string>>(new Set())
   const [activeId, setActiveId] = useState<string>(GENERATING_SECTIONS[0].id)
   const [elapsed, setElapsed] = useState(0)
@@ -154,22 +158,28 @@ export function NatalGeneratingScreen({
   const price = priceKopecks ? Math.round(priceKopecks / 100) : null
 
   return (
-    <div className="flex h-full w-full flex-col bg-background overflow-y-auto">
+    <div className="flex h-full w-full flex-col overflow-x-hidden overflow-y-auto bg-background">
       {/* Header */}
       <header
-        className="flex-none px-4 pb-4 border-b border-border/40"
-        style={{ paddingTop: "max(env(safe-area-inset-top), 1rem)" }}
+        className="flex-none border-b border-border/40 px-4 pb-3"
+        style={{
+          paddingTop: buildTopSafeAreaPaddingTop({
+            extraPadding: "0.75rem",
+            minPadding: "1rem",
+            insets: telegramSafeArea,
+          }),
+        }}
       >
         <Link
           href="/readings/natal"
-          className="inline-flex items-center gap-1.5 text-[14px] text-muted-foreground hover:text-foreground active:scale-95 transition"
+          className="inline-flex min-h-[36px] items-center gap-1.5 text-[14px] text-muted-foreground transition hover:text-foreground active:scale-95"
         >
           <ChevronLeft className="h-4 w-4" />
           <span>Натальная карта</span>
         </Link>
       </header>
 
-      <main className="flex-1 px-5 py-6 max-w-md mx-auto w-full space-y-6">
+      <main className="mx-auto w-full max-w-md flex-1 space-y-6 overflow-x-hidden px-5 py-6">
         {/* Hero block */}
         <div className="space-y-3">
           <div className="relative flex items-center justify-center">

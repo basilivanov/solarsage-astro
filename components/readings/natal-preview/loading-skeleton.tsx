@@ -54,13 +54,32 @@ export function LoadingSkeleton() {
         <div className="h-3 w-52 rounded bg-muted" />
       </div>
 
+      <div className="rounded-3xl border border-primary/15 bg-card p-5 space-y-3">
+        <div className="h-3 w-28 rounded bg-muted" />
+        <div className="h-6 w-56 rounded bg-muted" />
+        <div className="space-y-2">
+          {[1, 2, 3, 4].map((item) => (
+            <div key={item} className="flex items-start gap-3 rounded-2xl border border-border/45 bg-background/70 px-3.5 py-3">
+              <div className="h-8 w-8 flex-none rounded-full bg-muted" />
+              <div className="flex-1 space-y-1.5">
+                <div className="h-3.5 w-40 rounded bg-muted" />
+                <div className="h-3 w-full rounded bg-muted" />
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
       <div className="space-y-3">
         <div className="h-6 w-48 rounded bg-muted" />
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-1 gap-2.5">
           {[1, 2, 3].map((item) => (
-            <div key={item} className="rounded-2xl border border-border/45 bg-secondary/45 p-3">
-              <div className="h-2.5 w-14 mx-auto rounded bg-muted" />
-              <div className="mt-2 h-5 w-16 mx-auto rounded bg-muted" />
+            <div key={item} className="flex items-start gap-3 rounded-2xl border border-border/45 bg-secondary/35 px-3.5 py-3">
+              <div className="h-8 w-8 flex-none rounded-full bg-muted" />
+              <div className="flex-1 space-y-1.5">
+                <div className="h-4 w-32 rounded bg-muted" />
+                <div className="h-3 w-5/6 rounded bg-muted" />
+              </div>
             </div>
           ))}
         </div>

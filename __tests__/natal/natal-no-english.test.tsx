@@ -90,7 +90,7 @@ const russianPreview: NatalPreviewRead = {
     { id: "love", eyebrow: "Полный разбор", title: "Отношения и близость", locked: true, description: "Описание." },
     { id: "money", eyebrow: "Полный разбор", title: "Деньги и стратегия роста", locked: true, description: "Описание." },
   ],
-  personalHook: "Ты собрана: с ASC в Раке и Солнцем в Скорпионе у тебя особенно заметна тема «Отношения».",
+  personalHook: "С Асцендентом в Раке и Солнцем в Скорпионе у тебя особенно заметна тема «Отношения».",
   calculationStats: {
     planetsCount: 5,
     housesCount: 8,
@@ -136,6 +136,10 @@ describe("NatalReadingPage — no English signs in UI", () => {
     expect(body).toContain("Скорпион");
     expect(body).toContain("Лев");
     expect(body).toContain("Весы");
+    expect(screen.getByTestId("natal-hero").textContent).toContain("Асцендент в Раке");
+    expect(screen.getByTestId("natal-hero").textContent).not.toContain("ASC");
+    expect(screen.getByTestId("natal-highlights").textContent).not.toContain("ASC");
+    expect(screen.getByTestId("natal-reading-benefits").textContent).not.toMatch(/[A-Za-z]/);
   });
 
   it("renders Latin 'LLM' (not Cyrillic homoglyph) in NatalGeneratingScreen", async () => {

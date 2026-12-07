@@ -33,6 +33,11 @@ import type { NatalPreviewRead } from "@/lib/contracts/natal"
 
 const mockPush = vi.fn()
 const mockReplace = vi.fn()
+const mockTelegramState = {
+  webApp: null as unknown,
+  loaded: false,
+  inTelegram: false,
+}
 const mockRouter = {
   push: mockPush,
   replace: mockReplace,
@@ -46,6 +51,10 @@ vi.mock("next/navigation", () => ({
   useRouter: () => mockRouter,
   usePathname: () => "/readings/natal",
   useSearchParams: () => new URLSearchParams(),
+}))
+
+vi.mock("@/components/telegram-provider", () => ({
+  useTelegram: () => mockTelegramState,
 }))
 
 // ---- Mock API client ----
@@ -862,20 +871,214 @@ describe("CalculationDepth — houses vs cosmogram depth items", () => {
 })
 
 describe("Natal preview Russian grammar & typography", () => {
-  it("formats HeroSection signs with 'во Льве' and accepts both English and Russian nominative keys", async () => {
+  it("formats HeroSection signs with 'Асцендент' and 'во Льве' and accepts both English and Russian nominative keys", async () => {
     const { HeroSection } = await import("@/components/readings/natal-preview/hero-section")
 
     const { rerender } = render(
       <HeroSection ascSign="Leo" sunSign="Лев" moonSign="Рыбы" birthCity="Москва" />,
     )
     const badges = screen.getByTestId("natal-hero-badges")
-    expect(badges.textContent).toContain("ASC во Льве")
+    expect(badges.textContent).toContain("Асцендент во Льве")
+    expect(badges.textContent).not.toContain("ASC")
     expect(badges.textContent).toContain("Солнце во Льве")
     expect(badges.textContent).toContain("Луна в Рыбах")
 
     rerender(<HeroSection ascSign="Телец" sunSign="Овен" moonSign="Leo" />)
-    expect(badges.textContent).toContain("ASC в Тельце")
+    expect(badges.textContent).toContain("Асцендент в Тельце")
+    expect(badges.textContent).not.toContain("ASC")
     expect(badges.textContent).toContain("Солнце в Овне")
     expect(badges.textContent).toContain("Луна во Льве")
+  })
+})
+
+describe("HighlightsChips — horizontal row-card layout without overflow", () => {
+  it("renders horizontal single-column cards without line-clamp clipping so long words like 'восстанавливаешься.' fit cleanly", async () => {
+    const { HighlightsChips } = await import("@/components/readings/natal-preview/highlights-chips")
+
+    const { container } = render(
+      <HighlightsChips
+        grouped
+        highlights={[
+          { id: "asc", title: "Асцендент", value: "Рак", description: "Как ты входишь в контакт и проявляешься внешне." },
+          { id: "sun-sign", title: "Солнце", value: "Скорпион", description: "Твой базовый вектор личности." },
+          {
+            id: "moon-sign",
+            title: "Луна",
+            value: "Лев",
+            description: "Эмоциональный отклик: как ты чувствуешь мир и восстанавливаешься.",
+          },
+        ]}
+      />,
+    )
+
+    const grid = container.querySelector(".grid")
+    expect(grid).toBeTruthy()
+    expect(grid?.className).toContain("grid-cols-1")
+    expect(grid?.className).not.toContain("grid-cols-3")
+    expect(container.innerHTML).not.toContain("line-clamp-2")
+    expect(container.textContent).toContain("восстанавливаешься.")
+  })
+})
+
+describe("NatalReadingPage — Telegram safe-area header clearance", () => {
+  beforeEach(() => {
+    mockTelegramState.webApp = null
+    mockTelegramState.loaded = false
+    mockTelegramState.inTelegram = false
+    mockFetchNatalPreview.mockReset()
+    mockFetchNatalPreview.mockResolvedValue({ ok: true, data: VALID_PREVIEW_WITH_CHART })
+  })
+
+  it("uses buildTopSafeAreaPaddingTop fallback by default and clears Telegram iOS fullscreen controls via live WebApp insets", async () => {
+    const NatalReadingPage = (await import("@/app/(grace)/readings/natal/page")).default
+
+    const { unmount: unmountDefault } = render(<NatalReadingPage />)
+    const defaultHeader = await screen.findByTestId("natal-preview-header")
+    const defaultStyle = defaultHeader.getAttribute("style") || ""
+    expect(defaultStyle).toContain("--app-tg-top-inset")
+    expect(defaultStyle).toContain("--tg-content-safe-area-inset-top")
+    expect(defaultStyle).toContain("env(safe-area-inset-top)")
+    unmountDefault()
+
+    const listeners = new Map<string, Set<() => void>>()
+    const webApp = {
+      safeAreaInset: { top: 59 },
+      contentSafeAreaInset: { top: 0 },
+      isFullscreen: true,
+      onEvent: vi.fn((event: string, handler: () => void) => {
+        if (!listeners.has(event)) listeners.set(event, new Set())
+        listeners.get(event)!.add(handler)
+      }),
+      offEvent: vi.fn((event: string, handler: () => void) => {
+        listeners.get(event)?.delete(handler)
+      }),
+    }
+    mockTelegramState.webApp = webApp
+    mockTelegramState.loaded = true
+    mockTelegramState.inTelegram = true
+
+    const { unmount } = render(<NatalReadingPage />)
+    const liveHeader = await screen.findByTestId("natal-preview-header")
+    expect(liveHeader.getAttribute("style")).toContain("calc(107px + 0.75rem)")
+    expect(liveHeader.getAttribute("style")).toContain("calc(env(safe-area-inset-top) + 48px + 0.75rem)")
+
+    act(() => {
+      webApp.contentSafeAreaInset.top = 46
+      listeners.get("contentSafeAreaChanged")?.forEach((cb) => cb())
+    })
+    expect(liveHeader.getAttribute("style")).toContain("calc(105px + 0.75rem)")
+    expect(liveHeader.getAttribute("style")).toContain("calc(env(safe-area-inset-top) + 46px + 0.75rem)")
+
+    unmount()
+    expect(webApp.offEvent).toHaveBeenCalledWith("safeAreaChanged", expect.any(Function))
+    expect(webApp.offEvent).toHaveBeenCalledWith("contentSafeAreaChanged", expect.any(Function))
+    expect(webApp.offEvent).toHaveBeenCalledWith("fullscreenChanged", expect.any(Function))
+    expect(webApp.offEvent).toHaveBeenCalledWith("viewportChanged", expect.any(Function))
+  })
+})
+
+describe("NatalGeneratingPage & NatalReportPage — Telegram safe-area header clearance", () => {
+  beforeEach(() => {
+    mockTelegramState.webApp = null
+    mockTelegramState.loaded = false
+    mockTelegramState.inTelegram = false
+    mockFetchNatalPreview.mockReset()
+    mockFetchNatalGenerate.mockReset()
+    mockFetchNatalReport.mockReset()
+    mockFetchNatalPreview.mockResolvedValue({
+      ok: true,
+      data: {
+        meta: { name: "Backend User", birthDate: "2000-01-01", gender: "female" },
+        fullReportPurchasable: false,
+        fullReportPriceKopecks: 39900,
+      },
+    })
+    mockFetchNatalGenerate.mockResolvedValue({
+      ok: true,
+      data: { reportId: "gen-123", status: "GENERATING" },
+    })
+  })
+
+  it("NatalGeneratingPage header uses buildTopSafeAreaPaddingTop fallback and live WebApp insets", async () => {
+    const NatalGeneratingPage = (await import("@/app/(grace)/readings/natal/generating/page")).default
+
+    const { unmount: unmountDefault } = render(<NatalGeneratingPage />)
+    const defaultHeader = await screen.findByTestId("natal-generating-header")
+    const defaultStyle = defaultHeader.getAttribute("style") || ""
+    expect(defaultStyle).toContain("--app-tg-top-inset")
+    expect(defaultStyle).toContain("--tg-content-safe-area-inset-top")
+    expect(defaultStyle).toContain("env(safe-area-inset-top)")
+    expect(defaultStyle).not.toBe("padding-top: max(env(safe-area-inset-top), 1rem);")
+    unmountDefault()
+
+    mockTelegramState.webApp = {
+      safeAreaInset: { top: 59 },
+      contentSafeAreaInset: { top: 0 },
+      isFullscreen: true,
+      onEvent: vi.fn(),
+      offEvent: vi.fn(),
+    }
+    mockTelegramState.loaded = true
+    mockTelegramState.inTelegram = true
+
+    const { unmount } = render(<NatalGeneratingPage />)
+    const liveHeader = await screen.findByTestId("natal-generating-header")
+    expect(liveHeader.getAttribute("style")).toContain("calc(107px + 0.75rem)")
+    expect(liveHeader.getAttribute("style")).toContain("calc(env(safe-area-inset-top) + 48px + 0.75rem)")
+    unmount()
+  })
+
+  it("NatalReportPage TOC and section headers use buildTopSafeAreaPaddingTop with live WebApp insets", async () => {
+    const NatalReportPage = (await import("@/app/(grace)/readings/natal/[id]/page")).default
+
+    mockFetchNatalReport.mockResolvedValue({
+      ok: true,
+      data: {
+        id: "rep-safe-1",
+        status: "READY",
+        accessState: "FULL_REPORT",
+        meta: { houseSystem: "Placidus", promptVersion: "1", userName: "Анна", birthPlace: "Москва", birthDate: "1995-04-12" },
+        sections: [
+          {
+            id: "sec-1",
+            title: "Портрет",
+            summary: "Кратко",
+            blocks: [{ type: "paragraph", text: "Текст раздела" }],
+          },
+        ],
+      },
+    })
+
+    mockTelegramState.webApp = {
+      safeAreaInset: { top: 59 },
+      contentSafeAreaInset: { top: 0 },
+      isFullscreen: true,
+      onEvent: vi.fn(),
+      offEvent: vi.fn(),
+    }
+    mockTelegramState.loaded = true
+    mockTelegramState.inTelegram = true
+
+    function Wrapper() {
+      const params = Promise.resolve({ id: "rep-safe-1" })
+      return React.createElement(NatalReportPage, { params })
+    }
+
+    await act(async () => {
+      render(
+        <React.Suspense fallback={<div>Loading</div>}>
+          <Wrapper />
+        </React.Suspense>,
+      )
+    })
+
+    const tocHeader = await screen.findByTestId("natal-report-header")
+    expect(tocHeader.getAttribute("style")).toContain("calc(107px + 0.75rem)")
+    expect(tocHeader.getAttribute("style")).toContain("calc(env(safe-area-inset-top) + 48px + 0.75rem)")
+
+    fireEvent.click(screen.getByText("Портрет"))
+    const sectionHeader = await screen.findByTestId("natal-report-header")
+    expect(sectionHeader.getAttribute("style")).toContain("calc(107px + 0.75rem)")
+    expect(sectionHeader.getAttribute("style")).toContain("calc(env(safe-area-inset-top) + 48px + 0.75rem)")
   })
 })

@@ -48,7 +48,7 @@ export function PersonalHook({ text, embedded = false }: Props) {
           : "rounded-2xl border border-primary/12 bg-gradient-to-br from-primary/[0.04] to-primary/[0.01] px-4 py-3.5"
       }
     >
-      <p className="font-serif text-[16.5px] leading-[1.6] text-foreground/90">
+      <p className="font-serif text-[16.5px] leading-[1.6] text-foreground/90 break-words">
         {text}
       </p>
     </blockquote>

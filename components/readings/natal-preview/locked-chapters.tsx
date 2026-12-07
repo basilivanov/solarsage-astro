@@ -57,8 +57,8 @@ export function LockedChapters({ chapters, unlocked = false, grouped = false }: 
               key={chapter.id}
               className={
                 grouped
-                  ? "relative rounded-xl border border-border/50 bg-background/65 px-3 py-2.5"
-                  : "relative rounded-xl border border-border/50 bg-card px-3 py-2.5"
+                  ? "relative min-w-0 rounded-xl border border-border/50 bg-background/65 px-3 py-2.5"
+                  : "relative min-w-0 rounded-xl border border-border/50 bg-card px-3 py-2.5"
               }
             >
               {isLocked ? (
@@ -67,15 +67,15 @@ export function LockedChapters({ chapters, unlocked = false, grouped = false }: 
                 <Check className="absolute right-2.5 top-2.5 h-3 w-3 text-primary/70" aria-hidden="true" />
               )}
               {chapter.eyebrow ? (
-                <div className="text-[9px] font-medium uppercase tracking-[0.1em] text-muted-foreground/65">
+                <div className="text-[9px] font-medium uppercase tracking-[0.1em] text-muted-foreground/65 break-words">
                   {chapter.eyebrow}
                 </div>
               ) : null}
-              <p className="mt-0.5 pr-4 text-[12.5px] font-medium leading-snug text-foreground/90">
+              <p className="mt-0.5 pr-4 text-[12.5px] font-medium leading-snug text-foreground/90 break-words">
                 {chapter.title}
               </p>
               {chapter.description ? (
-                <p className="mt-0.5 line-clamp-2 text-[10.5px] leading-relaxed text-muted-foreground/75">
+                <p className="mt-0.5 line-clamp-2 text-[10.5px] leading-relaxed text-muted-foreground/75 break-words">
                   {chapter.description}
                 </p>
               ) : null}

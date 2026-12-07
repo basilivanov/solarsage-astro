@@ -41,8 +41,10 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 
+import { useTelegramSafeArea } from "@/hooks/use-telegram-safe-area"
 import { fetchNatalGenerate, fetchNatalPreview, fetchNatalReport } from "@/lib/api/natal"
 import type { NatalPreviewRead } from "@/lib/contracts/natal"
+import { buildTopSafeAreaPaddingTop } from "@/lib/telegram/safe-area"
 
 /** Poll interval for report status when backend is generating (ms). */
 const POLL_INTERVAL_MS = 3_000
@@ -75,6 +77,7 @@ type PreviewState =
  */
 export default function NatalGeneratingPage() {
   const router = useRouter()
+  const telegramSafeArea = useTelegramSafeArea()
   const [previewState, setPreviewState] = useState<PreviewState>({ status: "loading" })
   const [genState, setGenState] = useState<GenState>({ status: "starting" })
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -280,13 +283,20 @@ export default function NatalGeneratingPage() {
       aria-busy={semanticState !== "error"}
     >
       <header
-        className="flex-none px-4 pb-4 border-b border-border/40"
-        style={{ paddingTop: "max(env(safe-area-inset-top), 1rem)" }}
+        className="flex-none px-4 pb-3 border-b border-border/40"
+        style={{
+          paddingTop: buildTopSafeAreaPaddingTop({
+            extraPadding: "0.75rem",
+            minPadding: "1rem",
+            insets: telegramSafeArea,
+          }),
+        }}
+        data-testid="natal-generating-header"
       >
         <button
           type="button"
           onClick={handleBack}
-          className="inline-flex items-center gap-1.5 text-[14px] text-muted-foreground hover:text-foreground active:scale-95 transition"
+          className="inline-flex min-h-[36px] items-center gap-1.5 text-[14px] text-muted-foreground hover:text-foreground active:scale-95 transition"
         >
           <span>Натальная карта</span>
         </button>

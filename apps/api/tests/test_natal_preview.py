@@ -5,8 +5,11 @@
 # DEPENDENCIES: local modules
 # GRACE_ANCHORS: []
 # SLICE: SLICE-TESTS
-# ######################################### START_MODULE_CONTRACT
-# purpose: Tests for natal_preview.py behavior
+# ############################################################################
+
+# START_MODULE_CONTRACT: M-TEST-NATAL-PREVIEW
+# purpose: Tests for GET /api/natal/preview — profile validation, gender wording,
+#          Russian localization, sales copy, sidecar error handling, response structure.
 # owns:
 #   - apps/api/tests/test_natal_preview.py
 # inputs: Query params, models
@@ -17,13 +20,22 @@
 # invariants:
 #   - n/a
 # failure_policy: log and raise
-# END_MODULE_CONTRACT
-# AI_HEADER
-# module: M-TEST-NATAL-PREVIEW
-# wave: W-NATAL-FULL
-# purpose: Tests for GET /api/natal/preview — profile validation, gender wording,
-#          sidecar error handling, response structure.
+# END_MODULE_CONTRACT: M-TEST-NATAL-PREVIEW
 
+# START_MODULE_MAP: M-TEST-NATAL-PREVIEW
+# public_entrypoints:
+#   - test_natal_preview_returns_409_without_gender
+#   - test_natal_preview_male_gender_wording
+#   - test_natal_preview_female_gender_wording
+#   - test_natal_preview_cosmogram_unknown_and_bucket_honest_output
+#   - test_natal_preview_element_tie_and_sales_bullets
+#   - test_natal_preview_all_spheres_and_personal_hook_russian_only
+#   - test_natal_preview_personal_hook_variants
+# owned_tests:
+#   - apps/api/tests/test_natal_preview.py
+# END_MODULE_MAP: M-TEST-NATAL-PREVIEW
+
+import re
 from datetime import date as Date, time
 from decimal import Decimal
 from unittest.mock import AsyncMock, patch
@@ -269,8 +281,13 @@ async def test_natal_preview_male_gender_wording(async_client: AsyncClient, make
         *(item["description"] for item in body["chapters"]),
         *body["salesBullets"],
     ])
-    assert "Ты собран" in text
-    assert "Ты собрана" not in text
+    assert "ты проявлен сильнее всего" in text
+    assert "ты ярче всего проявлен" in text
+    assert "проявлена" not in text
+    assert "Ты собран:" not in text
+    assert "Ты собрана:" not in text
+    assert "ASC" not in body["personalHook"]
+    assert "Асцендент" in body["personalHook"]
 
 
 @pytest.mark.asyncio
@@ -301,8 +318,14 @@ async def test_natal_preview_female_gender_wording(async_client: AsyncClient, ma
         *(item["description"] for item in body["chapters"]),
         *body["salesBullets"],
     ])
-    assert "Ты собрана" in text
+    assert "ты проявлена сильнее всего" in text
+    assert "ты ярче всего проявлена" in text
+    assert "ты проявлен " not in text
+    assert "ты ярче всего проявлен " not in text
     assert "Ты собран:" not in text
+    assert "Ты собрана:" not in text
+    assert "ASC" not in body["personalHook"]
+    assert "Асцендент" in body["personalHook"]
 
 
 @pytest.mark.asyncio
@@ -556,8 +579,28 @@ async def test_natal_preview_element_tie_and_sales_bullets(
     from app.schemas.natal import ElementsBalance, NatalChartPlanet, NatalContextData
     from app.services.natal_service import NatalService, _build_sales_bullets
 
-    assert any("дом" in b.lower() for b in _build_sales_bullets("female", is_cosmogram=False))
-    assert all("дом" not in b.lower() for b in _build_sales_bullets("female", is_cosmogram=True))
+    timed_bullets = _build_sales_bullets("female", is_cosmogram=False)
+    cosmo_bullets = _build_sales_bullets("female", is_cosmogram=True)
+    assert len(timed_bullets) == 4
+    assert len(cosmo_bullets) == 4
+    assert any("дом" in b.lower() for b in timed_bullets)
+    assert all("дом" not in b.lower() for b in cosmo_bullets)
+    for bullets in (timed_bullets, cosmo_bullets):
+        joined = " ".join(bullets)
+        assert "8 персональных глав" in joined
+        assert "повторяющихся жизненных сценариев" in joined
+        assert "в паре, карьере и финансах" in joined
+        assert "в профиле навсегда" in joined
+        assert "напишем в Телеграм" in joined
+        # Must not duplicate ReadingBenefits emotional value copy
+        assert "Перестанешь бороться с собой" not in joined
+        assert "сильные стороны" not in joined
+        assert "верным путём" not in joined
+        assert "достоинств" not in joined
+        assert "разрозненные факты" not in joined
+        assert re.search(r"[A-Za-z]", joined) is None
+    assert "по всем домам" in timed_bullets[0]
+    assert "по космограмме" in cosmo_bullets[0]
 
     base_planets = [
         NatalChartPlanet(name="Sun", sign="Aries", degree=10.0, house=None, longitude=10.0, retrograde=False),
@@ -592,3 +635,180 @@ async def test_natal_preview_element_tie_and_sales_bullets(
     )
     h_tie3 = NatalService._build_highlights_from_context(tie3_ctx, "female")
     assert [h.id for h in h_tie3] == ["sun-sign", "moon-sign"]
+
+
+@pytest.mark.asyncio
+async def test_natal_preview_all_spheres_and_personal_hook_russian_only(
+    async_client: AsyncClient, make_initdata, db_session
+):
+    from app.schemas.natal import (
+        NatalChartAngle,
+        NatalChartHouse,
+        NatalChartPlanet,
+        NatalContextData,
+    )
+    from app.services.natal_service import _build_spheres, _sphere_label
+    from app.services.profile_service import get_or_create_user
+    from app.services.telegram_auth import TelegramUser
+
+    canonical_spheres = {
+        "home_family_roots": "Дом и семья",
+        "work_status_achievement": "Работа и карьера",
+        "money_security_resources": "Финансы",
+        "relationships_partnership": "Отношения",
+        "body_energy_health": "Здоровье",
+        "thinking_speech_learning": "Мышление и общение",
+        "inner_background_unconscious": "Внутренний мир",
+        "crisis_transformation_control": "Трансформация и сила",
+        "meaning_expansion_vector": "Смыслы и развитие",
+    }
+    for key, expected_ru in canonical_spheres.items():
+        assert _sphere_label(key) == expected_ru
+
+    # Even spaced/title-cased or unknown English keys never leak English to UI
+    assert _sphere_label("Home Family Roots") == "Дом и семья"
+    assert _sphere_label("some_unmapped_english_key") == "Ключевая сфера"
+    assert re.search(r"[A-Za-z]", _sphere_label("some_unmapped_english_key")) is None
+
+    ranked_spheres = _build_spheres(
+        {
+            "sphere_scores": {
+                "home_family_roots": 5.0,
+                "work_status_achievement": 4.0,
+                "money_security_resources": 3.0,
+                "relationships_partnership": 2.5,
+                "body_energy_health": 2.0,
+                "thinking_speech_learning": 1.5,
+                "inner_background_unconscious": 1.0,
+            }
+        },
+        "male",
+    )
+    assert ranked_spheres[0].title == "Дом и семья"
+    assert all(re.search(r"[A-Za-z]", s.title) is None for s in ranked_spheres)
+    assert all(re.search(r"[A-Za-z]", s.description) is None for s in ranked_spheres)
+
+    # End-to-end /api/natal/preview with home_family_roots as top sphere
+    await _login(async_client, make_initdata, user_id=30113)
+    tg = TelegramUser(id=30113, username="natal30113", first_name="Test")
+    user, _ = await get_or_create_user(db_session, tg)
+    await _set_profile(db_session, user.id, gender="male")
+
+    mock_ctx = NatalContextData(
+        planets=[
+            NatalChartPlanet(name="Sun", sign="Capricorn", degree=10.0, house=4, longitude=280.0, retrograde=False),
+            NatalChartPlanet(name="Moon", sign="Cancer", degree=15.0, house=10, longitude=105.0, retrograde=False),
+        ],
+        houses=[
+            NatalChartHouse(number=i, sign="Cancer" if i == 1 else "Leo", degree=0.0, longitude=float((i - 1) * 30))
+            for i in range(1, 13)
+        ],
+        angles=[NatalChartAngle(name="ASC", sign="Cancer", degree=5.0, longitude=95.0)],
+        sphere_scores={
+            "home_family_roots": 6.2,
+            "work_status_achievement": 4.1,
+            "money_security_resources": 3.2,
+            "relationships_partnership": 2.8,
+            "body_energy_health": 2.0,
+        },
+    )
+
+    with patch("app.services.natal_context_service.NatalContextService") as mock_ctx_cls:
+        mock_ctx_inst = AsyncMock()
+        mock_ctx_inst.get_or_build_natal_context.return_value = mock_ctx
+        mock_ctx_cls.return_value = mock_ctx_inst
+        mock_ctx_cls.compute_profile_hash.return_value = "hash30113"
+
+        response = await async_client.get("/api/natal/preview")
+
+    assert response.status_code == 200
+    body = response.json()
+    hook = body["personalHook"]
+    assert "Home Family Roots" not in hook
+    assert "ASC" not in hook
+    assert "Ты собран" not in hook
+    assert "Асцендент в Раке" in hook
+    assert "Солнце в Козероге" in hook
+    assert "Дом и семья" in hook
+    assert re.search(r"[A-Za-z]", hook) is None
+
+    for sphere in body["spheres"]:
+        assert re.search(r"[A-Za-z]", sphere["title"]) is None
+        assert re.search(r"[A-Za-z]", sphere["description"]) is None
+    for bullet in body["salesBullets"]:
+        assert re.search(r"[A-Za-z]", bullet) is None
+    for highlight in body["highlights"]:
+        assert re.search(r"[A-Za-z]", highlight["title"]) is None
+        assert re.search(r"[A-Za-z]", highlight["value"]) is None
+        assert re.search(r"[A-Za-z]", highlight["description"] or "") is None
+    for planet in body["planets"]:
+        assert re.search(r"[A-Za-z]", planet["name"]) is None
+        assert re.search(r"[A-Za-z]", planet["sign"] or "") is None
+        assert re.search(r"[A-Za-z]", planet["description"]) is None
+    for chapter in body["chapters"]:
+        assert re.search(r"[A-Za-z]", chapter["eyebrow"]) is None
+        assert re.search(r"[A-Za-z]", chapter["title"]) is None
+        assert re.search(r"[A-Za-z]", chapter["description"]) is None
+
+
+def test_natal_preview_personal_hook_variants() -> None:
+    from app.schemas.natal import NatalHighlight, NatalPreviewMeta, NatalSpherePreview
+    from app.services.natal_service import _build_personal_hook
+
+    asc = NatalHighlight(id="asc", title="Асцендент", value="Рак")
+    sun = NatalHighlight(id="sun-sign", title="Солнце", value="Козерог")
+    moon = NatalHighlight(id="moon-sign", title="Луна", value="Лев")
+    sphere = NatalSpherePreview(
+        id="home_family_roots",
+        title="Дом и семья",
+        score=5.0,
+        rank=1,
+        description="База.",
+    )
+
+    timed_hook = _build_personal_hook(None, [asc, sun, moon], [sphere], "male")
+    assert "Асцендент в Раке" in timed_hook
+    assert "Солнце в Козероге" in timed_hook
+    assert "«Дом и семья»" in timed_hook
+    assert "ASC" not in timed_hook
+    assert "Ты собран" not in timed_hook
+
+    timed_no_spheres = _build_personal_hook(None, [asc, sun], [], "female")
+    assert "Асцендент в Раке" in timed_no_spheres
+    assert "ключевая сфера" not in timed_no_spheres
+
+    cosmo_hook = _build_personal_hook(None, [sun, moon], [sphere], "female")
+    assert "По космограмме" in cosmo_hook
+    assert "Асцендент" not in cosmo_hook
+    assert "ASC" not in cosmo_hook
+    assert "Луна во Льве" in cosmo_hook
+    assert "«Дом и семья»" in cosmo_hook
+
+    cosmo_meta = NatalPreviewMeta(
+        birth_date="1990-01-15",
+        birth_time=None,
+        asc_sign=None,
+        gender="female",
+    )
+    cosmo_sun_only = _build_personal_hook(cosmo_meta, [sun], [sphere], "female")
+    assert "По космограмме" in cosmo_sun_only
+    assert "Асцендент" not in cosmo_sun_only
+
+
+def test_natal_preview_planet_label_normalization_and_russian_fallback() -> None:
+    from app.services.natal_service import _planet_label
+
+    assert _planet_label("North Node") == "Северный узел"
+    assert _planet_label("north_node") == "Северный узел"
+    assert _planet_label("NORTH-NODE") == "Северный узел"
+    assert _planet_label("NorthNode") == "Северный узел"
+    assert _planet_label("South Node") == "Южный узел"
+    assert _planet_label("south_node") == "Южный узел"
+    assert _planet_label("SouthNode") == "Южный узел"
+    assert _planet_label("  sun ") == "Солнце"
+    assert _planet_label("moon") == "Луна"
+    assert _planet_label("Black Moon") == "Лилит"
+    assert _planet_label("white_moon") == "Селена"
+    assert _planet_label("UnknownBody") == "Планета"
+    assert _planet_label(None) == "Планета"
+    assert re.search(r"[A-Za-z]", _planet_label("UnknownBody")) is None

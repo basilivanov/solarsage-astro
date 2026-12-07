@@ -49,13 +49,13 @@ export function SalesBullets({ bullets, grouped = false }: Props) {
       }
     >
       <div className="text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
-        Что ты получишь
+        Что ты получишь в полном отчёте
       </div>
       <ul className="mt-2.5 space-y-2">
         {bullets.map((bullet, index) => (
           <li key={`${bullet}-${index}`} className="flex gap-2 text-[13.5px] leading-relaxed text-foreground/85">
-            <span className="mt-0.5 text-primary" aria-hidden="true">✦</span>
-            <span>{bullet}</span>
+            <span className="mt-0.5 flex-none text-primary" aria-hidden="true">✦</span>
+            <span className="min-w-0 flex-1 break-words">{bullet}</span>
           </li>
         ))}
       </ul>

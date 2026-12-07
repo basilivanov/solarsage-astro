@@ -284,12 +284,18 @@ def test_natal_service_grammar_gender_leo_highlights_and_pluralization() -> None
     highlights_m = NatalService._build_highlights_from_context(leo_ctx, "male")
     assert "через что ты проявлен сильнее всего" in {h.id: h for h in highlights_m}["sun-sign"].description
 
-    # 3. Personal hook: capitalized "Ты собрана"/"Ты собран" and "во Льве"
+    # 3. Personal hook: "Асцендент" (no "ASC", no "Ты собрана:") and "во Льве"
     hook_f = _build_personal_hook(None, highlights_f, [], "female")
-    assert hook_f.startswith("Ты собрана: с ASC во Льве и Солнцем во Льве")
+    assert "ASC" not in hook_f
+    assert "Ты собрана:" not in hook_f
+    assert hook_f.startswith("Асцендент во Льве")
+    assert "Солнце во Льве" in hook_f
 
     hook_cosmo = _build_personal_hook(None, [by_h["sun-sign"], by_h["moon-sign"]], [], "male")
-    assert hook_cosmo.startswith("Ты собран: по космограмме с Солнцем во Льве и Луной в Рыбах")
+    assert "ASC" not in hook_cosmo
+    assert "Ты собран:" not in hook_cosmo
+    assert hook_cosmo.startswith("По космограмме Солнце во Льве")
+    assert "Луна в Рыбах" in hook_cosmo
 
     # 4. Planets in Leo use "во Льве"
     planets_f = NatalService._build_planets_from_context(leo_ctx, "female")

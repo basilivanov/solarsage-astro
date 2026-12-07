@@ -45,12 +45,12 @@ export function CalculationDepth({ stats }: Props) {
       : "планеты и знаки · аспекты и сферы"
 
   return (
-    <p className="flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 px-2 text-center text-[11.5px] leading-relaxed text-muted-foreground">
-      <span className="inline-block h-1.5 w-1.5 flex-none rounded-full bg-primary/55" aria-hidden="true" />
+    <p className="flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 px-2 text-center text-[11px] leading-snug text-muted-foreground/75">
+      <span className="inline-block h-1 w-1 flex-none rounded-full bg-primary/45" aria-hidden="true" />
       {stats.displayLabel ? (
         <>
-          <span className="font-medium text-foreground/80">{stats.displayLabel}</span>
-          <span aria-hidden="true" className="text-muted-foreground/50">·</span>
+          <span className="font-medium text-foreground/70">{stats.displayLabel}</span>
+          <span aria-hidden="true" className="text-muted-foreground/45">·</span>
         </>
       ) : null}
       <span>{scopeText}</span>

@@ -82,7 +82,7 @@ export function HeroSection({
     sunInSign ? { key: "sun", glyph: "☉", label: `Солнце ${sunInSign}`, muted: false } : null,
     moonInSign ? { key: "moon", glyph: "☽", label: `Луна ${moonInSign}`, muted: false } : null,
     ascInSign
-      ? { key: "asc", glyph: "↑", label: `ASC ${ascInSign}`, muted: false }
+      ? { key: "asc", glyph: "↑", label: `Асцендент ${ascInSign}`, muted: false }
       : isCosmogram
         ? { key: "cosmogram", glyph: "✧", label: "Космограмма", muted: true }
         : null,
@@ -91,21 +91,21 @@ export function HeroSection({
   const content = (
     <>
       <div className="flex items-center justify-between gap-2">
-        <span className="inline-flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-[0.16em] text-primary/85">
+        <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium uppercase tracking-[0.16em] text-primary/85">
           <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
           <span>Твоя подпись в небе</span>
         </span>
         {birthCity ? (
-          <span className="truncate text-[11.5px] text-muted-foreground">
+          <span className="min-w-0 truncate text-[11.5px] text-muted-foreground">
             {birthCity}
           </span>
         ) : null}
       </div>
 
-      <h1 className="mt-2 font-serif text-[31px] leading-[1.12] tracking-tight text-foreground">
+      <h1 className="mt-2 font-serif text-[31px] leading-[1.12] tracking-tight text-foreground break-words">
         Твоя натальная карта
       </h1>
-      <p className="mt-2 text-[13.5px] leading-relaxed text-muted-foreground">
+      <p className="mt-2 text-[13.5px] leading-relaxed text-muted-foreground break-words">
         {isCosmogram
           ? "Твой характер, отношения, сильные стороны и внутренние сценарии — расчёт без точного времени рождения."
           : "Твой характер, отношения, сильные стороны и внутренние сценарии — по точным данным рождения."}

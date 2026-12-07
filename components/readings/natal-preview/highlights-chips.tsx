@@ -38,13 +38,30 @@ type Props = {
   grouped?: boolean
 }
 
+const HIGHLIGHT_GLYPHS: Record<string, string> = {
+  asc: "↑",
+  "sun-sign": "☉",
+  sun: "☉",
+  "moon-sign": "☽",
+  moon: "☽",
+  "dominant-element": "✦",
+}
+
+function getHighlightGlyph(item: NatalPreviewHighlight): string {
+  const byId = HIGHLIGHT_GLYPHS[item.id.toLowerCase()]
+  if (byId) return byId
+  const title = item.title.trim().toLowerCase()
+  if (title.includes("асцендент")) return "↑"
+  if (title.includes("солнц")) return "☉"
+  if (title.includes("лун")) return "☽"
+  return "✦"
+}
+
 // START_BLOCK: HIGHLIGHTS_CHIPS
 export function HighlightsChips({ highlights, grouped = false }: Props) {
   if (!highlights.length) return null
 
   const items = highlights.slice(0, 3)
-  const gridColsClass =
-    items.length === 1 ? "grid-cols-1" : items.length === 2 ? "grid-cols-2" : "grid-cols-3"
 
   return (
     <section className={grouped ? undefined : "space-y-3"}>
@@ -53,23 +70,33 @@ export function HighlightsChips({ highlights, grouped = false }: Props) {
           Что уже видно по карте
         </div>
       ) : null}
-      <div className={`grid ${gridColsClass} gap-2`}>
+      <div className="grid grid-cols-1 gap-2.5">
         {items.map((item) => (
           <div
             key={item.id}
-            className="flex flex-col justify-start rounded-2xl border border-border/45 bg-secondary/45 px-2.5 py-2.5 text-center"
+            className="flex items-start gap-3 rounded-2xl border border-border/50 bg-secondary/35 px-3.5 py-3"
           >
-            <div className="text-[10px] font-medium uppercase tracking-[0.11em] text-muted-foreground">
-              {item.title}
+            <span
+              aria-hidden="true"
+              className="mt-0.5 flex h-8 w-8 flex-none items-center justify-center rounded-full bg-primary/[0.09] text-[14px] text-primary"
+            >
+              {getHighlightGlyph(item)}
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                <span className="text-[11px] font-medium uppercase tracking-[0.12em] text-muted-foreground">
+                  {item.title}
+                </span>
+                <span className="font-serif text-[17.5px] leading-tight text-foreground break-words">
+                  {item.value}
+                </span>
+              </div>
+              {item.description ? (
+                <p className="mt-1 text-[12.5px] leading-relaxed text-muted-foreground break-words">
+                  {item.description}
+                </p>
+              ) : null}
             </div>
-            <div className="mt-1 font-serif text-[16.5px] leading-tight text-foreground">
-              {item.value}
-            </div>
-            {item.description ? (
-              <p className="mt-1 text-[10.5px] leading-snug text-muted-foreground/85 line-clamp-2">
-                {item.description}
-              </p>
-            ) : null}
           </div>
         ))}
       </div>

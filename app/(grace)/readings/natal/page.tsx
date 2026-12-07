@@ -10,13 +10,14 @@
 //   - app/(grace)/readings/natal/page.tsx
 // inputs: fetchNatalPreview result and retry action.
 // outputs: stable natal-preview screen with loading, profile-incomplete, error or ready content.
-// dependencies: React hooks; next/link; natal preview components/chart; fetchNatalPreview; NatalPreviewRead.
-// side_effects: Performs preview API requests and updates React state.
+// dependencies: React hooks; next/link; natal preview components/chart; fetchNatalPreview; Telegram safe-area; NatalPreviewRead.
+// side_effects: Performs preview API requests, listens to Telegram safe-area events, and updates React state.
 // emitted_logs: none.
 // invariants:
 //   - data-testid=natal-preview-screen exposes data-state for every state.
 //   - Ready content uses only the real typed preview response.
 //   - Retry reuses the same canonical load callback.
+//   - Top header clears Telegram OS + overlay insets without double-counting.
 // failure_policy: Profile/API failures become explicit accessible UI; unexpected render errors bubble to the route boundary.
 // END_MODULE_CONTRACT: M-APP-NATAL-PREVIEW-PAGE
 
@@ -26,9 +27,10 @@
 // semantic_blocks:
 //   - PREVIEW_LOAD: fetch and classify preview result.
 //   - STATE_ATTRIBUTES: expose stable screen state contract.
-//   - READY_COMPOSITION: render 3 visual acts (signature+wheel, dominance, full offer) and sticky CTA.
+//   - READY_COMPOSITION: render 3 visual acts (signature+wheel, dominance, full offer), reading benefits and sticky CTA.
 // owned_tests:
 //   - __tests__/natal/natal-component-states.test.tsx
+//   - __tests__/natal/natal-landing-acts.test.tsx
 //   - __tests__/natal/natal-no-english.test.tsx
 // END_MODULE_MAP: M-APP-NATAL-PREVIEW-PAGE
 "use client"
@@ -49,9 +51,11 @@ import { LockedChapters } from "@/components/readings/natal-preview/locked-chapt
 import { PersonalHook } from "@/components/readings/natal-preview/personal-hook"
 import { PlanetsRow } from "@/components/readings/natal-preview/planets-row"
 import { ProfileIncompleteCard } from "@/components/readings/natal-preview/profile-incomplete-card"
+import { ReadingBenefits } from "@/components/readings/natal-preview/reading-benefits"
 import { SalesBullets } from "@/components/readings/natal-preview/sales-bullets"
 import { SpheresStrip } from "@/components/readings/natal-preview/spheres-strip"
 import { StickyCta } from "@/components/readings/natal-preview/sticky-cta"
+import { useTelegramSafeArea } from "@/hooks/use-telegram-safe-area"
 import { fetchNatalPreview } from "@/lib/api/natal"
 import { PaymentApiError, paymentErrorMessage, startPurchase } from "@/lib/api/payment"
 import {
@@ -60,6 +64,7 @@ import {
   pollPurchaseStatus,
 } from "@/lib/billing/purchase-flow"
 import type { NatalPreviewRead } from "@/lib/contracts/natal"
+import { buildTopSafeAreaPaddingTop } from "@/lib/telegram/safe-area"
 
 type State =
   | { status: "loading" }
@@ -73,6 +78,7 @@ const GENERATING_PATH = "/readings/natal/generating"
 
 export default function NatalReadingPage() {
   const router = useRouter()
+  const telegramSafeArea = useTelegramSafeArea()
   const [state, setState] = useState<State>({ status: "loading" })
   const [ctaPhase, setCtaPhase] = useState<CtaPhase>("idle")
   const [ctaError, setCtaError] = useState<string | null>(null)
@@ -201,20 +207,29 @@ export default function NatalReadingPage() {
 
   return (
     <div
-      className="relative flex h-full w-full flex-col bg-background"
+      className="relative flex h-full w-full flex-col overflow-x-hidden bg-background"
       data-testid="natal-preview-screen"
       data-state={statusAttr}
       data-full-report-available={fullReportAvailable}
     >
-      <div ref={scrollContainerRef} className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
+      <div
+        ref={scrollContainerRef}
+        className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain"
+      >
         <header
-          className="border-b border-border/40 px-4 pb-3.5"
-          style={{ paddingTop: "max(env(safe-area-inset-top), 1rem)" }}
+          className="border-b border-border/40 px-4 pb-3"
+          style={{
+            paddingTop: buildTopSafeAreaPaddingTop({
+              extraPadding: "0.75rem",
+              minPadding: "1rem",
+              insets: telegramSafeArea,
+            }),
+          }}
           data-testid="natal-preview-header"
         >
           <Link
             href="/readings"
-            className="inline-flex items-center gap-1.5 text-[14px] text-muted-foreground transition hover:text-foreground active:scale-95"
+            className="inline-flex min-h-[36px] items-center gap-1.5 text-[14px] text-muted-foreground transition hover:text-foreground active:scale-95"
             data-testid="natal-preview-back-link"
           >
             <ChevronLeft className="h-4 w-4" aria-hidden="true" />
@@ -222,7 +237,9 @@ export default function NatalReadingPage() {
           </Link>
         </header>
 
-        <main className={`mx-auto w-full max-w-md px-5 pt-5 ${isActionableCta ? "pb-24" : "pb-8"}`}>
+        <main
+          className={`mx-auto w-full max-w-md overflow-x-hidden px-5 pt-5 ${isActionableCta ? "pb-24" : "pb-8"}`}
+        >
           {state.status === "loading" ? (
             <div data-testid="natal-preview-loading" role="status">
               <LoadingSkeleton />
@@ -268,7 +285,7 @@ export default function NatalReadingPage() {
                   ) : null}
                 </div>
 
-                <div className="-mx-5">
+                <div className="-mx-5 overflow-x-hidden">
                   <NatalChartWheel chart={state.data.chart} birthLabel={state.data.meta.birthDate} />
                 </div>
 
@@ -276,6 +293,12 @@ export default function NatalReadingPage() {
                   <CalculationDepth stats={state.data.calculationStats} />
                 </div>
               </section>
+
+              {/* Продуктовый блок ценности: «Что даст тебе этот разбор» */}
+              <ReadingBenefits
+                isCosmogram={isCosmogram}
+                fullReportAvailable={state.data.fullReportAvailable}
+              />
 
               {/* Акт 2 — «Что в тебе доминирует»: Highlights + Сферы + Планеты под единым подзаголовком */}
               {(state.data.highlights.length > 0 ||

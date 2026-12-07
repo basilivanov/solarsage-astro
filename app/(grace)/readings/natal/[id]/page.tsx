@@ -43,6 +43,7 @@ import Link from "next/link"
 import { ChevronLeft, ChevronRight, Sparkles, AlertTriangle, RefreshCw } from "lucide-react"
 import { motion } from "framer-motion"
 
+import { useTelegramSafeArea } from "@/hooks/use-telegram-safe-area"
 import { fetchNatalReport } from "@/lib/api/natal"
 import type {
   NatalReportRead,
@@ -52,6 +53,7 @@ import type {
   ProsConsItem,
 } from "@/packages/contracts"
 import { mapCalloutTone } from "@/lib/contracts/natal"
+import { buildTopSafeAreaPaddingTop } from "@/lib/telegram/safe-area"
 
 type Props = {
   params: Promise<{ id: string }>
@@ -67,6 +69,12 @@ type PageState =
 
 export default function NatalReportPage({ params }: Props) {
   const { id } = use(params)
+  const telegramSafeArea = useTelegramSafeArea()
+  const topSafeAreaPaddingTop = buildTopSafeAreaPaddingTop({
+    extraPadding: "0.75rem",
+    minPadding: "1rem",
+    insets: telegramSafeArea,
+  })
   const [state, setState] = useState<PageState>({ status: "loading" })
   const [activeSection, setActiveSection] = useState<string | null>(null)
 
@@ -285,6 +293,7 @@ export default function NatalReportPage({ params }: Props) {
         <NatalSectionView
           section={section}
           report={report}
+          headerPaddingTop={topSafeAreaPaddingTop}
           onGoToSection={(id) => setActiveSection(id)}
           onBackToTOC={() => setActiveSection(null)}
         />
@@ -301,12 +310,13 @@ export default function NatalReportPage({ params }: Props) {
       data-state="ready"
     >
       <header
-        className="flex-none px-4 pb-4 border-b border-border/40"
-        style={{ paddingTop: "max(env(safe-area-inset-top), 1rem)" }}
+        className="flex-none px-4 pb-3 border-b border-border/40"
+        style={{ paddingTop: topSafeAreaPaddingTop }}
+        data-testid="natal-report-header"
       >
         <Link
           href="/readings/natal"
-          className="inline-flex items-center gap-1.5 text-[14px] text-muted-foreground hover:text-foreground active:scale-95 transition"
+          className="inline-flex min-h-[36px] items-center gap-1.5 text-[14px] text-muted-foreground hover:text-foreground active:scale-95 transition"
         >
           <ChevronLeft className="h-4 w-4" />
           <span>Натальная карта</span>
@@ -368,11 +378,13 @@ export default function NatalReportPage({ params }: Props) {
 function NatalSectionView({
   section,
   report,
+  headerPaddingTop,
   onGoToSection,
   onBackToTOC,
 }: {
   section: NatalReportSectionRead
   report: NatalReportRead
+  headerPaddingTop: string
   onGoToSection: (id: string) => void
   onBackToTOC: () => void
 }) {
@@ -387,13 +399,14 @@ function NatalSectionView({
       data-state="ready"
     >
       <header
-        className="flex-none px-4 pb-4 border-b border-border/40"
-        style={{ paddingTop: "max(env(safe-area-inset-top), 1rem)" }}
+        className="flex-none px-4 pb-3 border-b border-border/40"
+        style={{ paddingTop: headerPaddingTop }}
+        data-testid="natal-report-header"
       >
         <button
           type="button"
           onClick={onBackToTOC}
-          className="inline-flex items-center gap-1.5 text-[14px] text-muted-foreground hover:text-foreground active:scale-95 transition"
+          className="inline-flex min-h-[36px] items-center gap-1.5 text-[14px] text-muted-foreground hover:text-foreground active:scale-95 transition"
         >
           <ChevronLeft className="h-4 w-4" />
           <span>Содержание</span>

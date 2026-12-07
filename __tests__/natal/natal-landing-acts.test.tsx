@@ -179,6 +179,7 @@ describe("NatalReadingPage — 3-act layout, cosmogram mode & testid uniqueness"
 
     const uniqueIds = [
       "natal-act-signature",
+      "natal-reading-benefits",
       "natal-act-dominance",
       "natal-act-offer",
       "natal-hero",
@@ -199,9 +200,11 @@ describe("NatalReadingPage — 3-act layout, cosmogram mode & testid uniqueness"
     }
 
     const act1 = screen.getByTestId("natal-act-signature")
+    const benefits = screen.getByTestId("natal-reading-benefits")
     const act2 = screen.getByTestId("natal-act-dominance")
     const act3 = screen.getByTestId("natal-act-offer")
-    expect(act1.compareDocumentPosition(act2) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(act1.compareDocumentPosition(benefits) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(benefits.compareDocumentPosition(act2) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(act2.compareDocumentPosition(act3) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 
     const hero = screen.getByTestId("natal-hero")
@@ -211,6 +214,24 @@ describe("NatalReadingPage — 3-act layout, cosmogram mode & testid uniqueness"
     expect(hero.compareDocumentPosition(hook) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(hook.compareDocumentPosition(chart) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(chart.compareDocumentPosition(depth) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    // Hero badge uses full Russian 'Асцендент' (never technical 'ASC')
+    const heroBadges = screen.getByTestId("natal-hero-badges")
+    expect(heroBadges.textContent).toContain("Асцендент в Овне")
+    expect(heroBadges.textContent).not.toContain("ASC")
+
+    // Overflow-x protection on root, scroll container, and <main>
+    const screenRoot = screen.getByTestId("natal-preview-screen")
+    const scrollContainer = screen.getByTestId("natal-preview-header").parentElement
+    expect(screenRoot.className).toContain("overflow-x-hidden")
+    expect(scrollContainer?.className).toContain("overflow-x-hidden")
+    expect(screen.getByRole("main").className).toContain("overflow-x-hidden")
+
+    expect(screen.getByRole("heading", { name: "Что даст тебе этот разбор" })).toBeTruthy()
+    expect(benefits.textContent).toContain("Перестанешь бороться с собой")
+    expect(benefits.textContent).toContain("Увидишь свои сильные стороны")
+    expect(benefits.textContent).toContain("Поймёшь, что действуешь правильно")
+    expect(benefits.textContent).toContain("Получишь мотивацию и опору")
 
     expect(screen.getByRole("heading", { name: "Что в тебе доминирует" })).toBeTruthy()
     expect(screen.getByRole("heading", { name: "Полный разбор" })).toBeTruthy()
@@ -257,7 +278,12 @@ describe("NatalReadingPage — 3-act layout, cosmogram mode & testid uniqueness"
     const badges = screen.getByTestId("natal-hero-badges")
     expect(badges.textContent).toContain("Космограмма")
     expect(badges.textContent).not.toContain("ASC")
+    expect(badges.textContent).not.toContain("Асцендент")
     expect(screen.getByTestId("natal-chart").textContent).toContain("Космограмма")
+
+    const benefitsText = screen.getByTestId("natal-reading-benefits").textContent || ""
+    expect(benefitsText).toContain("Что даст тебе этот разбор")
+    expect(benefitsText.toLowerCase()).not.toContain("дома")
 
     const depthText = screen.getByTestId("natal-calculation-depth").textContent || ""
     expect(depthText).toContain("планеты и знаки")
