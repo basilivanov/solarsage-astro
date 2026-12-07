@@ -4,15 +4,15 @@
 // ############################################################################
 
 // START_MODULE_CONTRACT: M-TODAY-IMPULSE-DRILLDOWN
-// purpose: Render one sphere's exact event facts and personal natal context first in a portaled scroll-locked safe-area-aware modal, with collapsed multi-layer long-period background and astrological basis.
+// purpose: Render one sphere's exact event facts and personal natal/background context in a portaled scroll-locked safe-area-aware modal, surfacing long-period context immediately for quiet spheres and progressive disclosure for active spheres.
 // owns:
 //   - components/today-convergence/impulse-drilldown-sheet.tsx
 // inputs: grouped generated impulses, their Today event ledger entries, target date/timezone, optional accessState, and close callback.
-// outputs: portaled role=dialog sheet with deterministic facts, immediate sphere natal context (Layer 1), collapsed long-period synthesis accordion (Layer 2), and nested astrological basis periods list (Layer 3).
+// outputs: portaled role=dialog sheet with deterministic facts (or warm quiet state), immediate sphere natal context, long-period synthesis accordion (open by default when impulses.length === 0, collapsed otherwise), and nested astrological basis periods list.
 // dependencies: fetchSpherePage; useTelegramSafeArea; buildTopSafeAreaPaddingTop; createPortal; generated Today and sphere contracts; Today formatters.
 // side_effects: portals modal into document.body; credentialed GET /api/spheres/{sphere} on open unless contextOverride is provided or accessState is locked; aborts the request, moves focus to the close button on open, and restores document body scroll-lock and previous focus on close/unmount.
 // emitted_logs: delegated ui.fetch_started, ui.fetch_succeeded, ui.fetch_failed.
-// invariants: Today facts render independently of sphere-context loading/error/403; natal context shows immediately once loaded; long background accordion and nested astrological basis start collapsed; accessState=locked skips /api/spheres/{sphere} and renders locked immediately.
+// invariants: Today facts render independently of sphere-context loading/error/403; natal context shows immediately once loaded; when impulses.length === 0 on a calculated full-access day, long background starts open above natal context, otherwise natal context stays first and long background starts collapsed; nested astrological basis always starts collapsed; accessState=locked skips /api/spheres/{sphere} and renders locked immediately during render; locked/preview/unavailable empty spheres never show quiet-day copy.
 // failure_policy: 403 and transport failures stay inside the context area and never hide the local facts or break the dialog.
 // END_MODULE_CONTRACT: M-TODAY-IMPULSE-DRILLDOWN
 
@@ -20,8 +20,8 @@
 // public_entrypoints:
 //   - ImpulseDrilldownSheet
 // semantic_blocks:
-//   - TODAY_FACTS: sphere heading and one event-first row per deterministic impulse.
-//   - SPHERE_CONTEXT: three-layer progressive disclosure (Layer 1 natal card, Layer 2 collapsed long background synthesis, Layer 3 nested period list).
+//   - TODAY_FACTS: sphere heading, warm quiet-sphere state when impulses are empty, or one event-first row per deterministic impulse.
+//   - SPHERE_CONTEXT: progressive disclosure (natal card + long background synthesis + nested period list, prioritizing long background open-first for quiet spheres).
 //   - DIALOG_SHELL: portaled scroll-locked safe-area-bounded responsive bottom-sheet/modal and close actions.
 // owned_tests:
 //   - __tests__/components/today-convergence/today-screen.test.tsx
@@ -29,19 +29,10 @@
 
 "use client";
 
-import {
-  useEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type CSSProperties,
-} from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import type { TodayConvergencePayload } from "@/packages/contracts";
-import type {
-  TodayConvergenceEvent,
-  TodayConvergenceImpulse,
-} from "@/packages/contracts/today-convergence";
+import type { TodayConvergenceEvent, TodayConvergenceImpulse } from "@/packages/contracts/today-convergence";
 import type { TodaySpherePagePayload } from "@/packages/contracts/today-sphere-page";
 import { useTelegramSafeArea } from "@/hooks/use-telegram-safe-area";
 import { fetchSpherePage } from "@/lib/api/spheres";
@@ -103,18 +94,8 @@ const getServerSnapshot = () => false;
 type ContextState = "loading" | "ready" | "error";
 
 const MONTHS_RU_GEN = [
-  "января",
-  "февраля",
-  "марта",
-  "апреля",
-  "мая",
-  "июня",
-  "июля",
-  "августа",
-  "сентября",
-  "октября",
-  "ноября",
-  "декабря",
+  "января", "февраля", "марта", "апреля", "мая", "июня",
+  "июля", "августа", "сентября", "октября", "ноября", "декабря",
 ] as const;
 
 function targetDateLabel(targetDate: string | null | undefined): string | null {
@@ -137,16 +118,8 @@ function readPeriodSynthesis(payload: TodaySpherePagePayload): string | null {
 }
 
 const PLANET_GENITIVE_TO_NOMINATIVE_RU: Readonly<Record<string, string>> = {
-  Солнца: "Солнце",
-  Луны: "Луна",
-  Меркурия: "Меркурий",
-  Венеры: "Венера",
-  Марса: "Марс",
-  Юпитера: "Юпитер",
-  Сатурна: "Сатурн",
-  Урана: "Уран",
-  Нептуна: "Нептун",
-  Плутона: "Плутон",
+  Солнца: "Солнце", Луны: "Луна", Меркурия: "Меркурий", Венеры: "Венера", Марса: "Марс",
+  Юпитера: "Юпитер", Сатурна: "Сатурн", Урана: "Уран", Нептуна: "Нептун", Плутона: "Плутон",
 };
 
 function normalizePlanetOrHouseTarget(rawTarget: string): string {
@@ -280,15 +253,22 @@ function ContextLayer({
   payload,
   status,
   targetDate,
+  isQuietToday = false,
 }: {
   sphere: string;
   state: ContextState;
   payload?: TodaySpherePagePayload;
   status?: number;
   targetDate?: string | null;
+  isQuietToday?: boolean;
 }) {
-  const [backgroundOpen, setBackgroundOpen] = useState(false);
+  const [backgroundOpen, setBackgroundOpen] = useState(isQuietToday);
   const [basisOpen, setBasisOpen] = useState(false);
+
+  useEffect(() => {
+    setBackgroundOpen(isQuietToday);
+    setBasisOpen(false);
+  }, [sphere, isQuietToday]);
 
   if (state === "loading") {
     return (
@@ -340,6 +320,146 @@ function ContextLayer({
     periods.length > 0
       ? readPeriodSynthesis(payload) ?? buildFallbackPeriodSynthesis(sphere, periods)
       : null;
+  const backgroundHeading = isQuietToday
+    ? `Чем сейчас живёт эта сфера · ${formatPeriodCountRu(uniquePeriods.length)}`
+    : `Длинный фон в этой сфере · ${formatPeriodCountRu(uniquePeriods.length)}`;
+
+  const natalCard =
+    natalParagraphs.length > 0 ? (
+      <div
+        data-testid="impulse-drilldown-natal"
+        className="space-y-2.5 rounded-2xl border border-border/60 bg-card p-4"
+      >
+        <h3 className="text-[12px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
+          Контекст сферы в твоей карте
+        </h3>
+        {natalParagraphs.map((paragraph, index) => (
+          <p
+            key={`${paragraph.sourceFactIds.join("-")}-${index}`}
+            data-testid={`impulse-drilldown-natal-${index}`}
+            data-source-fact-ids={paragraph.sourceFactIds.join(",")}
+            className="text-[14px] leading-6 text-foreground/85"
+          >
+            {paragraph.text}
+          </p>
+        ))}
+      </div>
+    ) : null;
+
+  const periodBackgroundCard =
+    periods.length > 0 ? (
+      <div className="overflow-hidden rounded-2xl border border-border/60 bg-card">
+        <button
+          type="button"
+          data-testid="impulse-drilldown-context-trigger"
+          aria-expanded={backgroundOpen}
+          aria-controls="impulse-drilldown-context-panel"
+          onClick={() => setBackgroundOpen((open) => !open)}
+          className="flex min-h-11 w-full items-center justify-between gap-3 px-4 py-3 text-left text-[14px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+        >
+          <span>{backgroundHeading}</span>
+          <span aria-hidden className="flex-none text-muted-foreground">
+            {backgroundOpen ? "−" : "+"}
+          </span>
+        </button>
+
+        <div
+          id="impulse-drilldown-context-panel"
+          data-testid="impulse-drilldown-context-panel"
+          data-state={backgroundOpen ? "open" : "closed"}
+          hidden={!backgroundOpen}
+          className="space-y-3 border-t border-border/50 px-4 py-3.5"
+        >
+          {synthesis ? (
+            <p
+              data-testid="impulse-drilldown-period-synthesis"
+              className="rounded-xl border border-primary/20 bg-primary/5 px-3 py-2.5 text-[14px] leading-6 text-foreground/90"
+            >
+              {synthesis}
+            </p>
+          ) : null}
+
+          {targetDate && uniquePeriods.length > 0 ? (
+            <div data-testid="impulse-drilldown-cycle-progress-list" className="space-y-2">
+              {uniquePeriods.map((period) => (
+                <CycleProgressBar
+                  key={period.id}
+                  testId={`impulse-drilldown-cycle-progress-${period.id}`}
+                  title={humanizePeriodTitle(period.title)}
+                  progress={calculateCycleProgress(period.activeFrom, period.activeUntil, targetDate)}
+                />
+              ))}
+            </div>
+          ) : null}
+
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              data-testid="impulse-drilldown-astro-basis-trigger"
+              aria-expanded={basisOpen}
+              aria-controls="impulse-drilldown-astro-basis-panel"
+              onClick={() => setBasisOpen((open) => !open)}
+              className="inline-flex min-h-10 w-full items-center justify-between gap-2 rounded-xl border border-border/50 bg-muted/35 px-3 py-2 text-left text-[13px] font-medium text-foreground/85 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            >
+              <span>Астрологическая основа</span>
+              <span aria-hidden className="flex-none text-muted-foreground">
+                {basisOpen ? "−" : "+"}
+              </span>
+            </button>
+
+            <div
+              id="impulse-drilldown-astro-basis-panel"
+              data-testid="impulse-drilldown-astro-basis-panel"
+              data-state={basisOpen ? "open" : "closed"}
+              hidden={!basisOpen}
+            >
+              <div data-testid="impulse-drilldown-periods" className="space-y-2">
+                <ul className="space-y-2">
+                  {periods.map((period) => {
+                    const copy = getPeriodTechniqueCopy(period.technique);
+                    const note = readPeriodNote(period);
+                    return (
+                      <li
+                        key={period.id}
+                        data-testid={`impulse-drilldown-period-${period.id}`}
+                        data-technique={period.technique ?? "unknown"}
+                        data-active-until={period.activeUntil}
+                        className="rounded-xl bg-muted/40 px-3 py-2.5 text-[13px] leading-5"
+                      >
+                        <span className="font-medium text-foreground">
+                          {humanizePeriodTitle(period.title)}
+                        </span>
+                        <time dateTime={period.activeUntil} className="mt-0.5 block text-[12px] text-muted-foreground">
+                          {periodDateRu(period.activeFrom)} — {periodDateRu(period.activeUntil)}
+                        </time>
+                        {note ? (
+                          <p
+                            data-testid={`impulse-drilldown-period-note-${period.id}`}
+                            className="mt-2 text-[13px] leading-5 text-foreground/85"
+                          >
+                            {note}
+                          </p>
+                        ) : null}
+                        <p
+                          data-testid={`impulse-drilldown-period-technique-copy-${period.id}`}
+                          data-technique={period.technique ?? "unknown"}
+                          className="mt-2 border-t border-border/50 pt-2 text-[12px] leading-[18px] text-muted-foreground"
+                        >
+                          <span className="font-medium text-foreground/85">{copy.label}: </span>
+                          <span data-testid={`impulse-drilldown-period-what-it-is-${period.id}`}>
+                            {copy.whatItIs}
+                          </span>
+                        </p>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    ) : null;
 
   return (
     <section
@@ -347,140 +467,17 @@ function ContextLayer({
       data-state="ready"
       className="space-y-4"
     >
-      {natalParagraphs.length > 0 ? (
-        <div
-          data-testid="impulse-drilldown-natal"
-          className="space-y-2.5 rounded-2xl border border-border/60 bg-card p-4"
-        >
-          <h3 className="text-[12px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
-            Контекст сферы в твоей карте
-          </h3>
-          {natalParagraphs.map((paragraph, index) => (
-            <p
-              key={`${paragraph.sourceFactIds.join("-")}-${index}`}
-              data-testid={`impulse-drilldown-natal-${index}`}
-              data-source-fact-ids={paragraph.sourceFactIds.join(",")}
-              className="text-[14px] leading-6 text-foreground/85"
-            >
-              {paragraph.text}
-            </p>
-          ))}
-        </div>
-      ) : null}
-
-      {periods.length > 0 ? (
-        <div className="overflow-hidden rounded-2xl border border-border/60 bg-card">
-          <button
-            type="button"
-            data-testid="impulse-drilldown-context-trigger"
-            aria-expanded={backgroundOpen}
-            aria-controls="impulse-drilldown-context-panel"
-            onClick={() => setBackgroundOpen((open) => !open)}
-            className="flex min-h-11 w-full items-center justify-between gap-3 px-4 py-3 text-left text-[14px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-          >
-            <span>Длинный фон в этой сфере · {formatPeriodCountRu(uniquePeriods.length)}</span>
-            <span aria-hidden className="flex-none text-muted-foreground">
-              {backgroundOpen ? "−" : "+"}
-            </span>
-          </button>
-
-          <div
-            id="impulse-drilldown-context-panel"
-            data-testid="impulse-drilldown-context-panel"
-            data-state={backgroundOpen ? "open" : "closed"}
-            hidden={!backgroundOpen}
-            className="space-y-3 border-t border-border/50 px-4 py-3.5"
-          >
-            {synthesis ? (
-              <p
-                data-testid="impulse-drilldown-period-synthesis"
-                className="rounded-xl border border-primary/20 bg-primary/5 px-3 py-2.5 text-[14px] leading-6 text-foreground/90"
-              >
-                {synthesis}
-              </p>
-            ) : null}
-
-            {targetDate && uniquePeriods.length > 0 ? (
-              <div data-testid="impulse-drilldown-cycle-progress-list" className="space-y-2">
-                {uniquePeriods.map((period) => (
-                  <CycleProgressBar
-                    key={period.id}
-                    testId={`impulse-drilldown-cycle-progress-${period.id}`}
-                    title={humanizePeriodTitle(period.title)}
-                    progress={calculateCycleProgress(period.activeFrom, period.activeUntil, targetDate)}
-                  />
-                ))}
-              </div>
-            ) : null}
-
-            <div className="space-y-2.5">
-              <button
-                type="button"
-                data-testid="impulse-drilldown-astro-basis-trigger"
-                aria-expanded={basisOpen}
-                aria-controls="impulse-drilldown-astro-basis-panel"
-                onClick={() => setBasisOpen((open) => !open)}
-                className="inline-flex min-h-10 w-full items-center justify-between gap-2 rounded-xl border border-border/50 bg-muted/35 px-3 py-2 text-left text-[13px] font-medium text-foreground/85 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-              >
-                <span>Астрологическая основа</span>
-                <span aria-hidden className="flex-none text-muted-foreground">
-                  {basisOpen ? "−" : "+"}
-                </span>
-              </button>
-
-              <div
-                id="impulse-drilldown-astro-basis-panel"
-                data-testid="impulse-drilldown-astro-basis-panel"
-                data-state={basisOpen ? "open" : "closed"}
-                hidden={!basisOpen}
-              >
-                <div data-testid="impulse-drilldown-periods" className="space-y-2">
-                  <ul className="space-y-2">
-                    {periods.map((period) => {
-                      const copy = getPeriodTechniqueCopy(period.technique);
-                      const note = readPeriodNote(period);
-                      return (
-                        <li
-                          key={period.id}
-                          data-testid={`impulse-drilldown-period-${period.id}`}
-                          data-technique={period.technique ?? "unknown"}
-                          data-active-until={period.activeUntil}
-                          className="rounded-xl bg-muted/40 px-3 py-2.5 text-[13px] leading-5"
-                        >
-                          <span className="font-medium text-foreground">
-                            {humanizePeriodTitle(period.title)}
-                          </span>
-                          <time dateTime={period.activeUntil} className="mt-0.5 block text-[12px] text-muted-foreground">
-                            {periodDateRu(period.activeFrom)} — {periodDateRu(period.activeUntil)}
-                          </time>
-                          {note ? (
-                            <p
-                              data-testid={`impulse-drilldown-period-note-${period.id}`}
-                              className="mt-2 text-[13px] leading-5 text-foreground/85"
-                            >
-                              {note}
-                            </p>
-                          ) : null}
-                          <p
-                            data-testid={`impulse-drilldown-period-technique-copy-${period.id}`}
-                            data-technique={period.technique ?? "unknown"}
-                            className="mt-2 border-t border-border/50 pt-2 text-[12px] leading-[18px] text-muted-foreground"
-                          >
-                            <span className="font-medium text-foreground/85">{copy.label}: </span>
-                            <span data-testid={`impulse-drilldown-period-what-it-is-${period.id}`}>
-                              {copy.whatItIs}
-                            </span>
-                          </p>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      ) : null}
+      {isQuietToday ? (
+        <>
+          {periodBackgroundCard}
+          {natalCard}
+        </>
+      ) : (
+        <>
+          {natalCard}
+          {periodBackgroundCard}
+        </>
+      )}
 
       {natalParagraphs.length === 0 && periods.length === 0 ? (
         <p
@@ -506,12 +503,12 @@ export function ImpulseDrilldownSheet({
   onClose,
 }: Props) {
   // START_FUNCTION_CONTRACT: F-M-TODAY-IMPULSE-DRILLDOWN.ImpulseDrilldownSheet
-  // purpose: Render deterministic grouped impulse facts, immediate natal sphere context, and collapsed multi-layer period background in a portaled scroll-locked safe-area-bounded accessible dialog.
-  // inputs: group — one sphere, its Today impulses, and matched event ledger entries; targetDate/timezone — product context; accessState — optional access axis to short-circuit locked 403s; onClose — parent close action.
-  // returns: portal dialog DOM inside document.body with live Telegram top safe-area clearance, height-bounded sheet shell, scrollable facts/context body, Layer 1 natal context, and Layer 2/3 period disclosures.
+  // purpose: Render deterministic grouped impulse facts (or an honest quiet-day card), immediate natal sphere context, and progressive-disclosure period background (open by default above natal context when impulses.length === 0, collapsed below natal context otherwise) in a portaled scroll-locked safe-area-bounded accessible dialog.
+  // inputs: group — one sphere, its Today impulses, and matched event ledger entries; payload/targetDate/timezone — product context; accessState — optional access axis to short-circuit locked 403s; contextOverride — optional sandbox fixture override; onClose — parent close action.
+  // returns: portal dialog DOM inside document.body with live Telegram top safe-area clearance, height-bounded sheet shell, scrollable facts/context body, natal context, long-period synthesis disclosure (open-first for quiet spheres, collapsed for active spheres), and collapsed-by-default Layer 3 astrological basis.
   // side_effects: portals modal into document.body; GET /api/spheres/{sphere} on mount unless contextOverride is provided or accessState is locked; aborts that request on unmount; locks document body scroll while mounted and restores it on cleanup; moves focus to the close button on open and restores previous focus on close/unmount; listens for Escape.
   // emitted_logs: delegated ui.fetch_started, ui.fetch_succeeded, ui.fetch_failed.
-  // error_behavior: context failures render inside the dialog while deterministic Today facts remain visible.
+  // error_behavior: context failures render inside the dialog while deterministic Today facts remain visible, quiet-day copy omits period references when cycles are absent or unavailable, and restricted/unavailable day states show neutral cards instead of quiet-day copy.
   // END_FUNCTION_CONTRACT: F-M-TODAY-IMPULSE-DRILLDOWN.ImpulseDrilldownSheet
   const telegramSafeArea = useTelegramSafeArea();
   const topSafeAreaPaddingTop = buildTopSafeAreaPaddingTop({
@@ -519,11 +516,25 @@ export function ImpulseDrilldownSheet({
     minPadding: "0.75rem",
     insets: telegramSafeArea,
   });
-  const isAccessLocked = !contextOverride && accessState === "locked";
+  const resolvedAccessState = accessState ?? dayPayload?.access?.state;
+  const isAccessLocked = !contextOverride && resolvedAccessState === "locked";
+  const isDayAccessRestricted = resolvedAccessState === "locked" || resolvedAccessState === "preview";
+  const isDayCalculationUnavailable = dayPayload?.state === "unavailable";
   const [contextState, setContextState] = useState<ContextState>(isAccessLocked ? "error" : "loading");
   const [contextPayload, setContextPayload] = useState<TodaySpherePagePayload>();
   const [contextStatus, setContextStatus] = useState<number | undefined>(isAccessLocked ? 403 : undefined);
+  const effectiveContextState: ContextState = isAccessLocked ? "error" : contextState;
+  const effectiveContextStatus: number | undefined = isAccessLocked ? 403 : contextStatus;
+  const effectiveContextPayload = isAccessLocked ? undefined : contextPayload;
   const titleId = `impulse-drilldown-title-${group.sphere}`;
+  const hasNoTodayImpulses = group.impulses.length === 0;
+  const isQuietToday = hasNoTodayImpulses && !isDayAccessRestricted && !isDayCalculationUnavailable;
+  const hasVisiblePeriodCycles =
+    effectiveContextState === "ready" &&
+    effectiveContextPayload !== undefined &&
+    effectiveContextStatus !== 403 &&
+    !effectiveContextPayload.periodUnavailable &&
+    effectiveContextPayload.period.length > 0;
   const dateLabel = targetDateLabel(targetDate);
   const sphereVerdict = resolveSphereVerdict(
     group.sphere,
@@ -531,11 +542,7 @@ export function ImpulseDrilldownSheet({
     group.events,
     dayPayload,
   );
-  const isClient = useSyncExternalStore(
-    emptySubscribe,
-    getClientSnapshot,
-    getServerSnapshot,
-  );
+  const isClient = useSyncExternalStore(emptySubscribe, getClientSnapshot, getServerSnapshot);
   const anchorRef = useRef<HTMLSpanElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
@@ -720,7 +727,7 @@ export function ImpulseDrilldownSheet({
       setContextState("ready");
       return;
     }
-    if (accessState === "locked") {
+    if (resolvedAccessState === "locked") {
       setContextStatus(403);
       setContextState("error");
       setContextPayload(undefined);
@@ -748,7 +755,7 @@ export function ImpulseDrilldownSheet({
       active = false;
       controller.abort();
     };
-  }, [group.sphere, contextOverride, accessState]);
+  }, [group.sphere, contextOverride, resolvedAccessState]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -766,8 +773,8 @@ export function ImpulseDrilldownSheet({
     <div
       ref={dialogRef}
       data-testid="impulse-drilldown-sheet"
-      data-state={contextStatus === 403 ? "locked" : contextState}
-      data-context-state={contextState}
+      data-state={effectiveContextStatus === 403 ? "locked" : effectiveContextState}
+      data-context-state={effectiveContextState}
       data-sphere={group.sphere}
       role="dialog"
       aria-modal="true"
@@ -777,13 +784,11 @@ export function ImpulseDrilldownSheet({
       onTouchEnd={(event) => event.stopPropagation()}
       onTouchCancel={(event) => event.stopPropagation()}
       className="fixed inset-0 z-50 flex h-[var(--sheet-viewport-height)] items-end justify-center overflow-hidden overscroll-contain md:items-center"
-      style={
-        {
-          paddingTop: topSafeAreaPaddingTop,
-          "--sheet-top-inset": topSafeAreaPaddingTop,
-          "--sheet-viewport-height": "min(var(--app-height, 100vh), var(--tg-viewport-height, 100vh))",
-        } as CSSProperties
-      }
+      style={{
+        paddingTop: topSafeAreaPaddingTop,
+        "--sheet-top-inset": topSafeAreaPaddingTop,
+        "--sheet-viewport-height": "min(var(--app-height, 100vh), var(--tg-viewport-height, 100vh))",
+      } as CSSProperties}
     >
       <div aria-hidden className="absolute inset-0 touch-none bg-foreground/20 backdrop-blur-[2px]" />
       <section className="relative flex max-h-[min(100%,calc(var(--sheet-viewport-height)_-_var(--sheet-top-inset,0px)))] min-h-0 w-full flex-col overflow-hidden rounded-t-[28px] border border-border/70 bg-background shadow-2xl md:max-h-[min(80vh,720px,calc(var(--sheet-viewport-height)_-_var(--sheet-top-inset,0px)))] md:w-[min(560px,calc(100vw-2rem))] md:rounded-[24px]">
@@ -796,14 +801,8 @@ export function ImpulseDrilldownSheet({
             <h2 id={titleId} className="mt-1 font-serif text-[26px] leading-tight">
               {getTodaySphereLabel(group.sphere)}
             </h2>
-            {dateLabel ? (
-              <p data-testid="impulse-drilldown-date" className="mt-1 text-[13px] text-muted-foreground">
-                {dateLabel}
-              </p>
-            ) : null}
-            {sphereVerdict === "dual" ? (
-              <SphereDualBadge testId={`impulse-drilldown-verdict-${group.sphere}`} className="mt-2" />
-            ) : null}
+            {dateLabel ? <p data-testid="impulse-drilldown-date" className="mt-1 text-[13px] text-muted-foreground">{dateLabel}</p> : null}
+            {sphereVerdict === "dual" ? <SphereDualBadge testId={`impulse-drilldown-verdict-${group.sphere}`} className="mt-2" /> : null}
           </div>
           <button
             ref={closeButtonRef}
@@ -826,18 +825,39 @@ export function ImpulseDrilldownSheet({
             <h3 className="text-[12px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
               Факты сегодняшнего дня
             </h3>
-            {group.impulses.length === 0 ? (
-              <div
-                data-testid="impulse-drilldown-empty"
-                data-state="empty"
-                className="rounded-2xl border border-border/60 bg-muted/30 p-4"
-              >
-                <p className="text-[14px] font-medium leading-5">Сегодня сигналов нет</p>
-                <p className="mt-1 text-[13px] leading-5 text-muted-foreground">
-                  День не требует здесь особого внимания. Ниже можно посмотреть постоянный контекст сферы.
-                </p>
-              </div>
-            ) : null}
+            {hasNoTodayImpulses ? (
+              isDayAccessRestricted || isDayCalculationUnavailable ? (
+                <div
+                  data-testid="impulse-drilldown-empty"
+                  data-state={isDayAccessRestricted ? "locked" : "unavailable"}
+                  className="rounded-2xl border border-border/60 bg-muted/30 p-4"
+                >
+                  <p className="text-[14px] font-medium leading-5 text-foreground">
+                    {isDayAccessRestricted ? "Детали дня закрыты" : "Расчёт дня недоступен"}
+                  </p>
+                  <p className="mt-1.5 text-[13.5px] leading-[21px] text-muted-foreground">
+                    {isDayAccessRestricted
+                      ? "Полный разбор событий в этой сфере откроется с полным доступом."
+                      : "Не удалось получить сигналы по этой сфере — попробуй обновить чуть позже."}
+                  </p>
+                </div>
+              ) : (
+                <div
+                  data-testid="impulse-drilldown-empty"
+                  data-state="empty"
+                  className="rounded-2xl border border-primary/20 bg-secondary/45 p-4 shadow-sm"
+                >
+                  <div className="flex items-center gap-2">
+                    <span aria-hidden className="h-2 w-2 shrink-0 rounded-full bg-primary/70" />
+                    <p className="text-[14px] font-medium leading-5 text-foreground">Сегодня ровно</p>
+                  </div>
+                  <p className="mt-1.5 text-[13.5px] leading-[21px] text-foreground/80">
+                    Ярких сигналов в этой сфере сегодня нет — можно действовать в привычном ритме, без спешки и лишнего давления.
+                    {hasVisiblePeriodCycles ? " Главный вектор сейчас задают длинные циклы ниже." : null}
+                  </p>
+                </div>
+              )
+            ) : (
             <ul className="space-y-3">
               {group.impulses.map((impulse) => {
                 const timeParts = formatEventTimeParts(impulse.time, timezone);
@@ -885,11 +905,7 @@ export function ImpulseDrilldownSheet({
                           {timeParts.window}
                         </span>
                       ) : null}
-                      {timeParts.fallback ? (
-                        <span className="text-[13px] text-muted-foreground">
-                          {timeParts.fallback}
-                        </span>
-                      ) : null}
+                  {timeParts.fallback ? <span className="text-[13px] text-muted-foreground">{timeParts.fallback}</span> : null}
                     </span>
                     <span className={`rounded-full px-2 py-0.5 text-[13px] leading-[18px] ${getPolarityToneClasses(impulse.polarity)}`}>
                       {getPolarityLabel(impulse.polarity)}
@@ -903,22 +919,10 @@ export function ImpulseDrilldownSheet({
                         {timescaleLabel}
                       </span>
                     ) : null}
-                    <IntensityIndicator
-                      intensity={intensity}
-                      testId={`impulse-drilldown-intensity-${impulse.eventId}`}
-                    />
+                    <IntensityIndicator intensity={intensity} testId={`impulse-drilldown-intensity-${impulse.eventId}`} />
                   </div>
-                  {timeline ? (
-                    <PeakTimelineBar
-                      timeline={timeline}
-                      testId={`impulse-drilldown-timeline-${impulse.eventId}`}
-                    />
-                  ) : null}
-                  {impulse.summary ? (
-                    <p className="mt-2 text-[15px] leading-[22px] text-pretty text-foreground/85">
-                      {impulse.summary.text}
-                    </p>
-                  ) : null}
+                  {timeline ? <PeakTimelineBar timeline={timeline} testId={`impulse-drilldown-timeline-${impulse.eventId}`} /> : null}
+                  {impulse.summary ? <p className="mt-2 text-[15px] leading-[22px] text-pretty text-foreground/85">{impulse.summary.text}</p> : null}
                   {impulse.meaning ? (
                     <p
                       data-testid={`impulse-drilldown-meaning-${impulse.eventId}`}
@@ -950,16 +954,18 @@ export function ImpulseDrilldownSheet({
                 );
               })}
             </ul>
+            )}
           </section>
           {/* END_BLOCK: TODAY_FACTS */}
 
           <ContextLayer
             key={group.sphere}
             sphere={group.sphere}
-            state={contextState}
-            payload={contextPayload}
-            status={contextStatus}
+            state={effectiveContextState}
+            payload={effectiveContextPayload}
+            status={effectiveContextStatus}
             targetDate={targetDate}
+            isQuietToday={isQuietToday}
           />
         </div>
       </section>

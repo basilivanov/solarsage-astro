@@ -32,6 +32,7 @@
 //   - self
 // END_MODULE_MAP: M-TEST-TODAY-CONVERGENCE-SCREEN
 
+import { Profiler } from "react";
 import { act, fireEvent, render, screen, cleanup, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TodayConvergencePayload } from "@/packages/contracts/today-convergence";
@@ -57,6 +58,7 @@ import {
   todayConvergenceFixtures,
 } from "../../fixtures/today_convergence_v2";
 import { TodayScreen } from "@/components/today-convergence/today-screen";
+import { ImpulseDrilldownSheet } from "@/components/today-convergence/impulse-drilldown-sheet";
 import { ConvergenceUnifiedList } from "@/components/today-convergence/convergence-unified-list";
 import {
   formatEventTime,
@@ -507,6 +509,7 @@ describe("Today Convergence public time and access projections", () => {
       expect(screen.getByTestId("impulse-drilldown-context")).toBeTruthy();
     });
 
+    const contextSection = screen.getByTestId("impulse-drilldown-context");
     const natal = screen.getByTestId("impulse-drilldown-natal");
     expect(natal.textContent).toContain("Контекст сферы в твоей карте");
     expect(screen.getByTestId("impulse-drilldown-natal-0").textContent).toContain("Натальная опора");
@@ -515,7 +518,12 @@ describe("Today Convergence public time and access projections", () => {
     const contextPanel = screen.getByTestId("impulse-drilldown-context-panel");
     expect(contextTrigger.textContent).toContain("Длинный фон в этой сфере · 1 период");
     expect(contextTrigger.getAttribute("aria-expanded")).toBe("false");
+    expect(contextPanel.getAttribute("data-state")).toBe("closed");
     expect(contextPanel.hasAttribute("hidden")).toBe(true);
+    expect(
+      Boolean(natal.compareDocumentPosition(contextPanel) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+    expect(contextSection.children[0]).toBe(natal);
 
     fireEvent.click(contextTrigger);
     expect(contextTrigger.getAttribute("aria-expanded")).toBe("true");
@@ -1058,15 +1066,153 @@ describe("Today Convergence public time and access projections", () => {
     ).toBeTruthy();
   });
 
-  it("opens an empty sphere tile with an explicit empty-state block", () => {
+  it("opens an empty sphere tile with a warm quiet-day card, expanded background above natal context, and collapsed astro basis", async () => {
+    mockFetchSpherePage.mockResolvedValueOnce(readySpherePayload);
     mockFetchSpherePage.mockResolvedValueOnce(readySpherePayload);
     renderToday(quietSteady);
 
     fireEvent.click(screen.getByTestId("sphere-tile-friends_goals"));
 
     expect(screen.getByTestId("impulse-drilldown-sheet").getAttribute("data-sphere")).toBe("friends_goals");
-    expect(screen.getByTestId("impulse-drilldown-empty").getAttribute("data-state")).toBe("empty");
-    expect(screen.getByTestId("impulse-drilldown-empty").textContent).toContain("Сегодня сигналов нет");
+    const emptyCard = screen.getByTestId("impulse-drilldown-empty");
+    expect(emptyCard.getAttribute("data-state")).toBe("empty");
+    expect(emptyCard.textContent).toContain("Сегодня ровно");
+    expect(emptyCard.textContent).toContain(
+      "Ярких сигналов в этой сфере сегодня нет — можно действовать в привычном ритме, без спешки и лишнего давления.",
+    );
+    expect(emptyCard.textContent).not.toContain("Главный вектор сейчас задают длинные циклы ниже.");
+    expect(emptyCard.textContent).not.toContain("Сегодня сигналов нет");
+
+    await waitFor(() => {
+      expect(screen.getByTestId("impulse-drilldown-context")).toBeTruthy();
+    });
+
+    expect(emptyCard.textContent).toContain(
+      "Ярких сигналов в этой сфере сегодня нет — можно действовать в привычном ритме, без спешки и лишнего давления. Главный вектор сейчас задают длинные циклы ниже.",
+    );
+
+    const contextSection = screen.getByTestId("impulse-drilldown-context");
+    const contextTrigger = screen.getByTestId("impulse-drilldown-context-trigger");
+    const contextPanel = screen.getByTestId("impulse-drilldown-context-panel");
+    const basisTrigger = screen.getByTestId("impulse-drilldown-astro-basis-trigger");
+    const basisPanel = screen.getByTestId("impulse-drilldown-astro-basis-panel");
+    const natal = screen.getByTestId("impulse-drilldown-natal");
+
+    expect(contextTrigger.textContent).toContain("Чем сейчас живёт эта сфера · 1 период");
+    expect(contextTrigger.getAttribute("aria-expanded")).toBe("true");
+    expect(contextPanel.getAttribute("data-state")).toBe("open");
+    expect(contextPanel.hasAttribute("hidden")).toBe(false);
+    expect(screen.getByTestId("impulse-drilldown-period-synthesis").textContent).toContain("системное движение");
+    expect(screen.getByTestId("impulse-drilldown-cycle-progress-period-work-1")).toBeTruthy();
+
+    expect(basisTrigger.getAttribute("aria-expanded")).toBe("false");
+    expect(basisPanel.getAttribute("data-state")).toBe("closed");
+    expect(basisPanel.hasAttribute("hidden")).toBe(true);
+
+    // Interactive disclosure: expand "Астрологическая основа", then collapse "Чем сейчас живёт эта сфера".
+    fireEvent.click(basisTrigger);
+    expect(basisTrigger.getAttribute("aria-expanded")).toBe("true");
+    expect(basisPanel.getAttribute("data-state")).toBe("open");
+    expect(basisPanel.hasAttribute("hidden")).toBe(false);
+    expect(screen.getByTestId("impulse-drilldown-period-period-work-1")).toBeTruthy();
+
+    fireEvent.click(contextTrigger);
+    expect(contextTrigger.getAttribute("aria-expanded")).toBe("false");
+    expect(contextPanel.getAttribute("data-state")).toBe("closed");
+    expect(contextPanel.hasAttribute("hidden")).toBe(true);
+
+    expect(
+      Boolean(contextPanel.compareDocumentPosition(natal) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+    expect(contextSection.children[1]).toBe(natal);
+
+    // Switching to a sphere with Today impulses resets backgroundOpen to collapsed and keeps natal first.
+    fireEvent.click(screen.getByTestId("impulse-drilldown-close"));
+    fireEvent.click(screen.getByTestId("sphere-tile-work"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("impulse-drilldown-context-trigger").textContent).toContain(
+        "Длинный фон в этой сфере · 1 период",
+      );
+    });
+
+    const activeTrigger = screen.getByTestId("impulse-drilldown-context-trigger");
+    const activePanel = screen.getByTestId("impulse-drilldown-context-panel");
+    const activeNatal = screen.getByTestId("impulse-drilldown-natal");
+    expect(activeTrigger.getAttribute("aria-expanded")).toBe("false");
+    expect(activePanel.getAttribute("data-state")).toBe("closed");
+    expect(activePanel.hasAttribute("hidden")).toBe(true);
+    expect(
+      Boolean(activeNatal.compareDocumentPosition(activePanel) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+  });
+
+  it("omits period-cycles promise from the quiet-day card when periods are empty, unavailable, locked, or errored", async () => {
+    const emptyPeriodPayload = {
+      ...readySpherePayload,
+      period: [],
+      periodSynthesis: null,
+    } as unknown as TodaySpherePagePayload;
+    const unavailablePeriodPayload = {
+      ...readySpherePayload,
+      periodUnavailable: true,
+    } as unknown as TodaySpherePagePayload;
+
+    // 1. period: []
+    mockFetchSpherePage.mockResolvedValueOnce(emptyPeriodPayload);
+    renderToday(quietSteady);
+    fireEvent.click(screen.getByTestId("sphere-tile-friends_goals"));
+    await waitFor(() => {
+      expect(screen.getByTestId("impulse-drilldown-context")).toBeTruthy();
+    });
+    expect(screen.queryByTestId("impulse-drilldown-context-trigger")).toBeNull();
+    let emptyCard = screen.getByTestId("impulse-drilldown-empty");
+    expect(emptyCard.textContent).toContain(
+      "Ярких сигналов в этой сфере сегодня нет — можно действовать в привычном ритме, без спешки и лишнего давления.",
+    );
+    expect(emptyCard.textContent).not.toContain("Главный вектор сейчас задают длинные циклы ниже.");
+
+    // 2. periodUnavailable: true
+    cleanup();
+    mockFetchSpherePage.mockResolvedValueOnce(unavailablePeriodPayload);
+    renderToday(quietSteady);
+    fireEvent.click(screen.getByTestId("sphere-tile-friends_goals"));
+    await waitFor(() => {
+      expect(screen.getByTestId("impulse-drilldown-context")).toBeTruthy();
+    });
+    expect(screen.queryByTestId("impulse-drilldown-context-trigger")).toBeNull();
+    emptyCard = screen.getByTestId("impulse-drilldown-empty");
+    expect(emptyCard.textContent).toContain(
+      "Ярких сигналов в этой сфере сегодня нет — можно действовать в привычном ритме, без спешки и лишнего давления.",
+    );
+    expect(emptyCard.textContent).not.toContain("Главный вектор сейчас задают длинные циклы ниже.");
+
+    // 3. accessState === "locked"
+    cleanup();
+    mockFetchSpherePage.mockClear();
+    renderToday(accessLocked);
+    fireEvent.click(screen.getByTestId("sphere-tile-friends_goals"));
+    expect(mockFetchSpherePage).not.toHaveBeenCalled();
+    expect(screen.getByTestId("impulse-drilldown-context-access")).toBeTruthy();
+    emptyCard = screen.getByTestId("impulse-drilldown-empty");
+    expect(emptyCard.getAttribute("data-state")).toBe("locked");
+    expect(emptyCard.textContent).toContain("Детали дня закрыты");
+    expect(emptyCard.textContent).not.toContain("Сегодня ровно");
+    expect(emptyCard.textContent).not.toContain("Главный вектор сейчас задают длинные циклы ниже.");
+
+    // 4. fetchSpherePage error
+    cleanup();
+    mockFetchSpherePage.mockRejectedValueOnce(new Error("network down"));
+    renderToday(quietSteady);
+    fireEvent.click(screen.getByTestId("sphere-tile-friends_goals"));
+    await waitFor(() => {
+      expect(screen.getByTestId("impulse-drilldown-context-error")).toBeTruthy();
+    });
+    emptyCard = screen.getByTestId("impulse-drilldown-empty");
+    expect(emptyCard.textContent).toContain(
+      "Ярких сигналов в этой сфере сегодня нет — можно действовать в привычном ритме, без спешки и лишнего давления.",
+    );
+    expect(emptyCard.textContent).not.toContain("Главный вектор сейчас задают длинные циклы ниже.");
   });
 
   it("opens the sheet for a main-event-only sphere and lists the main event fact", () => {
@@ -1158,6 +1304,171 @@ describe("Today Convergence public time and access projections", () => {
     expect(mockFetchSpherePage).not.toHaveBeenCalled();
     expect(screen.getByTestId("impulse-drilldown-sheet").getAttribute("data-state")).toBe("locked");
     expect(screen.getByTestId("impulse-drilldown-context-access").getAttribute("data-state")).toBe("locked");
+    expect(screen.getByTestId("impulse-drilldown-empty").getAttribute("data-state")).toBe("locked");
+    expect(screen.getByTestId("impulse-drilldown-empty").textContent).not.toContain("Сегодня ровно");
+  });
+
+  it("shows neutral restricted or unavailable cards instead of 'Сегодня ровно' for locked, preview, and unavailable days", async () => {
+    // 1. accessState === "locked"
+    renderToday(accessLocked);
+    fireEvent.click(screen.getByTestId("sphere-tile-friends_goals"));
+    let emptyCard = screen.getByTestId("impulse-drilldown-empty");
+    expect(emptyCard.getAttribute("data-state")).toBe("locked");
+    expect(emptyCard.textContent).toContain("Детали дня закрыты");
+    expect(emptyCard.textContent).toContain("Полный разбор событий в этой сфере откроется с полным доступом.");
+    expect(emptyCard.textContent).not.toContain("Сегодня ровно");
+    expect(emptyCard.textContent).not.toContain("Ярких сигналов");
+
+    // 2. accessState === "preview"
+    cleanup();
+    mockFetchSpherePage.mockResolvedValueOnce(readySpherePayload);
+    renderToday(accessPreview);
+    fireEvent.click(screen.getByTestId("sphere-tile-friends_goals"));
+    emptyCard = screen.getByTestId("impulse-drilldown-empty");
+    expect(emptyCard.getAttribute("data-state")).toBe("locked");
+    expect(emptyCard.textContent).toContain("Детали дня закрыты");
+    expect(emptyCard.textContent).toContain("Полный разбор событий в этой сфере откроется с полным доступом.");
+    expect(emptyCard.textContent).not.toContain("Сегодня ровно");
+    expect(emptyCard.textContent).not.toContain("Ярких сигналов");
+    await waitFor(() => {
+      expect(screen.getByTestId("impulse-drilldown-context")).toBeTruthy();
+    });
+    expect(emptyCard.textContent).not.toContain("Сегодня ровно");
+    expect(emptyCard.textContent).not.toContain("Главный вектор сейчас задают длинные циклы ниже.");
+
+    // 3. dayPayload.state === "unavailable"
+    cleanup();
+    mockFetchSpherePage.mockResolvedValueOnce(readySpherePayload);
+    renderToday(stateUnavailable);
+    fireEvent.click(screen.getByTestId("sphere-tile-friends_goals"));
+    emptyCard = screen.getByTestId("impulse-drilldown-empty");
+    expect(emptyCard.getAttribute("data-state")).toBe("unavailable");
+    expect(emptyCard.textContent).toContain("Расчёт дня недоступен");
+    expect(emptyCard.textContent).toContain("Не удалось получить сигналы по этой сфере — попробуй обновить чуть позже.");
+    expect(emptyCard.textContent).not.toContain("Сегодня ровно");
+    expect(emptyCard.textContent).not.toContain("Ярких сигналов");
+    await waitFor(() => {
+      expect(screen.getByTestId("impulse-drilldown-context")).toBeTruthy();
+    });
+    expect(emptyCard.textContent).not.toContain("Сегодня ровно");
+  });
+
+  it("switches an open drilldown sheet to data-state='locked' on the first render commit without leaking stale contextPayload", async () => {
+    mockFetchSpherePage.mockResolvedValueOnce(readySpherePayload);
+    let captureCommits = false;
+    const commits: Array<{
+      dataState: string | null;
+      contextState: string | null;
+      hasNatal: boolean;
+      hasContextSection: boolean;
+      hasAccessBanner: boolean;
+      emptyText: string | null;
+    }> = [];
+
+    const recordCommit = () => {
+      if (!captureCommits) return;
+      const dialog = screen.queryByTestId("impulse-drilldown-sheet");
+      commits.push({
+        dataState: dialog?.getAttribute("data-state") ?? null,
+        contextState: dialog?.getAttribute("data-context-state") ?? null,
+        hasNatal: screen.queryByTestId("impulse-drilldown-natal") !== null,
+        hasContextSection: screen.queryByTestId("impulse-drilldown-context") !== null,
+        hasAccessBanner: screen.queryByTestId("impulse-drilldown-context-access") !== null,
+        emptyText: screen.queryByTestId("impulse-drilldown-empty")?.textContent ?? null,
+      });
+    };
+
+    const { rerender } = render(
+      <Profiler id="today-lock-switch" onRender={recordCommit}>
+        <TodayScreen payload={quietSteady} />
+      </Profiler>,
+    );
+
+    fireEvent.click(screen.getByTestId("sphere-tile-work"));
+    await waitFor(() => {
+      expect(screen.getByTestId("impulse-drilldown-sheet").getAttribute("data-state")).toBe("ready");
+      expect(screen.getByTestId("impulse-drilldown-natal")).toBeTruthy();
+    });
+
+    captureCommits = true;
+    rerender(
+      <Profiler id="today-lock-switch" onRender={recordCommit}>
+        <TodayScreen payload={accessLocked} />
+      </Profiler>,
+    );
+    captureCommits = false;
+
+    expect(commits.length).toBeGreaterThanOrEqual(1);
+    for (const commit of commits) {
+      expect(commit.dataState).toBe("locked");
+      expect(commit.contextState).toBe("error");
+      expect(commit.hasNatal).toBe(false);
+      expect(commit.hasContextSection).toBe(false);
+      expect(commit.hasAccessBanner).toBe(true);
+      expect(commit.emptyText).toContain("Детали дня закрыты");
+      expect(commit.emptyText).not.toContain("Сегодня ровно");
+    }
+
+    // Also verify direct ImpulseDrilldownSheet transition with non-empty group.
+    cleanup();
+    mockFetchSpherePage.mockResolvedValueOnce(readySpherePayload);
+    const workGroup = {
+      sphere: "work",
+      impulses: quietSteady.impulses.filter((impulse) => impulse.sphere === "work"),
+      events: quietSteady.events.filter((event) => event.sphere === "work"),
+    };
+    const directCommits: Array<{ dataState: string | null; hasNatal: boolean; hasAccessBanner: boolean }> = [];
+    let captureDirect = false;
+
+    const recordDirectCommit = () => {
+      if (!captureDirect) return;
+      const dialog = screen.queryByTestId("impulse-drilldown-sheet");
+      directCommits.push({
+        dataState: dialog?.getAttribute("data-state") ?? null,
+        hasNatal: screen.queryByTestId("impulse-drilldown-natal") !== null,
+        hasAccessBanner: screen.queryByTestId("impulse-drilldown-context-access") !== null,
+      });
+    };
+
+    const directView = render(
+      <Profiler id="sheet-lock-switch" onRender={recordDirectCommit}>
+        <ImpulseDrilldownSheet
+          group={workGroup}
+          payload={quietSteady}
+          targetDate={quietSteady.targetDate}
+          timezone={quietSteady.timezone}
+          accessState="full"
+          onClose={vi.fn()}
+        />
+      </Profiler>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("impulse-drilldown-sheet").getAttribute("data-state")).toBe("ready");
+      expect(screen.getByTestId("impulse-drilldown-natal")).toBeTruthy();
+    });
+
+    captureDirect = true;
+    directView.rerender(
+      <Profiler id="sheet-lock-switch" onRender={recordDirectCommit}>
+        <ImpulseDrilldownSheet
+          group={workGroup}
+          payload={accessLocked}
+          targetDate={accessLocked.targetDate}
+          timezone={accessLocked.timezone}
+          accessState="locked"
+          onClose={vi.fn()}
+        />
+      </Profiler>,
+    );
+    captureDirect = false;
+
+    expect(directCommits.length).toBeGreaterThanOrEqual(1);
+    for (const commit of directCommits) {
+      expect(commit.dataState).toBe("locked");
+      expect(commit.hasNatal).toBe(false);
+      expect(commit.hasAccessBanner).toBe(true);
+    }
   });
 
   it("keeps an impulse card interactive when summary and snapshot are absent", () => {
