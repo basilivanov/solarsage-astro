@@ -4,13 +4,13 @@
 // ############################################################################
 
 // START_MODULE_CONTRACT: M-TODAY-IMPULSE-DRILLDOWN
-// purpose: Render one sphere's exact event facts and personal natal context first in a scroll-locked safe-area-aware modal, with collapsed multi-layer long-period background and astrological basis.
+// purpose: Render one sphere's exact event facts and personal natal context first in a portaled scroll-locked safe-area-aware modal, with collapsed multi-layer long-period background and astrological basis.
 // owns:
 //   - components/today-convergence/impulse-drilldown-sheet.tsx
 // inputs: grouped generated impulses, their Today event ledger entries, target date/timezone, optional accessState, and close callback.
-// outputs: role=dialog sheet with deterministic facts, immediate sphere natal context (Layer 1), collapsed long-period synthesis accordion (Layer 2), and nested astrological basis periods list (Layer 3).
-// dependencies: fetchSpherePage; generated Today and sphere contracts; Today formatters.
-// side_effects: credentialed GET /api/spheres/{sphere} on open unless contextOverride is provided or accessState is locked; aborts the request and restores document body scroll-lock on close/unmount.
+// outputs: portaled role=dialog sheet with deterministic facts, immediate sphere natal context (Layer 1), collapsed long-period synthesis accordion (Layer 2), and nested astrological basis periods list (Layer 3).
+// dependencies: fetchSpherePage; useTelegramSafeArea; buildTopSafeAreaPaddingTop; createPortal; generated Today and sphere contracts; Today formatters.
+// side_effects: portals modal into document.body; credentialed GET /api/spheres/{sphere} on open unless contextOverride is provided or accessState is locked; aborts the request, moves focus to the close button on open, and restores document body scroll-lock and previous focus on close/unmount.
 // emitted_logs: delegated ui.fetch_started, ui.fetch_succeeded, ui.fetch_failed.
 // invariants: Today facts render independently of sphere-context loading/error/403; natal context shows immediately once loaded; long background accordion and nested astrological basis start collapsed; accessState=locked skips /api/spheres/{sphere} and renders locked immediately.
 // failure_policy: 403 and transport failures stay inside the context area and never hide the local facts or break the dialog.
@@ -22,20 +22,28 @@
 // semantic_blocks:
 //   - TODAY_FACTS: sphere heading and one event-first row per deterministic impulse.
 //   - SPHERE_CONTEXT: three-layer progressive disclosure (Layer 1 natal card, Layer 2 collapsed long background synthesis, Layer 3 nested period list).
-//   - DIALOG_SHELL: scroll-locked responsive bottom-sheet/modal and close actions.
+//   - DIALOG_SHELL: portaled scroll-locked safe-area-bounded responsive bottom-sheet/modal and close actions.
 // owned_tests:
 //   - __tests__/components/today-convergence/today-screen.test.tsx
 // END_MODULE_MAP: M-TODAY-IMPULSE-DRILLDOWN
 
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+} from "react";
+import { createPortal } from "react-dom";
 import type { TodayConvergencePayload } from "@/packages/contracts";
 import type {
   TodayConvergenceEvent,
   TodayConvergenceImpulse,
 } from "@/packages/contracts/today-convergence";
 import type { TodaySpherePagePayload } from "@/packages/contracts/today-sphere-page";
+import { useTelegramSafeArea } from "@/hooks/use-telegram-safe-area";
 import { fetchSpherePage } from "@/lib/api/spheres";
 import { getFacetLabel } from "@/lib/display/facet-labels";
 import { buildTopSafeAreaPaddingTop } from "@/lib/telegram/safe-area";
@@ -85,6 +93,12 @@ type Props = {
   contextOverride?: TodaySpherePagePayload;
   onClose: () => void;
 };
+
+const TOUCH_SLOP_PX = 8;
+
+const emptySubscribe = () => () => {};
+const getClientSnapshot = () => true;
+const getServerSnapshot = () => false;
 
 type ContextState = "loading" | "ready" | "error";
 
@@ -492,13 +506,19 @@ export function ImpulseDrilldownSheet({
   onClose,
 }: Props) {
   // START_FUNCTION_CONTRACT: F-M-TODAY-IMPULSE-DRILLDOWN.ImpulseDrilldownSheet
-  // purpose: Render deterministic grouped impulse facts, immediate natal sphere context, and collapsed multi-layer period background in a scroll-locked accessible dialog.
+  // purpose: Render deterministic grouped impulse facts, immediate natal sphere context, and collapsed multi-layer period background in a portaled scroll-locked safe-area-bounded accessible dialog.
   // inputs: group — one sphere, its Today impulses, and matched event ledger entries; targetDate/timezone — product context; accessState — optional access axis to short-circuit locked 403s; onClose — parent close action.
-  // returns: dialog DOM with local facts, Layer 1 natal context, and Layer 2/3 period disclosures.
-  // side_effects: GET /api/spheres/{sphere} on mount unless contextOverride is provided or accessState is locked; aborts that request on unmount; locks document body scroll while mounted and restores it on cleanup; listens for Escape.
+  // returns: portal dialog DOM inside document.body with live Telegram top safe-area clearance, height-bounded sheet shell, scrollable facts/context body, Layer 1 natal context, and Layer 2/3 period disclosures.
+  // side_effects: portals modal into document.body; GET /api/spheres/{sphere} on mount unless contextOverride is provided or accessState is locked; aborts that request on unmount; locks document body scroll while mounted and restores it on cleanup; moves focus to the close button on open and restores previous focus on close/unmount; listens for Escape.
   // emitted_logs: delegated ui.fetch_started, ui.fetch_succeeded, ui.fetch_failed.
   // error_behavior: context failures render inside the dialog while deterministic Today facts remain visible.
   // END_FUNCTION_CONTRACT: F-M-TODAY-IMPULSE-DRILLDOWN.ImpulseDrilldownSheet
+  const telegramSafeArea = useTelegramSafeArea();
+  const topSafeAreaPaddingTop = buildTopSafeAreaPaddingTop({
+    extraPadding: "0.5rem",
+    minPadding: "0.75rem",
+    insets: telegramSafeArea,
+  });
   const isAccessLocked = !contextOverride && accessState === "locked";
   const [contextState, setContextState] = useState<ContextState>(isAccessLocked ? "error" : "loading");
   const [contextPayload, setContextPayload] = useState<TodaySpherePagePayload>();
@@ -511,10 +531,22 @@ export function ImpulseDrilldownSheet({
     group.events,
     dayPayload,
   );
+  const isClient = useSyncExternalStore(
+    emptySubscribe,
+    getClientSnapshot,
+    getServerSnapshot,
+  );
+  const anchorRef = useRef<HTMLSpanElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
   const scrollBodyRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    if (!isClient) return;
+
+    const previousActiveElement = document.activeElement as HTMLElement | null;
+    closeButtonRef.current?.focus({ preventScroll: true });
+
     const lockedTargets: Array<{
       element: HTMLElement;
       overflow: string;
@@ -541,7 +573,7 @@ export function ImpulseDrilldownSheet({
     lockElement(document.body);
     lockElement(document.documentElement);
 
-    let ancestor = dialogRef.current?.parentElement ?? null;
+    let ancestor = anchorRef.current?.parentElement ?? null;
     while (ancestor && ancestor !== document.body && ancestor !== document.documentElement) {
       const { overflowY } = window.getComputedStyle(ancestor);
       if (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") {
@@ -550,37 +582,106 @@ export function ImpulseDrilldownSheet({
       ancestor = ancestor.parentElement;
     }
 
+    const appScrollContainers = document.querySelectorAll<HTMLElement>(
+      '[data-app-scroll-container], main [class*="overflow-y-auto"]',
+    );
+    for (const container of appScrollContainers) {
+      lockElement(container);
+    }
+
     const dialogNode = dialogRef.current;
+    let startX: number | null = null;
+    let startY: number | null = null;
     let lastTouchY: number | null = null;
-    const handleTouchStart = (event: globalThis.TouchEvent) => {
-      lastTouchY = event.touches?.[0]?.clientY ?? null;
-    };
-    const handleTouchEnd = () => {
+    let isVerticalGesture = false;
+
+    const resetTouch = () => {
+      startX = null;
+      startY = null;
       lastTouchY = null;
+      isVerticalGesture = false;
     };
+
+    const handleTouchStart = (event: globalThis.TouchEvent) => {
+      if (event.touches && event.touches.length > 1) {
+        resetTouch();
+        return;
+      }
+      const touch = event.touches?.[0];
+      if (!touch || typeof touch.clientX !== "number" || typeof touch.clientY !== "number") {
+        resetTouch();
+        return;
+      }
+      startX = touch.clientX;
+      startY = touch.clientY;
+      lastTouchY = touch.clientY;
+      isVerticalGesture = false;
+    };
+
+    const handleTouchEnd = (event: globalThis.TouchEvent) => {
+      if (!event.touches || event.touches.length === 0) {
+        resetTouch();
+      }
+    };
+
     const handleTouchMove = (event: globalThis.TouchEvent) => {
+      if (event.touches && event.touches.length > 1) {
+        resetTouch();
+        return;
+      }
+      const touch = event.touches?.[0];
+      if (!touch || typeof touch.clientX !== "number" || typeof touch.clientY !== "number") {
+        return;
+      }
+      const currentX = touch.clientX;
+      const currentY = touch.clientY;
+      if (startX === null || startY === null) {
+        startX = currentX;
+        startY = currentY;
+        lastTouchY = currentY;
+        isVerticalGesture = false;
+        return;
+      }
+
+      const totalDeltaX = currentX - startX;
+      const totalDeltaY = currentY - startY;
+      const stepDeltaY = lastTouchY === null ? totalDeltaY : currentY - lastTouchY;
+      lastTouchY = currentY;
+
+      if (!isVerticalGesture) {
+        if (
+          Math.abs(totalDeltaY) <= TOUCH_SLOP_PX ||
+          Math.abs(totalDeltaY) <= Math.abs(totalDeltaX)
+        ) {
+          return;
+        }
+        isVerticalGesture = true;
+      }
+
       const scrollBody = scrollBodyRef.current;
       const target = event.target;
       if (!scrollBody || !(target instanceof Node) || !scrollBody.contains(target)) {
-        event.preventDefault();
+        if (event.cancelable) event.preventDefault();
         return;
       }
       if (scrollBody.scrollHeight <= scrollBody.clientHeight) {
-        event.preventDefault();
+        if (event.cancelable) event.preventDefault();
         return;
       }
-      const currentY = event.touches?.[0]?.clientY;
-      if (lastTouchY !== null && typeof currentY === "number") {
-        const deltaY = currentY - lastTouchY;
-        const atTop = scrollBody.scrollTop <= 0;
-        const atBottom =
-          scrollBody.scrollTop + scrollBody.clientHeight >= scrollBody.scrollHeight;
-        if ((atTop && deltaY > 0) || (atBottom && deltaY < 0)) {
-          event.preventDefault();
-        }
-        if (currentY !== lastTouchY) {
-          lastTouchY = currentY;
-        }
+
+      const supportsOverscrollContain =
+        typeof CSS !== "undefined" &&
+        typeof CSS.supports === "function" &&
+        CSS.supports("overscroll-behavior-y", "contain");
+      if (supportsOverscrollContain) {
+        return;
+      }
+
+      const atTop = scrollBody.scrollTop <= 0;
+      const atBottom =
+        scrollBody.scrollTop + scrollBody.clientHeight >= scrollBody.scrollHeight - 1;
+      if ((atTop && stepDeltaY > 0) || (atBottom && stepDeltaY < 0)) {
+        if (event.cancelable) event.preventDefault();
       }
     };
     dialogNode?.addEventListener("touchstart", handleTouchStart, { passive: true });
@@ -606,8 +707,11 @@ export function ImpulseDrilldownSheet({
           entry.element.scrollTop = entry.scrollTop;
         }
       }
+      if (previousActiveElement && previousActiveElement.isConnected) {
+        previousActiveElement.focus({ preventScroll: true });
+      }
     };
-  }, []);
+  }, [isClient]);
 
   useEffect(() => {
     if (contextOverride) {
@@ -655,6 +759,10 @@ export function ImpulseDrilldownSheet({
   }, [onClose]);
 
   return (
+    <>
+      <span ref={anchorRef} hidden aria-hidden="true" />
+      {isClient
+        ? createPortal(
     <div
       ref={dialogRef}
       data-testid="impulse-drilldown-sheet"
@@ -665,18 +773,25 @@ export function ImpulseDrilldownSheet({
       aria-modal="true"
       aria-labelledby={titleId}
       onTouchStart={(event) => event.stopPropagation()}
+      onTouchMove={(event) => event.stopPropagation()}
       onTouchEnd={(event) => event.stopPropagation()}
       onTouchCancel={(event) => event.stopPropagation()}
-      className="fixed inset-0 z-50 flex items-end justify-center overscroll-contain md:items-center"
-      style={{ paddingTop: buildTopSafeAreaPaddingTop({ extraPadding: "0.5rem", minPadding: "0.75rem" }) }}
+      className="fixed inset-0 z-50 flex h-[var(--sheet-viewport-height)] items-end justify-center overflow-hidden overscroll-contain md:items-center"
+      style={
+        {
+          paddingTop: topSafeAreaPaddingTop,
+          "--sheet-top-inset": topSafeAreaPaddingTop,
+          "--sheet-viewport-height": "min(var(--app-height, 100vh), var(--tg-viewport-height, 100vh))",
+        } as CSSProperties
+      }
     >
       <div aria-hidden className="absolute inset-0 touch-none bg-foreground/20 backdrop-blur-[2px]" />
-      <section className="relative flex max-h-full w-full flex-col overflow-hidden rounded-t-[28px] border border-border/70 bg-background shadow-2xl md:max-h-[min(80vh,720px)] md:w-[min(560px,calc(100vw-2rem))] md:rounded-[24px]">
+      <section className="relative flex max-h-[min(100%,calc(var(--sheet-viewport-height)_-_var(--sheet-top-inset,0px)))] min-h-0 w-full flex-col overflow-hidden rounded-t-[28px] border border-border/70 bg-background shadow-2xl md:max-h-[min(80vh,720px,calc(var(--sheet-viewport-height)_-_var(--sheet-top-inset,0px)))] md:w-[min(560px,calc(100vw-2rem))] md:rounded-[24px]">
         <div aria-hidden className="flex shrink-0 touch-none justify-center pt-2.5 pb-1 md:hidden">
           <span className="h-1 w-10 rounded-full bg-border/80" />
         </div>
         <header className="flex shrink-0 touch-none items-start justify-between gap-4 border-b border-border/60 px-5 pt-2 pb-4 md:pt-5">
-          <div>
+          <div className="min-w-0">
             <p className="text-[12px] font-medium uppercase tracking-[0.14em] text-muted-foreground">Сегодня</p>
             <h2 id={titleId} className="mt-1 font-serif text-[26px] leading-tight">
               {getTodaySphereLabel(group.sphere)}
@@ -691,6 +806,7 @@ export function ImpulseDrilldownSheet({
             ) : null}
           </div>
           <button
+            ref={closeButtonRef}
             type="button"
             data-testid="impulse-drilldown-close"
             aria-label="Закрыть разбор импульса"
@@ -703,7 +819,7 @@ export function ImpulseDrilldownSheet({
 
         <div
           ref={scrollBodyRef}
-          className="min-h-0 flex-1 touch-pan-y space-y-5 overflow-y-auto overscroll-contain px-5 py-5"
+          className="min-h-0 flex-1 touch-pan-y space-y-5 overflow-y-auto overscroll-y-contain [-webkit-overflow-scrolling:touch] px-5 pt-5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))]"
         >
           {/* START_BLOCK: TODAY_FACTS */}
           <section data-testid="impulse-drilldown-today-facts" className="space-y-3">
@@ -847,7 +963,11 @@ export function ImpulseDrilldownSheet({
           />
         </div>
       </section>
-    </div>
+    </div>,
+    document.body,
+          )
+        : null}
+    </>
   );
 }
 // END_BLOCK: DIALOG_SHELL

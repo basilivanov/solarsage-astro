@@ -9,10 +9,10 @@
 //   - __tests__/components/today-convergence/today-screen.test.tsx
 // inputs: 16 generated TodayConvergencePayload fixtures and TodayScreen props.
 // outputs: Vitest assertions against data-testid, data-* state attributes, roles, and aria attributes.
-// dependencies: @testing-library/react, packages/contracts/today-convergence.ts, sphere page client mock, Today component suite.
+// dependencies: @testing-library/react, packages/contracts/today-convergence.ts, sphere page client mock, TelegramProvider mock, Today component suite.
 // side_effects: local callbacks and mocked lazy sphere requests only.
 // emitted_logs: none.
-// invariants: tests never inspect CSS classes, React internals, or legacy payload fields; target-date labels come from the payload; relative browser-clock copy is forbidden; event titles come from the payload ledger; modal context cannot hide Today facts; period title/date and explanation copy stay visible.
+// invariants: content assertions avoid React internals and legacy payload fields (layout classes are checked only for modal safe-area and scroll containment); target-date labels come from the payload; relative browser-clock copy is forbidden; event titles come from the payload ledger; modal context cannot hide Today facts; period title/date and explanation copy stay visible.
 // failure_policy: fail with the public DOM contract mismatch.
 // END_MODULE_CONTRACT: M-TEST-TODAY-CONVERGENCE-SCREEN
 
@@ -26,13 +26,13 @@
 //   - TRANSPORT: loading/error root states and retry.
 //   - ACCESSIBILITY: disclosures, roles, and dismiss actions.
 //   - TIME_FORMAT: exact, date-aware, partofday, and date public text.
-//   - IMPULSE_MODAL: grouping, event title/meaning hierarchy, CTA, lazy context, and close/error behavior.
+//   - IMPULSE_MODAL: grouping, event title/meaning hierarchy, CTA, lazy context, portal safe-area height containment, iOS scroll guards, and close/error behavior.
 //   - TECHNIQUE_COPY: shared static period explanations in the modal.
 // owned_tests:
 //   - self
 // END_MODULE_MAP: M-TEST-TODAY-CONVERGENCE-SCREEN
 
-import { fireEvent, render, screen, cleanup, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, cleanup, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TodayConvergencePayload } from "@/packages/contracts/today-convergence";
 import type { TodaySpherePagePayload } from "@/packages/contracts/today-sphere-page";
@@ -68,14 +68,23 @@ import {
   getPeriodTechniqueCopy,
 } from "@/components/today-convergence/period-technique-copy";
 
-const { mockFetchSpherePage, mockHardReload, mockInstallResumeGuard } = vi.hoisted(() => ({
+const { mockFetchSpherePage, mockHardReload, mockInstallResumeGuard, mockTelegramState } = vi.hoisted(() => ({
   mockFetchSpherePage: vi.fn(),
   mockHardReload: vi.fn(),
   mockInstallResumeGuard: vi.fn((_options?: { onDateRollover?: () => void }) => () => {}),
+  mockTelegramState: {
+    webApp: null as Record<string, unknown> | null,
+    loaded: false,
+    inTelegram: false,
+  },
 }));
 
 vi.mock("@/lib/api/spheres", () => ({
   fetchSpherePage: mockFetchSpherePage,
+}));
+
+vi.mock("@/components/telegram-provider", () => ({
+  useTelegram: () => mockTelegramState,
 }));
 
 vi.mock("@/lib/grace/resume-guard", () => ({
@@ -116,6 +125,9 @@ afterEach(() => {
   mockFetchSpherePage.mockReset();
   mockHardReload.mockClear();
   mockInstallResumeGuard.mockClear();
+  mockTelegramState.webApp = null;
+  mockTelegramState.loaded = false;
+  mockTelegramState.inTelegram = false;
 });
 
 function renderToday(payload: TodayConvergencePayload, overrides?: Partial<React.ComponentProps<typeof TodayScreen>>) {
@@ -565,78 +577,309 @@ describe("Today Convergence public time and access projections", () => {
     document.body.style.overscrollBehavior = "";
   });
 
-  it("stops touch propagation from the sheet, restores overflowX/overflowY, and guards iOS touchmove", () => {
+  it("stops touch propagation from the sheet, portals to document.body, locks AppShell scroll containers, and respects slop and native overscroll containment", async () => {
     document.body.style.overflowX = "clip";
     document.body.style.overflowY = "scroll";
-    mockFetchSpherePage.mockReturnValue(new Promise(() => undefined));
+    mockFetchSpherePage.mockResolvedValue(readySpherePayload);
+
+    const dispatchTouchMove = (
+      target: EventTarget,
+      touches: Array<{ clientX: number; clientY: number }>,
+      cancelable = true,
+    ) => {
+      const moveEvent = new Event("touchmove", { bubbles: true, cancelable });
+      Object.defineProperty(moveEvent, "touches", { configurable: true, value: touches });
+      target.dispatchEvent(moveEvent);
+      return moveEvent;
+    };
 
     const parentTouchStart = vi.fn();
+    const parentTouchMove = vi.fn();
     const parentTouchEnd = vi.fn();
-    render(
-      <div onTouchStart={parentTouchStart} onTouchEnd={parentTouchEnd}>
-        <TodayScreen payload={quietSteady} />
-      </div>,
+    const { container } = render(
+      <main>
+        <div
+          data-testid="app-scroll-container"
+          className="flex-1 overflow-y-auto overscroll-contain"
+        >
+          <div
+            data-testid="transformed-parent"
+            style={{ transform: "translateZ(0)", overflowY: "auto" }}
+            onTouchStart={parentTouchStart}
+            onTouchMove={parentTouchMove}
+            onTouchEnd={parentTouchEnd}
+          >
+            <TodayScreen payload={quietSteady} />
+          </div>
+        </div>
+      </main>,
     );
+
+    const appScrollContainer = screen.getByTestId("app-scroll-container");
+    const transformedParent = screen.getByTestId("transformed-parent");
+    expect(appScrollContainer.style.overflow).toBe("");
+    expect(transformedParent.style.overflow).toBe("");
 
     fireEvent.click(screen.getByTestId("sphere-tile-work"));
     const dialog = screen.getByTestId("impulse-drilldown-sheet");
+    expect(dialog.parentElement).toBe(document.body);
+    expect(container.querySelector("[data-testid='impulse-drilldown-sheet']")).toBeNull();
+    expect(appScrollContainer.style.overflow).toBe("hidden");
+    expect(appScrollContainer.style.overscrollBehavior).toBe("contain");
+    expect(transformedParent.style.overflow).toBe("hidden");
+    expect(transformedParent.style.overscrollBehavior).toBe("contain");
 
     fireEvent.touchStart(dialog, { touches: [{ clientX: 240, clientY: 120 }] });
+    dispatchTouchMove(dialog, [{ clientX: 240, clientY: 140 }]);
     fireEvent.touchEnd(dialog, { changedTouches: [{ clientX: 120, clientY: 125 }] });
     expect(parentTouchStart).not.toHaveBeenCalled();
+    expect(parentTouchMove).not.toHaveBeenCalled();
     expect(parentTouchEnd).not.toHaveBeenCalled();
 
     const header = dialog.querySelector("header")!;
-    const headerTouchMove = new Event("touchmove", { bubbles: true, cancelable: true });
-    header.dispatchEvent(headerTouchMove);
-    expect(headerTouchMove.defaultPrevented).toBe(true);
+    const closeButton = screen.getByTestId("impulse-drilldown-close");
+
+    // Sub-slop (<= 8px) and non-vertical moves on header or × button never block taps.
+    fireEvent.touchStart(closeButton, { touches: [{ clientX: 300, clientY: 80 }] });
+    expect(dispatchTouchMove(closeButton, [{ clientX: 302, clientY: 85 }]).defaultPrevented).toBe(false);
+    expect(dispatchTouchMove(closeButton, [{ clientX: 300, clientY: 88 }]).defaultPrevented).toBe(false);
+
+    fireEvent.touchStart(header, { touches: [{ clientX: 150, clientY: 80 }] });
+    expect(dispatchTouchMove(header, [{ clientX: 180, clientY: 100 }]).defaultPrevented).toBe(false);
+
+    // Explicit vertical swipe (> 8px) on header is prevented when cancelable.
+    fireEvent.touchStart(header, { touches: [{ clientX: 150, clientY: 80 }] });
+    expect(dispatchTouchMove(header, [{ clientX: 150, clientY: 100 }]).defaultPrevented).toBe(true);
+    fireEvent.touchStart(header, { touches: [{ clientX: 150, clientY: 80 }] });
+    expect(dispatchTouchMove(header, [{ clientX: 150, clientY: 100 }], false).defaultPrevented).toBe(false);
 
     const factsSection = screen.getByTestId("impulse-drilldown-today-facts");
     const scrollBody = factsSection.parentElement!;
     Object.defineProperty(scrollBody, "scrollHeight", { configurable: true, value: 300 });
     Object.defineProperty(scrollBody, "clientHeight", { configurable: true, value: 300 });
-    const shortBodyTouchMove = new Event("touchmove", { bubbles: true, cancelable: true });
-    factsSection.dispatchEvent(shortBodyTouchMove);
-    expect(shortBodyTouchMove.defaultPrevented).toBe(true);
+    // Short scrollBody allows <= 8px tap/wobble and prevents > 8px vertical swipe.
+    fireEvent.touchStart(factsSection, { touches: [{ clientX: 150, clientY: 100 }] });
+    expect(dispatchTouchMove(factsSection, [{ clientX: 150, clientY: 108 }]).defaultPrevented).toBe(false);
+    expect(dispatchTouchMove(factsSection, [{ clientX: 150, clientY: 112 }]).defaultPrevented).toBe(true);
 
     Object.defineProperty(scrollBody, "scrollHeight", { configurable: true, value: 600 });
     Object.defineProperty(scrollBody, "scrollTop", { configurable: true, writable: true, value: 0 });
-    const scrollableBodyTouchMove = new Event("touchmove", { bubbles: true, cancelable: true });
-    factsSection.dispatchEvent(scrollableBodyTouchMove);
-    expect(scrollableBodyTouchMove.defaultPrevented).toBe(false);
 
-    // At top (scrollTop <= 0): pulling down (deltaY > 0) is prevented; pulling up (deltaY < 0) scrolls normally.
-    fireEvent.touchStart(factsSection, { touches: [{ clientX: 150, clientY: 100 }] });
-    const pullDownAtTop = new Event("touchmove", { bubbles: true, cancelable: true });
-    Object.defineProperty(pullDownAtTop, "touches", { configurable: true, value: [{ clientX: 150, clientY: 140 }] });
-    factsSection.dispatchEvent(pullDownAtTop);
-    expect(pullDownAtTop.defaultPrevented).toBe(true);
+    await waitFor(() => {
+      expect(screen.getByTestId("impulse-drilldown-context-trigger")).toBeTruthy();
+    });
+    const contextTrigger = screen.getByTestId("impulse-drilldown-context-trigger");
 
-    fireEvent.touchStart(factsSection, { touches: [{ clientX: 150, clientY: 140 }] });
-    const pullUpAtTop = new Event("touchmove", { bubbles: true, cancelable: true });
-    Object.defineProperty(pullUpAtTop, "touches", { configurable: true, value: [{ clientX: 150, clientY: 100 }] });
-    factsSection.dispatchEvent(pullUpAtTop);
-    expect(pullUpAtTop.defaultPrevented).toBe(false);
+    // 5px–8px thumb wobble at top (including over interactive buttons) must not freeze scrolling.
+    fireEvent.touchStart(contextTrigger, { touches: [{ clientX: 150, clientY: 100 }] });
+    expect(dispatchTouchMove(contextTrigger, [{ clientX: 151, clientY: 105 }]).defaultPrevented).toBe(false);
+    expect(dispatchTouchMove(contextTrigger, [{ clientX: 150, clientY: 108 }]).defaultPrevented).toBe(false);
+    expect(dispatchTouchMove(contextTrigger, [{ clientX: 150, clientY: 80 }]).defaultPrevented).toBe(false);
 
-    // At bottom (scrollTop + clientHeight >= scrollHeight): pulling up (deltaY < 0) is prevented; pulling down scrolls up.
-    scrollBody.scrollTop = 300;
-    fireEvent.touchStart(factsSection, { touches: [{ clientX: 150, clientY: 140 }] });
-    const pullUpAtBottom = new Event("touchmove", { bubbles: true, cancelable: true });
-    Object.defineProperty(pullUpAtBottom, "touches", { configurable: true, value: [{ clientX: 150, clientY: 100 }] });
-    factsSection.dispatchEvent(pullUpAtBottom);
-    expect(pullUpAtBottom.defaultPrevented).toBe(true);
+    // When CSS.supports("overscroll-behavior-y", "contain") is true, boundary overscroll is left to the browser.
+    const originalCSS = globalThis.CSS;
+    try {
+      Object.defineProperty(globalThis, "CSS", {
+        configurable: true,
+        writable: true,
+        value: {
+          supports: vi.fn((prop: string, val: string) => prop === "overscroll-behavior-y" && val === "contain"),
+        },
+      });
+      fireEvent.touchStart(factsSection, { touches: [{ clientX: 150, clientY: 100 }] });
+      expect(dispatchTouchMove(factsSection, [{ clientX: 150, clientY: 140 }]).defaultPrevented).toBe(false);
 
-    fireEvent.touchStart(factsSection, { touches: [{ clientX: 150, clientY: 100 }] });
-    const pullDownAtBottom = new Event("touchmove", { bubbles: true, cancelable: true });
-    Object.defineProperty(pullDownAtBottom, "touches", { configurable: true, value: [{ clientX: 150, clientY: 140 }] });
-    factsSection.dispatchEvent(pullDownAtBottom);
-    expect(pullDownAtBottom.defaultPrevented).toBe(false);
+      scrollBody.scrollTop = 299.4;
+      fireEvent.touchStart(factsSection, { touches: [{ clientX: 150, clientY: 140 }] });
+      expect(dispatchTouchMove(factsSection, [{ clientX: 150, clientY: 100 }]).defaultPrevented).toBe(false);
 
-    fireEvent.click(screen.getByTestId("impulse-drilldown-close"));
+      // Fallback boundary guard engages only when overscroll-behavior-y: contain is unsupported and shift > 8px.
+      Object.defineProperty(globalThis, "CSS", {
+        configurable: true,
+        writable: true,
+        value: { supports: vi.fn(() => false) },
+      });
+      scrollBody.scrollTop = 0;
+      fireEvent.touchStart(factsSection, { touches: [{ clientX: 150, clientY: 100 }] });
+      expect(dispatchTouchMove(factsSection, [{ clientX: 150, clientY: 108 }]).defaultPrevented).toBe(false);
+      expect(dispatchTouchMove(factsSection, [{ clientX: 150, clientY: 140 }]).defaultPrevented).toBe(true);
+      // Reversing upward after hitting top is not blocked.
+      expect(dispatchTouchMove(factsSection, [{ clientX: 150, clientY: 120 }]).defaultPrevented).toBe(false);
+
+      // Once vertical intent latches past 8px, oscillating back within 8px of touchstart (100 -> 120 -> 104 -> 108) still blocks top overscroll until touchend.
+      fireEvent.touchEnd(factsSection);
+      fireEvent.touchStart(factsSection, { touches: [{ clientX: 150, clientY: 100 }] });
+      expect(dispatchTouchMove(factsSection, [{ clientX: 150, clientY: 120 }]).defaultPrevented).toBe(true);
+      expect(dispatchTouchMove(factsSection, [{ clientX: 150, clientY: 104 }]).defaultPrevented).toBe(false);
+      expect(dispatchTouchMove(factsSection, [{ clientX: 150, clientY: 108 }]).defaultPrevented).toBe(true);
+      fireEvent.touchEnd(factsSection);
+      fireEvent.touchStart(factsSection, { touches: [{ clientX: 150, clientY: 100 }] });
+      expect(dispatchTouchMove(factsSection, [{ clientX: 150, clientY: 108 }]).defaultPrevented).toBe(false);
+
+      fireEvent.touchStart(factsSection, { touches: [{ clientX: 150, clientY: 140 }] });
+      expect(dispatchTouchMove(factsSection, [{ clientX: 150, clientY: 100 }]).defaultPrevented).toBe(false);
+
+      // Horizontal drag inside scrollBody at top never prevents default.
+      fireEvent.touchStart(factsSection, { touches: [{ clientX: 150, clientY: 100 }] });
+      expect(dispatchTouchMove(factsSection, [{ clientX: 190, clientY: 120 }]).defaultPrevented).toBe(false);
+
+      // When scrolled into the middle (scrollTop > 0 and away from bottom), neither direction is blocked.
+      scrollBody.scrollTop = 120;
+      fireEvent.touchStart(factsSection, { touches: [{ clientX: 150, clientY: 100 }] });
+      expect(dispatchTouchMove(factsSection, [{ clientX: 150, clientY: 160 }]).defaultPrevented).toBe(false);
+      expect(dispatchTouchMove(factsSection, [{ clientX: 150, clientY: 110 }]).defaultPrevented).toBe(false);
+
+      // At bottom within 1px fractional pixel tolerance: pulling up (> 8px) is prevented; pulling down scrolls up.
+      scrollBody.scrollTop = 299.4;
+      fireEvent.touchStart(factsSection, { touches: [{ clientX: 150, clientY: 140 }] });
+      expect(dispatchTouchMove(factsSection, [{ clientX: 150, clientY: 100 }]).defaultPrevented).toBe(true);
+
+      fireEvent.touchStart(factsSection, { touches: [{ clientX: 150, clientY: 100 }] });
+      expect(dispatchTouchMove(factsSection, [{ clientX: 150, clientY: 140 }]).defaultPrevented).toBe(false);
+
+      // Multi-touch resets gesture tracking so remaining finger re-anchors cleanly without jumping.
+      scrollBody.scrollTop = 0;
+      fireEvent.touchStart(factsSection, { touches: [{ clientX: 150, clientY: 100 }] });
+      expect(
+        dispatchTouchMove(factsSection, [
+          { clientX: 150, clientY: 100 },
+          { clientX: 210, clientY: 100 },
+        ]).defaultPrevented,
+      ).toBe(false);
+      expect(dispatchTouchMove(factsSection, [{ clientX: 150, clientY: 140 }]).defaultPrevented).toBe(false);
+      expect(dispatchTouchMove(factsSection, [{ clientX: 150, clientY: 160 }]).defaultPrevented).toBe(true);
+    } finally {
+      Object.defineProperty(globalThis, "CSS", {
+        configurable: true,
+        writable: true,
+        value: originalCSS,
+      });
+    }
+
+    fireEvent.click(closeButton);
+    expect(screen.queryByTestId("impulse-drilldown-sheet")).toBeNull();
+    expect(appScrollContainer.style.overflow).toBe("");
+    expect(appScrollContainer.style.overscrollBehavior).toBe("");
+    expect(transformedParent.style.overflow).toBe("");
+    expect(transformedParent.style.overscrollBehavior).toBe("");
     expect(document.body.style.overflowX).toBe("clip");
     expect(document.body.style.overflowY).toBe("scroll");
+    expect(document.documentElement.style.overflow).toBe("");
     document.body.style.overflowX = "";
     document.body.style.overflowY = "";
+  });
+
+  it("applies live Telegram safe-area fullscreen insets and strict height-bounded scroll layout on ImpulseDrilldownSheet", () => {
+    const listeners = new Map<string, Set<() => void>>();
+    const webApp = {
+      safeAreaInset: { top: 59 },
+      contentSafeAreaInset: { top: 0 },
+      isFullscreen: true,
+      onEvent: vi.fn((event: string, handler: () => void) => {
+        if (!listeners.has(event)) listeners.set(event, new Set());
+        listeners.get(event)!.add(handler);
+      }),
+      offEvent: vi.fn((event: string, handler: () => void) => {
+        listeners.get(event)?.delete(handler);
+      }),
+    };
+    mockTelegramState.webApp = webApp;
+    mockTelegramState.loaded = true;
+    mockTelegramState.inTelegram = true;
+    mockFetchSpherePage.mockReturnValue(new Promise(() => undefined));
+
+    renderToday(quietSteady);
+    fireEvent.click(screen.getByTestId("sphere-tile-work"));
+
+    const dialog = screen.getByTestId("impulse-drilldown-sheet");
+    expect(dialog.parentElement).toBe(document.body);
+    expect(dialog.className).toContain("fixed");
+    expect(dialog.className).toContain("inset-0");
+    expect(dialog.className).toContain("h-[var(--sheet-viewport-height)]");
+    expect(dialog.className).not.toContain("100dvh");
+    expect(dialog.className).toContain("overflow-hidden");
+
+    const dialogStyle = dialog.getAttribute("style") || "";
+    expect(dialogStyle).toContain("calc(107px + 0.5rem)");
+    expect(dialogStyle).toContain("calc(env(safe-area-inset-top) + 48px + 0.5rem)");
+    expect(dialog.style.getPropertyValue("--sheet-top-inset")).toContain("calc(107px + 0.5rem)");
+    expect(dialog.style.getPropertyValue("--sheet-viewport-height")).toBe(
+      "min(var(--app-height, 100vh), var(--tg-viewport-height, 100vh))",
+    );
+
+    const sheetSection = dialog.querySelector(":scope > section")!;
+    expect(sheetSection).toBeTruthy();
+    expect(sheetSection.className).toContain("flex-col");
+    expect(sheetSection.className).toContain("min-h-0");
+    expect(sheetSection.className).toContain("overflow-hidden");
+    expect(sheetSection.className).toContain(
+      "max-h-[min(100%,calc(var(--sheet-viewport-height)_-_var(--sheet-top-inset,0px)))]",
+    );
+    expect(sheetSection.className).toContain(
+      "md:max-h-[min(80vh,720px,calc(var(--sheet-viewport-height)_-_var(--sheet-top-inset,0px)))]",
+    );
+    expect(sheetSection.className).not.toContain("100dvh");
+
+    const scrollBody = screen.getByTestId("impulse-drilldown-today-facts").parentElement!;
+    expect(scrollBody.className).toContain("min-h-0");
+    expect(scrollBody.className).toContain("flex-1");
+    expect(scrollBody.className).toContain("overflow-y-auto");
+    expect(scrollBody.className).toContain("overscroll-y-contain");
+    expect(scrollBody.className).toContain("[-webkit-overflow-scrolling:touch]");
+    expect(scrollBody.className).toContain("touch-pan-y");
+    expect(scrollBody.className).toContain("pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))]");
+
+    act(() => {
+      webApp.contentSafeAreaInset.top = 46;
+      listeners.get("contentSafeAreaChanged")?.forEach((cb) => cb());
+    });
+    expect(dialog.getAttribute("style")).toContain("calc(105px + 0.5rem)");
+    expect(dialog.getAttribute("style")).toContain("calc(env(safe-area-inset-top) + 46px + 0.5rem)");
+    expect(dialog.style.getPropertyValue("--sheet-top-inset")).toContain("calc(105px + 0.5rem)");
+
+    fireEvent.click(screen.getByTestId("impulse-drilldown-close"));
+    expect(screen.queryByTestId("impulse-drilldown-sheet")).toBeNull();
+    expect(webApp.offEvent).toHaveBeenCalledWith("safeAreaChanged", expect.any(Function));
+    expect(webApp.offEvent).toHaveBeenCalledWith("contentSafeAreaChanged", expect.any(Function));
+    expect(webApp.offEvent).toHaveBeenCalledWith("fullscreenChanged", expect.any(Function));
+    expect(webApp.offEvent).toHaveBeenCalledWith("viewportChanged", expect.any(Function));
+  });
+
+  it("moves focus to the close button on open and restores previous connected focus on close or unmount", () => {
+    mockFetchSpherePage.mockReturnValue(new Promise(() => undefined));
+    const { unmount } = renderToday(quietSteady);
+
+    const trigger = screen.getByTestId("sphere-tile-work");
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
+
+    fireEvent.click(trigger);
+    const closeButton = screen.getByTestId("impulse-drilldown-close");
+    expect(document.activeElement).toBe(closeButton);
+
+    fireEvent.click(closeButton);
+    expect(screen.queryByTestId("impulse-drilldown-sheet")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    // Restores focus on Escape too.
+    trigger.focus();
+    fireEvent.click(trigger);
+    expect(document.activeElement).toBe(screen.getByTestId("impulse-drilldown-close"));
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByTestId("impulse-drilldown-sheet")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    // Skips restoring focus if the previous activeElement was disconnected before unmount.
+    const transientButton = document.createElement("button");
+    document.body.appendChild(transientButton);
+    transientButton.focus();
+    expect(document.activeElement).toBe(transientButton);
+    fireEvent.click(trigger);
+    expect(document.activeElement).toBe(screen.getByTestId("impulse-drilldown-close"));
+    transientButton.remove();
+    expect(transientButton.isConnected).toBe(false);
+    unmount();
+    expect(document.activeElement).not.toBe(transientButton);
   });
 
   it("pluralizes multi-period backgrounds, humanizes legacy period titles, and builds non-jargon fallback synthesis", async () => {
