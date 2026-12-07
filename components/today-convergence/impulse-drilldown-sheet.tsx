@@ -783,15 +783,19 @@ export function ImpulseDrilldownSheet({
       onTouchMove={(event) => event.stopPropagation()}
       onTouchEnd={(event) => event.stopPropagation()}
       onTouchCancel={(event) => event.stopPropagation()}
-      className="fixed inset-0 z-50 flex h-[var(--sheet-viewport-height)] items-end justify-center overflow-hidden overscroll-contain md:items-center"
+      className="fixed inset-0 z-50 flex items-end justify-center overflow-hidden overscroll-contain md:items-center"
       style={{
         paddingTop: topSafeAreaPaddingTop,
+        height: "min(var(--app-height, 100vh), var(--tg-viewport-height, 100vh))",
         "--sheet-top-inset": topSafeAreaPaddingTop,
         "--sheet-viewport-height": "min(var(--app-height, 100vh), var(--tg-viewport-height, 100vh))",
       } as CSSProperties}
     >
       <div aria-hidden className="absolute inset-0 touch-none bg-foreground/20 backdrop-blur-[2px]" />
-      <section className="relative flex max-h-[min(100%,calc(var(--sheet-viewport-height)_-_var(--sheet-top-inset,0px)))] min-h-0 w-full flex-col overflow-hidden rounded-t-[28px] border border-border/70 bg-background shadow-2xl md:max-h-[min(80vh,720px,calc(var(--sheet-viewport-height)_-_var(--sheet-top-inset,0px)))] md:w-[min(560px,calc(100vw-2rem))] md:rounded-[24px]">
+      <section
+        className="relative flex max-h-full min-h-0 w-full flex-col overflow-hidden rounded-t-[28px] border border-border/70 bg-background shadow-2xl md:max-h-[min(80vh,720px)] md:w-[min(560px,calc(100vw-2rem))] md:rounded-[24px]"
+        style={{ maxHeight: "100%" }}
+      >
         <div aria-hidden className="flex shrink-0 touch-none justify-center pt-2.5 pb-1 md:hidden">
           <span className="h-1 w-10 rounded-full bg-border/80" />
         </div>

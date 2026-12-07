@@ -803,13 +803,13 @@ describe("Today Convergence public time and access projections", () => {
     expect(dialog.parentElement).toBe(document.body);
     expect(dialog.className).toContain("fixed");
     expect(dialog.className).toContain("inset-0");
-    expect(dialog.className).toContain("h-[var(--sheet-viewport-height)]");
     expect(dialog.className).not.toContain("100dvh");
     expect(dialog.className).toContain("overflow-hidden");
 
     const dialogStyle = dialog.getAttribute("style") || "";
     expect(dialogStyle).toContain("calc(107px + 0.5rem)");
     expect(dialogStyle).toContain("calc(env(safe-area-inset-top) + 48px + 0.5rem)");
+    expect(dialogStyle).toContain("height: min(var(--app-height, 100vh), var(--tg-viewport-height, 100vh))");
     expect(dialog.style.getPropertyValue("--sheet-top-inset")).toContain("calc(107px + 0.5rem)");
     expect(dialog.style.getPropertyValue("--sheet-viewport-height")).toBe(
       "min(var(--app-height, 100vh), var(--tg-viewport-height, 100vh))",
@@ -820,12 +820,8 @@ describe("Today Convergence public time and access projections", () => {
     expect(sheetSection.className).toContain("flex-col");
     expect(sheetSection.className).toContain("min-h-0");
     expect(sheetSection.className).toContain("overflow-hidden");
-    expect(sheetSection.className).toContain(
-      "max-h-[min(100%,calc(var(--sheet-viewport-height)_-_var(--sheet-top-inset,0px)))]",
-    );
-    expect(sheetSection.className).toContain(
-      "md:max-h-[min(80vh,720px,calc(var(--sheet-viewport-height)_-_var(--sheet-top-inset,0px)))]",
-    );
+    expect(sheetSection.className).toContain("max-h-full");
+    expect(sheetSection.getAttribute("style") || "").toContain("max-height: 100%");
     expect(sheetSection.className).not.toContain("100dvh");
 
     const scrollBody = screen.getByTestId("impulse-drilldown-today-facts").parentElement!;
