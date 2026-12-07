@@ -167,6 +167,12 @@ _ELEMENT_RU = {
     "water": "Вода",
 }
 
+_TO_SIGN_NOM_RU: dict[str, str] = {
+    **{k.lower(): v for k, v in _SIGN_NOM.items()},
+    **{v.lower(): v for v in _SIGN_NOM.values()},
+    **{_SIGN_RU[k].lower(): v for k, v in _SIGN_NOM.items()},
+}
+
 _TO_IN_SIGN_RU: dict[str, str] = {
     **{k: ("во Льве" if k == "Leo" else f"в {v}") for k, v in _SIGN_RU.items()},
     **{v: ("во Льве" if k == "Leo" else f"в {_SIGN_RU[k]}") for k, v in _SIGN_NOM.items()},
@@ -419,7 +425,7 @@ def _build_sales_bullets(gender: str, *, is_cosmogram: bool = False) -> list[str
         format_bullet,
         "Разбор повторяющихся жизненных сценариев и понятные рекомендации для решений на каждый день.",
         "Личная динамика в паре, карьере и финансах — развёрнутые выводы строго по карте без общих шаблонов.",
-        "Готовый отчёт остаётся в профиле навсегда, а как только всё соберётся — сразу напишем в Телеграм.",
+        "Отчёт сохранится в твоём профиле навсегда — к нему можно вернуться в любой момент.",
     ]
 
 
@@ -703,21 +709,29 @@ class NatalService:
         for planet in context.planets:
             name = planet.name
             label = _planet_label(name)
-            sign_en = planet.sign
-            sign_nom = _SIGN_NOM.get(sign_en) or _SIGN_NOM.get((sign_en or "").strip().title(), sign_en)
-            sign_in = _in_sign(sign_en)
+            sign_raw = (planet.sign or "").strip()
+            sign_nom = _TO_SIGN_NOM_RU.get(sign_raw.lower())
+            sign_in = _in_sign(sign_nom) if sign_nom else None
             house_text = f"{planet.house} дом" if planet.house is not None else ""
             hint = _planet_hints.get(
                 _normalize_planet_key(name),
                 f"{label} — важный элемент твоей карты.",
             )
+            if sign_in and house_text:
+                description = f"{label} {sign_in}, {house_text}. {hint}"
+            elif sign_in:
+                description = f"{label} {sign_in}. {hint}"
+            elif house_text:
+                description = f"{label}, {house_text}. {hint}"
+            else:
+                description = hint
             planets.append(NatalPlanetPreview(
                 id=name.lower(),
                 name=label,
                 sign=sign_nom,
                 house=planet.house,
                 score=None,
-                description=f"{label} {sign_in}, {house_text}. {hint}" if house_text else f"{label} {sign_in}. {hint}",
+                description=description,
             ))
         return planets
 

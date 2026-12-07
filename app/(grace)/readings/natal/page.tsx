@@ -207,36 +207,36 @@ export default function NatalReadingPage() {
 
   return (
     <div
-      className="relative flex h-full w-full flex-col overflow-x-hidden bg-background"
+      className="relative flex h-full w-full flex-col overflow-x-hidden overflow-y-hidden bg-background"
+      style={{
+        paddingTop: buildTopSafeAreaPaddingTop({
+          extraPadding: "0.75rem",
+          minPadding: "1rem",
+          insets: telegramSafeArea,
+        }),
+      }}
       data-testid="natal-preview-screen"
       data-state={statusAttr}
       data-full-report-available={fullReportAvailable}
     >
+      <header
+        className="flex-none border-b border-border/40 px-4 pb-3"
+        data-testid="natal-preview-header"
+      >
+        <Link
+          href="/readings"
+          className="inline-flex min-h-[36px] items-center gap-1.5 text-[14px] text-muted-foreground transition hover:text-foreground active:scale-95"
+          data-testid="natal-preview-back-link"
+        >
+          <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+          <span>Разборы</span>
+        </Link>
+      </header>
+
       <div
         ref={scrollContainerRef}
         className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain"
       >
-        <header
-          className="border-b border-border/40 px-4 pb-3"
-          style={{
-            paddingTop: buildTopSafeAreaPaddingTop({
-              extraPadding: "0.75rem",
-              minPadding: "1rem",
-              insets: telegramSafeArea,
-            }),
-          }}
-          data-testid="natal-preview-header"
-        >
-          <Link
-            href="/readings"
-            className="inline-flex min-h-[36px] items-center gap-1.5 text-[14px] text-muted-foreground transition hover:text-foreground active:scale-95"
-            data-testid="natal-preview-back-link"
-          >
-            <ChevronLeft className="h-4 w-4" aria-hidden="true" />
-            <span>Разборы</span>
-          </Link>
-        </header>
-
         <main
           className={`mx-auto w-full max-w-md overflow-x-hidden px-5 pt-5 ${isActionableCta ? "pb-24" : "pb-8"}`}
         >

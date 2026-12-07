@@ -276,7 +276,14 @@ export default function NatalGeneratingPage() {
 
   return (
     <div
-      className="flex h-full w-full flex-col bg-background overflow-y-auto"
+      className="flex h-full w-full flex-col overflow-hidden bg-background"
+      style={{
+        paddingTop: buildTopSafeAreaPaddingTop({
+          extraPadding: "0.75rem",
+          minPadding: "1rem",
+          insets: telegramSafeArea,
+        }),
+      }}
       data-testid="natal-report-screen"
       data-state={semanticState}
       role={semanticState === "error" ? "alert" : "status"}
@@ -284,13 +291,6 @@ export default function NatalGeneratingPage() {
     >
       <header
         className="flex-none px-4 pb-3 border-b border-border/40"
-        style={{
-          paddingTop: buildTopSafeAreaPaddingTop({
-            extraPadding: "0.75rem",
-            minPadding: "1rem",
-            insets: telegramSafeArea,
-          }),
-        }}
         data-testid="natal-generating-header"
       >
         <button
@@ -302,7 +302,8 @@ export default function NatalGeneratingPage() {
         </button>
       </header>
 
-      <main className="flex-1 px-5 py-6 max-w-md mx-auto w-full space-y-6">
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
+        <main className="px-5 py-6 max-w-md mx-auto w-full space-y-6">
         {/* Hero */}
         <div className="text-center space-y-3">
           <div className="relative flex items-center justify-center">
@@ -323,7 +324,7 @@ export default function NatalGeneratingPage() {
                 ? "Ошибка генерации"
                 : "Собираем твой разбор"}
           </h1>
-          <p className="text-[14px] leading-relaxed text-muted-foreground">
+          <p className="break-words [overflow-wrap:anywhere] text-[14px] leading-relaxed text-muted-foreground">
             {visibleState.status === "failed_permanent"
               ? visibleState.message
               : visibleState.status === "failed_retryable"
@@ -393,15 +394,16 @@ export default function NatalGeneratingPage() {
           </div>
         )}
 
-        {/* Notification note */}
+        {/* Persistence note */}
         {visibleState.status === "generating" && (
           <div className="rounded-2xl border border-primary/10 bg-primary/[0.02] px-4 py-3 space-y-1">
             <p className="text-[12.5px] text-muted-foreground">
-              Можно закрыть этот экран — когда разбор будет готов, мы пришлём уведомление в Telegram.
+              Отчёт сохранится в твоём профиле, к нему можно вернуться в любой момент.
             </p>
           </div>
         )}
-      </main>
+        </main>
+      </div>
     </div>
   )
 }

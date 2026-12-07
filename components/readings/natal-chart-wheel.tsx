@@ -51,6 +51,34 @@ const PLANET_SYMBOLS: Record<string, string> = {
   Pluto: "♇",
 }
 
+const PLANET_NAME_RU: Record<string, string> = {
+  sun: "Солнце",
+  moon: "Луна",
+  mercury: "Меркурий",
+  venus: "Венера",
+  mars: "Марс",
+  jupiter: "Юпитер",
+  saturn: "Сатурн",
+  uranus: "Уран",
+  neptune: "Нептун",
+  pluto: "Плутон",
+  northnode: "Северный узел",
+  northnodetrue: "Северный узел",
+  northnodemean: "Северный узел",
+  truenode: "Северный узел",
+  meannode: "Северный узел",
+  rahu: "Северный узел",
+  southnode: "Южный узел",
+  southnodetrue: "Южный узел",
+  southnodemean: "Южный узел",
+  ketu: "Южный узел",
+  chiron: "Хирон",
+  lilith: "Лилит",
+  blackmoon: "Лилит",
+  selena: "Селена",
+  whitemoon: "Селена",
+}
+
 const PLANET_COLORS: Record<string, string> = {
   Sun: "oklch(0.72 0.15 60)",
   Moon: "oklch(0.62 0.04 295)",
@@ -121,11 +149,21 @@ function pointAt(longitude: number, radius: number) {
   }
 }
 
+function getPlanetDisplayName(name: string): string {
+  const trimmed = name.trim()
+  if (!trimmed) return "Планета"
+  const normalized = trimmed.toLowerCase().replace(/[_\s-]+/g, "")
+  if (PLANET_NAME_RU[normalized]) return PLANET_NAME_RU[normalized]
+  if (/[а-яё]/i.test(trimmed) && !/[a-z]/i.test(trimmed)) return trimmed
+  return "Планета"
+}
+
 function planetLabel(planet: NatalPreviewChartPlanet) {
   const symbol = PLANET_SYMBOLS[planet.name] ?? "•"
+  const displayName = getPlanetDisplayName(planet.name)
   const house = planet.house ? ` · ${planet.house} дом` : ""
-  const retrograde = planet.retrograde ? " · R" : ""
-  return `${symbol} ${planet.name} ${Math.round(planet.longitude * 10) / 10}°${house}${retrograde}`
+  const retrograde = planet.retrograde ? " · ретро" : ""
+  return `${symbol} ${displayName} ${Math.round(planet.longitude * 10) / 10}°${house}${retrograde}`
 }
 
 // START_BLOCK: NATAL_CHART_WHEEL_COMPONENT
@@ -306,6 +344,7 @@ export function NatalChartWheel({ chart, birthLabel }: Props) {
               <g
                 key={`${planet.name}-${planet.longitude}`}
                 className="cursor-pointer"
+                aria-label={planetLabel(planet)}
                 onClick={() => setSelected(selectedPlanet ? null : planet.name)}
               >
                 <circle cx={planet.x} cy={planet.y} r={14} fill="transparent" />
@@ -363,6 +402,8 @@ export function NatalChartWheel({ chart, birthLabel }: Props) {
             <button
               key={`${planet.name}-${planet.longitude}`}
               type="button"
+              aria-label={planetLabel(planet)}
+              aria-pressed={selected === planet.name}
               className="rounded px-1 py-0.5 text-left transition hover:bg-secondary/70 hover:text-foreground"
               onClick={() => setSelected(selected === planet.name ? null : planet.name)}
             >

@@ -280,6 +280,38 @@ describe("NatalChartWheel — supplied chart rendering", () => {
 
     expect(screen.getByTestId("natal-chart-unavailable").textContent).toContain("Натальная карта недоступна")
   })
+
+  it("uses Russian planet names in labels, aria-label, and selected tooltip while preserving canonical IDs for glyphs and aspects", async () => {
+    const { NatalChartWheel } = await import("@/components/readings/natal-chart-wheel")
+
+    render(
+      <NatalChartWheel
+        chart={{
+          houseSystem: "Placidus",
+          planets: [
+            { name: "Sun", sign: "Aries", degree: 10, house: 1, retrograde: false, longitude: 10.4 },
+            { name: "Mars", sign: "Leo", degree: 14, house: 5, retrograde: true, longitude: 134.2 },
+          ],
+          houses: [{ number: 1, sign: "Aries", degree: 0, longitude: 0 }],
+          aspects: [{ planetA: "Sun", planetB: "Mars", aspectType: "trine", orb: 1.0, applying: null }],
+          angles: [],
+        }}
+      />,
+    )
+
+    const chart = screen.getByTestId("natal-chart")
+    expect(chart.textContent).toContain("☉ Солнце 10.4° · 1 дом")
+    expect(chart.textContent).toContain("♂ Марс 134.2° · 5 дом · ретро")
+    expect(chart.textContent).not.toContain("Sun")
+    expect(chart.textContent).not.toContain("Mars")
+    // 12 zodiac spokes + 1 house line + 1 aspect line (aspect resolved via canonical Sun/Mars IDs)
+    expect(chart.querySelectorAll("line")).toHaveLength(14)
+
+    const sunButton = screen.getByRole("button", { name: "☉ Солнце 10.4° · 1 дом" })
+    fireEvent.click(sunButton)
+    expect(sunButton.getAttribute("aria-pressed")).toBe("true")
+    expect(screen.getAllByText("☉ Солнце 10.4° · 1 дом")).toHaveLength(2)
+  })
 })
 
 describe("NatalReadingPage — natal chart preview", () => {
@@ -446,7 +478,7 @@ describe("NatalGeneratingPage — semantic state contract", () => {
     })
   })
 
-  it("generating state exposes natal-report-screen data-state=generating with role=status and aria-busy", async () => {
+  it("generating state exposes natal-report-screen data-state=generating with role=status, aria-busy, honest persistence note and overflow-safe profile name", async () => {
     const NatalGeneratingPage = (await import("@/app/(grace)/readings/natal/generating/page")).default
     mockFetchNatalGenerate.mockResolvedValue({
       ok: true,
@@ -461,6 +493,12 @@ describe("NatalGeneratingPage — semantic state contract", () => {
     })
     expect(root.getAttribute("role")).toBe("status")
     expect(root.getAttribute("aria-busy")).toBe("true")
+    expect(root.textContent).toContain("Отчёт сохранится в твоём профиле, к нему можно вернуться в любой момент.")
+    expect(root.textContent).not.toContain("Telegram")
+    expect(root.textContent).not.toContain("уведомление")
+    const nameSubtitle = screen.getByText(/Backend User/)
+    expect(nameSubtitle.className).toContain("break-words")
+    expect(nameSubtitle.className).toContain("[overflow-wrap:anywhere]")
   })
 
   it("terminal error exposes data-state=error with role=alert and no aria-busy", async () => {
@@ -929,15 +967,19 @@ describe("NatalReadingPage — Telegram safe-area header clearance", () => {
     mockFetchNatalPreview.mockResolvedValue({ ok: true, data: VALID_PREVIEW_WITH_CHART })
   })
 
-  it("uses buildTopSafeAreaPaddingTop fallback by default and clears Telegram iOS fullscreen controls via live WebApp insets", async () => {
+  it("uses buildTopSafeAreaPaddingTop fallback by default on non-scrolling outer root and clears Telegram iOS fullscreen controls via live WebApp insets", async () => {
     const NatalReadingPage = (await import("@/app/(grace)/readings/natal/page")).default
 
     const { unmount: unmountDefault } = render(<NatalReadingPage />)
+    const defaultRoot = await screen.findByTestId("natal-preview-screen")
     const defaultHeader = await screen.findByTestId("natal-preview-header")
-    const defaultStyle = defaultHeader.getAttribute("style") || ""
+    const defaultStyle = defaultRoot.getAttribute("style") || ""
     expect(defaultStyle).toContain("--app-tg-top-inset")
     expect(defaultStyle).toContain("--tg-content-safe-area-inset-top")
     expect(defaultStyle).toContain("env(safe-area-inset-top)")
+    expect(defaultRoot.className).not.toContain("overflow-y-auto")
+    expect(defaultHeader.getAttribute("style")).toBeNull()
+    expect(defaultHeader.parentElement).toBe(defaultRoot)
     unmountDefault()
 
     const listeners = new Map<string, Set<() => void>>()
@@ -958,16 +1000,18 @@ describe("NatalReadingPage — Telegram safe-area header clearance", () => {
     mockTelegramState.inTelegram = true
 
     const { unmount } = render(<NatalReadingPage />)
+    const liveRoot = await screen.findByTestId("natal-preview-screen")
     const liveHeader = await screen.findByTestId("natal-preview-header")
-    expect(liveHeader.getAttribute("style")).toContain("calc(107px + 0.75rem)")
-    expect(liveHeader.getAttribute("style")).toContain("calc(env(safe-area-inset-top) + 48px + 0.75rem)")
+    expect(liveHeader.getAttribute("style")).toBeNull()
+    expect(liveRoot.getAttribute("style")).toContain("calc(107px + 0.75rem)")
+    expect(liveRoot.getAttribute("style")).toContain("calc(env(safe-area-inset-top) + 48px + 0.75rem)")
 
     act(() => {
       webApp.contentSafeAreaInset.top = 46
       listeners.get("contentSafeAreaChanged")?.forEach((cb) => cb())
     })
-    expect(liveHeader.getAttribute("style")).toContain("calc(105px + 0.75rem)")
-    expect(liveHeader.getAttribute("style")).toContain("calc(env(safe-area-inset-top) + 46px + 0.75rem)")
+    expect(liveRoot.getAttribute("style")).toContain("calc(105px + 0.75rem)")
+    expect(liveRoot.getAttribute("style")).toContain("calc(env(safe-area-inset-top) + 46px + 0.75rem)")
 
     unmount()
     expect(webApp.offEvent).toHaveBeenCalledWith("safeAreaChanged", expect.any(Function))
@@ -999,16 +1043,20 @@ describe("NatalGeneratingPage & NatalReportPage — Telegram safe-area header cl
     })
   })
 
-  it("NatalGeneratingPage header uses buildTopSafeAreaPaddingTop fallback and live WebApp insets", async () => {
+  it("NatalGeneratingPage outer container uses buildTopSafeAreaPaddingTop fallback and live WebApp insets outside scroll container", async () => {
     const NatalGeneratingPage = (await import("@/app/(grace)/readings/natal/generating/page")).default
 
     const { unmount: unmountDefault } = render(<NatalGeneratingPage />)
+    const defaultRoot = await screen.findByTestId("natal-report-screen")
     const defaultHeader = await screen.findByTestId("natal-generating-header")
-    const defaultStyle = defaultHeader.getAttribute("style") || ""
+    const defaultStyle = defaultRoot.getAttribute("style") || ""
     expect(defaultStyle).toContain("--app-tg-top-inset")
     expect(defaultStyle).toContain("--tg-content-safe-area-inset-top")
     expect(defaultStyle).toContain("env(safe-area-inset-top)")
     expect(defaultStyle).not.toBe("padding-top: max(env(safe-area-inset-top), 1rem);")
+    expect(defaultRoot.className).not.toContain("overflow-y-auto")
+    expect(defaultHeader.getAttribute("style")).toBeNull()
+    expect(defaultHeader.parentElement).toBe(defaultRoot)
     unmountDefault()
 
     mockTelegramState.webApp = {
@@ -1022,13 +1070,15 @@ describe("NatalGeneratingPage & NatalReportPage — Telegram safe-area header cl
     mockTelegramState.inTelegram = true
 
     const { unmount } = render(<NatalGeneratingPage />)
+    const liveRoot = await screen.findByTestId("natal-report-screen")
     const liveHeader = await screen.findByTestId("natal-generating-header")
-    expect(liveHeader.getAttribute("style")).toContain("calc(107px + 0.75rem)")
-    expect(liveHeader.getAttribute("style")).toContain("calc(env(safe-area-inset-top) + 48px + 0.75rem)")
+    expect(liveHeader.getAttribute("style")).toBeNull()
+    expect(liveRoot.getAttribute("style")).toContain("calc(107px + 0.75rem)")
+    expect(liveRoot.getAttribute("style")).toContain("calc(env(safe-area-inset-top) + 48px + 0.75rem)")
     unmount()
   })
 
-  it("NatalReportPage TOC and section headers use buildTopSafeAreaPaddingTop with live WebApp insets", async () => {
+  it("NatalReportPage TOC and section outer containers use buildTopSafeAreaPaddingTop with live WebApp insets outside scroll container", async () => {
     const NatalReportPage = (await import("@/app/(grace)/readings/natal/[id]/page")).default
 
     mockFetchNatalReport.mockResolvedValue({
@@ -1072,13 +1122,26 @@ describe("NatalGeneratingPage & NatalReportPage — Telegram safe-area header cl
       )
     })
 
+    const tocRoot = await screen.findByTestId("natal-report-screen")
     const tocHeader = await screen.findByTestId("natal-report-header")
-    expect(tocHeader.getAttribute("style")).toContain("calc(107px + 0.75rem)")
-    expect(tocHeader.getAttribute("style")).toContain("calc(env(safe-area-inset-top) + 48px + 0.75rem)")
+    expect(tocRoot.className).not.toContain("overflow-y-auto")
+    expect(tocHeader.parentElement).toBe(tocRoot)
+    expect(tocHeader.getAttribute("style")).toBeNull()
+    expect(tocRoot.getAttribute("style")).toContain("calc(107px + 0.75rem)")
+    expect(tocRoot.getAttribute("style")).toContain("calc(env(safe-area-inset-top) + 48px + 0.75rem)")
+    const tocMeta = screen.getByText(/Анна · Москва · 1995/)
+    expect(tocMeta.className).toContain("break-words")
+    expect(tocMeta.className).toContain("[overflow-wrap:anywhere]")
 
     fireEvent.click(screen.getByText("Портрет"))
+    const backToTocButton = await screen.findByRole("button", { name: /Содержание/i })
+    expect(backToTocButton).toBeTruthy()
+    const sectionRoot = await screen.findByTestId("natal-report-screen")
     const sectionHeader = await screen.findByTestId("natal-report-header")
-    expect(sectionHeader.getAttribute("style")).toContain("calc(107px + 0.75rem)")
-    expect(sectionHeader.getAttribute("style")).toContain("calc(env(safe-area-inset-top) + 48px + 0.75rem)")
+    expect(sectionRoot.className).not.toContain("overflow-y-auto")
+    expect(sectionHeader.parentElement).toBe(sectionRoot)
+    expect(sectionHeader.getAttribute("style")).toBeNull()
+    expect(sectionRoot.getAttribute("style")).toContain("calc(107px + 0.75rem)")
+    expect(sectionRoot.getAttribute("style")).toContain("calc(env(safe-area-inset-top) + 48px + 0.75rem)")
   })
 })

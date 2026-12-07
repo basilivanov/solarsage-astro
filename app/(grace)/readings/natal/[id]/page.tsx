@@ -305,13 +305,13 @@ export default function NatalReportPage({ params }: Props) {
   const meta = report.meta
   return (
     <div
-      className="flex h-full w-full flex-col bg-background overflow-y-auto"
+      className="flex h-full w-full flex-col overflow-hidden bg-background"
+      style={{ paddingTop: topSafeAreaPaddingTop }}
       data-testid="natal-report-screen"
       data-state="ready"
     >
       <header
         className="flex-none px-4 pb-3 border-b border-border/40"
-        style={{ paddingTop: topSafeAreaPaddingTop }}
         data-testid="natal-report-header"
       >
         <Link
@@ -323,16 +323,17 @@ export default function NatalReportPage({ params }: Props) {
         </Link>
       </header>
 
-      <main className="flex-1 px-5 py-6 max-w-md mx-auto w-full space-y-6">
-        {/* Hero */}
-        <div className="space-y-2">
-          <h1 className="font-serif text-[28px] leading-tight tracking-tight text-foreground">
-            Полный разбор карты
-          </h1>
-          <p className="text-[14px] text-muted-foreground">
-            {meta.userName || ""}{meta.userName && meta.birthPlace ? " · " : ""}{meta.birthPlace || ""}{(meta.userName || meta.birthPlace) && meta.birthDate ? " · " : ""}{meta.birthDate?.split("-")[0] || ""}
-          </p>
-        </div>
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
+        <main className="px-5 py-6 max-w-md mx-auto w-full space-y-6">
+          {/* Hero */}
+          <div className="space-y-2">
+            <h1 className="font-serif text-[28px] leading-tight tracking-tight text-foreground">
+              Полный разбор карты
+            </h1>
+            <p className="break-words [overflow-wrap:anywhere] text-[14px] text-muted-foreground">
+              {meta.userName || ""}{meta.userName && meta.birthPlace ? " · " : ""}{meta.birthPlace || ""}{(meta.userName || meta.birthPlace) && meta.birthDate ? " · " : ""}{meta.birthDate?.split("-")[0] || ""}
+            </p>
+          </div>
 
         {/* Chapter list */}
         <div className="space-y-2">
@@ -368,7 +369,8 @@ export default function NatalReportPage({ params }: Props) {
             ))}
           </div>
         </div>
-      </main>
+        </main>
+      </div>
     </div>
   )
 }
@@ -394,13 +396,13 @@ function NatalSectionView({
 
   return (
     <div
-      className="flex h-full w-full flex-col bg-background overflow-y-auto"
+      className="flex h-full w-full flex-col overflow-hidden bg-background"
+      style={{ paddingTop: headerPaddingTop }}
       data-testid="natal-report-screen"
       data-state="ready"
     >
       <header
         className="flex-none px-4 pb-3 border-b border-border/40"
-        style={{ paddingTop: headerPaddingTop }}
         data-testid="natal-report-header"
       >
         <button
@@ -413,7 +415,8 @@ function NatalSectionView({
         </button>
       </header>
 
-      <main className="flex-1 px-5 py-6 max-w-md mx-auto w-full space-y-5">
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
+        <main className="px-5 py-6 max-w-md mx-auto w-full space-y-5">
         {/* Section header */}
         <div className="space-y-1">
           <h1 className="font-serif text-[26px] leading-tight tracking-tight text-foreground">
@@ -466,7 +469,8 @@ function NatalSectionView({
             </button>
           ) : null}
         </div>
-      </main>
+        </main>
+      </div>
     </div>
   )
 }

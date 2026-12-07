@@ -590,8 +590,9 @@ async def test_natal_preview_element_tie_and_sales_bullets(
         assert "8 персональных глав" in joined
         assert "повторяющихся жизненных сценариев" in joined
         assert "в паре, карьере и финансах" in joined
-        assert "в профиле навсегда" in joined
-        assert "напишем в Телеграм" in joined
+        assert "Отчёт сохранится в твоём профиле навсегда — к нему можно вернуться в любой момент." in joined
+        assert "Телеграм" not in joined
+        assert "Telegram" not in joined
         # Must not duplicate ReadingBenefits emotional value copy
         assert "Перестанешь бороться с собой" not in joined
         assert "сильные стороны" not in joined
@@ -812,3 +813,28 @@ def test_natal_preview_planet_label_normalization_and_russian_fallback() -> None
     assert _planet_label("UnknownBody") == "Планета"
     assert _planet_label(None) == "Планета"
     assert re.search(r"[A-Za-z]", _planet_label("UnknownBody")) is None
+
+
+def test_natal_preview_planets_omit_unknown_sign() -> None:
+    from app.schemas.natal import NatalChartPlanet, NatalContextData
+    from app.services.natal_service import NatalService
+
+    ctx = NatalContextData(
+        planets=[
+            NatalChartPlanet(name="Moon", sign="Unknown", degree=0.0, house=None, retrograde=False, longitude=0.0),
+            NatalChartPlanet(name="Sun", sign="UnrecognizedSign", degree=10.0, house=2, retrograde=False, longitude=10.0),
+        ]
+    )
+    planets = NatalService._build_planets_from_context(ctx, "female")
+    moon, sun = planets
+
+    assert moon.sign is None
+    assert "Unknown" not in moon.description
+    assert "Луна в " not in moon.description
+    assert moon.description == "Луна раскрывает эмоциональные потребности, интуицию и способ восстановления."
+    assert re.search(r"[A-Za-z]", moon.description) is None
+
+    assert sun.sign is None
+    assert "UnrecognizedSign" not in sun.description
+    assert sun.description.startswith("Солнце, 2 дом.")
+    assert re.search(r"[A-Za-z]", sun.description) is None
